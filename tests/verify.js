@@ -15,7 +15,7 @@ const AAPT2 = path.join(SDK, 'build-tools', '35.0.0', 'aapt2');
 const D8 = path.join(SDK, 'cmdline-tools', 'latest', 'bin', 'd8');
 const ANDROID_JAR = path.join(SDK, 'platforms', 'android-34', 'android.jar');
 
-const JS_FILES = ['v2-m1.js', 'shot-editor.js', 'ocr-helper.js', 'pinyin_dict.js'];
+const JS_FILES = ['v2-store.js', 'v2-words.js', 'v2-shell.js', 'shot-editor.js', 'ocr-helper.js', 'pinyin_dict.js'];
 const JAVA_FILES = [
   'ApkgBuilder.java',
   'ApkgFileProvider.java',
@@ -39,9 +39,10 @@ function test(name, fn) {
   }
 }
 
-console.log('=== DragonMine v2 Verification Suite ===');
+console.log('=== DragonMine v2 Verification Suite (v2.0-m2) ===');
 
-test('All standalone JS files pass node --check', () => {
+test('All standalone JS files pass node --check (and v2-m1.js removed)', () => {
+  assert(!fs.existsSync(path.join(WWW, 'v2-m1.js')), 'legacy v2-m1.js must be removed');
   for (const f of JS_FILES) {
     execFileSync('node', ['--check', path.join(WWW, f)], { stdio: 'pipe' });
   }
@@ -125,7 +126,7 @@ test('Full Android build (aapt2 + javac + d8) succeeds cleanly', () => {
   }
 });
 
-test('Hygiene: no keystores, APKs, or zips inside repo', () => {
+test('Hygiene: no keystores, APKs, zips, or PNG screenshots inside repo (outside res/)', () => {
   const forbidden = /\.(jks|keystore|p12|pem|apk|aab|idsig|zip)$/i;
   const found = [];
   (function walk(dir) {
@@ -142,8 +143,8 @@ test('Hygiene: no keystores, APKs, or zips inside repo', () => {
 test('AndroidManifest.xml, MainActivity, ApkgFileProvider, and ApkgBuilder invariants', () => {
   const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
   assert(manifest.includes('package="com.nara.dragonmine.v2"'), 'manifest package mismatch');
-  assert(manifest.includes('android:versionCode="20"'), 'manifest versionCode mismatch');
-  assert(manifest.includes('android:versionName="2.0-m1"'), 'manifest versionName mismatch');
+  assert(manifest.includes('android:versionCode="21"'), 'manifest versionCode mismatch');
+  assert(manifest.includes('android:versionName="2.0-m2"'), 'manifest versionName mismatch');
   assert(manifest.includes('android:allowBackup="false"'), 'allowBackup must be false');
   assert(manifest.includes('android:authorities="com.nara.dragonmine.v2.files"'), 'provider authority mismatch');
   assert(/android:name="\.ReminderReceiver"\s+android:exported="false"/.test(manifest), 'ReminderReceiver must be exported=false');
@@ -151,6 +152,8 @@ test('AndroidManifest.xml, MainActivity, ApkgFileProvider, and ApkgBuilder invar
   const mainJava = fs.readFileSync(path.join(SRC, 'MainActivity.java'), 'utf8');
   assert(!/@Override\s+public\s+boolean\s+shouldOverrideUrlLoading\s*\(\s*WebView\s+\w+\s*,\s*WebResourceRequest/.test(mainJava),
     'must omit @Override above shouldOverrideUrlLoading(WebView, WebResourceRequest) for android-23');
+  assert(mainJava.includes('view.clearHistory()'), 'MainActivity must clear history on APP_URL load');
+  assert(!mainJava.includes('webView.canGoBack()'), 'MainActivity onBackPressed must not goBack into migrate.html');
   for (const tok of [
     'https://appassets.local/www/index.html',
     'file:///android_asset/www/migrate.html',
@@ -175,14 +178,21 @@ test('AndroidManifest.xml, MainActivity, ApkgFileProvider, and ApkgBuilder invar
   }
 });
 
-test('index.html asset refs exist and HTML IDs are unique', () => {
+test('index.html asset refs exist, no speakLine/blurBox bugs, static HTML IDs unique', () => {
   const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  assert(!html.includes('v2-m1.js'), 'index.html must not reference v2-m1.js');
   const scriptSrcs = [...html.matchAll(/<script[^>]+src="([^"]+)"/gi)].map(m => m[1]);
   assert(scriptSrcs.length > 0, 'expected external script tags in index.html');
   for (const src of scriptSrcs) {
     if (/^https?:|^data:/i.test(src)) continue;
     assert(fs.existsSync(path.join(WWW, src)), `missing asset referenced by index.html: ${src}`);
   }
+
+  const shotJs = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  assert(!shotJs.includes('blurBox('), 'shot-editor.js must not call undefined blurBox()');
+  const shellJs = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const wordsJs = fs.readFileSync(path.join(WWW, 'v2-words.js'), 'utf8');
+  assert(!shellJs.includes('speakLine(') && !wordsJs.includes('speakLine('), 'must not call undefined speakLine()');
 
   const staticHtml = html
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
@@ -203,6 +213,158 @@ test('ocr-helper.js registers window.runDragonOcr in Node VM', () => {
   sandbox.self = sandbox.window;
   vm.runInNewContext(src, sandbox, { filename: 'ocr-helper.js' });
   assert.strictEqual(typeof sandbox.window.runDragonOcr, 'function', 'window.runDragonOcr should be a function');
+});
+
+test('v2-store.js unit tests: migration v3, Pinyin search, duplicates, merge/unmerge round-trip', () => {
+  const storeSrc = fs.readFileSync(path.join(WWW, 'v2-store.js'), 'utf8');
+  const mem = new Map();
+  const ls = {
+    getItem: k => mem.has(k) ? mem.get(k) : null,
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: k => mem.delete(k)
+  };
+  const cardsData = [
+    {
+      id: 'sc_1',
+      createdAt: 1730000000000,
+      exported: false,
+      meaning: "Don't rush",
+      sentences: [
+        { id: 's_1', plain: '先别着急！', pinyin: 'xiān bié zháo jí', targetWord: '先别 着急', ankiCloze: '{{c1::先别}}{{c2::着急}}' }
+      ]
+    },
+    {
+      id: 'sc_2',
+      createdAt: 1730086400000,
+      exported: true,
+      meaning: 'Worried (OCR typo)',
+      sentences: [
+        { id: 's_2', plain: '我很着争。', pinyin: 'wǒ hěn zháo jí', targetWord: '着争', ankiCloze: '{{c1::着争}}' }
+      ]
+    },
+    {
+      id: 'sc_3',
+      createdAt: 1730172800000,
+      exported: false,
+      meaning: 'Green tea',
+      sentences: [
+        { id: 's_3', plain: '绿茶好喝', pinyin: 'lǜ chá hǎo hē', targetWord: '绿茶', ankiCloze: '{{c1::绿茶}}' }
+      ]
+    }
+  ];
+  ls.setItem('dragonmine_cards_v1', JSON.stringify(cardsData));
+  ls.setItem('dragonmine_meta_v2', JSON.stringify({
+    schemaVersion: 2,
+    sceneMeta: { sc_1: { title: "Don't rush", notes: 'ch1', archived: false, localOnly: false } },
+    activity: []
+  }));
+
+  const dictPy = { '先别': 'xiān bié', '着急': 'zháo jí', '着争': 'zháo jí', '绿茶': 'lǜ chá', '绿': 'lǜ' };
+  const sandbox = {
+    window: null,
+    localStorage: ls,
+    console,
+    Date,
+    loadCards: () => JSON.parse(ls.getItem('dragonmine_cards_v1') || '[]'),
+    saveCards: c => { ls.setItem('dragonmine_cards_v1', JSON.stringify(c)); return true; },
+    autoPinyin: t => dictPy[t] || '',
+    colorPinyinHtml: p => p,
+    escHtml: s => String(s || ''),
+    toast: () => {},
+    freshId: () => 'id_' + Math.random().toString(36).slice(2, 8),
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(storeSrc, sandbox, { filename: 'v2-store.js' });
+  const DM2 = sandbox.DM2;
+
+  const migrated = DM2.migrateToV2();
+  assert.strictEqual(migrated.schemaVersion, 3, 'schemaVersion should upgrade from 2 to 3');
+  assert.strictEqual(typeof migrated.wordMeta, 'object');
+  assert(Array.isArray(migrated.collections));
+
+  // Pinyin normalization & matching
+  assert(DM2.matchesPinyinQuery('zháo jí', 'zháo jí'), 'tone-marked match failed');
+  assert(DM2.matchesPinyinQuery('zháo jí', 'zhao ji'), 'ASCII spaced match failed');
+  assert(DM2.matchesPinyinQuery('zháo jí', 'zhaoji'), 'ASCII compact match failed');
+  assert(DM2.matchesPinyinQuery('zháo jí', 'zhao2ji2'), 'tone-numbered match failed');
+  assert(DM2.matchesPinyinQuery('lǜ chá', 'lv cha'), 'v->u match failed');
+  assert(!DM2.matchesPinyinQuery('zháo jí', 'māo'), 'negative pinyin match failed');
+
+  // Word index splits multi-blank targetWord
+  const words = DM2.getWordsIndex();
+  const hws = words.map(w => w.headword);
+  assert(hws.includes('先别') && hws.includes('着急') && hws.includes('着争') && hws.includes('绿茶'),
+    'missing extracted words: ' + hws.join(', '));
+  const zj = words.find(w => w.headword === '着急');
+  assert.strictEqual(zj.encounterCount, 1);
+
+  // Duplicate detection finds same-pinyin pair (着急 / 着争)
+  const dups = DM2.detectWordDuplicates(words);
+  assert(dups.pairs.some(p => (p.a === '着急' && p.b === '着争') || (p.a === '着争' && p.b === '着急')),
+    'expected duplicate pair 着急 <-> 着争');
+
+  // Collections & merge/unmerge round-trip
+  const col = DM2.createCollection('Boss Fight');
+  DM2.setWordMeta('着争', { notes: 'OCR typo note', status: 'learning' });
+  DM2.toggleCollectionItem(col.id, 'word', '着争');
+
+  const mRes = DM2.mergeWords('着急', '着争');
+  assert(mRes.ok, 'mergeWords failed');
+  let afterMerge = DM2.getWordsIndex();
+  const merged = afterMerge.find(w => w.headword === '着急');
+  assert(merged, 'target missing after merge');
+  assert.strictEqual(merged.encounterCount, 2, 'merged encounterCount should combine to 2');
+  assert.strictEqual(merged.status, 'learning', 'should retain higher familiarity status');
+  assert(merged.notes.includes('OCR typo note'), 'should merge notes');
+  assert(merged.aliases.includes('着争'), 'should record alias');
+  assert(merged.collectionIds.includes(col.id), 'should migrate collection membership');
+  assert(!afterMerge.some(w => w.headword === '着争'), 'source should be folded into target');
+
+  const uRes = DM2.unmergeWord('着急', '着争');
+  assert(uRes.ok, 'unmergeWord failed');
+  let afterUnmerge = DM2.getWordsIndex();
+  const restored = afterUnmerge.find(w => w.headword === '着争');
+  assert(restored, 'alias should reappear after unmerge');
+  assert.strictEqual(restored.encounterCount, 1);
+  assert.strictEqual(restored.status, 'learning', 'status snapshot should be restored');
+  assert(restored.notes.includes('OCR typo note'), 'notes snapshot should be restored');
+  assert(restored.collectionIds.includes(col.id), 'collection membership snapshot should be restored');
+
+  // Preserves user-authored wordMeta even when scene is archived
+  DM2.setSceneMeta('sc_3', { archived: true });
+  DM2.setWordMeta('绿茶', { notes: 'keep me', status: 'familiar' });
+  const afterArchive = DM2.getWordsIndex();
+  const tea = afterArchive.find(w => w.headword === '绿茶');
+  assert(tea, 'word with user metadata must not be silently dropped when scene archived');
+  assert.strictEqual(tea.encounterCount, 0);
+  assert.strictEqual(tea.archivedEncounterCount, 1);
+});
+
+test('index.html parseBackupPayload validates v1 and v2 (including localOnly un-clozed scenes)', () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const m = html.match(/function ensureSentenceIds[\s\S]*?function freshId/);
+  const m2 = html.match(/function cleanCardMarkup[\s\S]*?function importBackupJson/);
+  assert(m && m2, 'could not locate backup validator functions in index.html');
+  const sandbox = { escHtml: s => String(s || '') };
+  vm.runInNewContext(
+    m[0].replace(/function freshId$/, '') + '\n' +
+    m2[0].replace(/function importBackupJson$/, ''),
+    sandbox
+  );
+  const v1Cards = [{
+    id: 'dm_1', createdAt: 1, exported: false, meaning: 'Hi',
+    sentences: [{ id: 's1', plain: '你好', ankiCloze: '{{c1::你好}}' }]
+  }];
+  assert.strictEqual(sandbox.validateBackup({ version: 1, cards: v1Cards }).length, 1);
+  const v2Payload = {
+    version: 2,
+    cards: [{ id: 'dm_loc', createdAt: 2, exported: false, meaning: 'Local', sentences: [{ id: 's2', plain: '测试', ankiCloze: '' }] }],
+    meta: { schemaVersion: 3, sceneMeta: { dm_loc: { localOnly: true } }, wordMeta: {}, collections: [] }
+  };
+  const parsed = sandbox.parseBackupPayload(v2Payload);
+  assert.strictEqual(parsed.cards.length, 1);
+  assert.strictEqual(parsed.cards[0].sentences[0].ankiCloze, '测试');
+  assert.throws(() => sandbox.parseBackupPayload({ version: 1, cards: v2Payload.cards }), 'v1 backup must reject empty cloze');
 });
 
 console.log(`\nSummary: ${passed} passed, ${process.exitCode ? 'with failures' : '0 failed'}`);

@@ -109,6 +109,13 @@ public class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 return !(APP_URL.equals(url) || (migrationPage && MIGRATE_URL.equals(url)));
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (APP_URL.equals(url)) {
+                    view.clearHistory();
+                }
+            }
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
@@ -195,7 +202,9 @@ public class MainActivity extends Activity {
     private void handleIntent(Intent intent) {
         if (intent == null) return;
         String tab = intent.getStringExtra("open_tab");
-        if ("mine".equals(tab) || "review".equals(tab) || "export".equals(tab)) {
+        if ("mine".equals(tab) || "review".equals(tab) || "export".equals(tab)
+            || "home".equals(tab) || "scenes".equals(tab) || "words".equals(tab)
+            || "sentences".equals(tab) || "collections".equals(tab)) {
             pendingTab = tab;
         }
         String cid = intent.getStringExtra("card_id");
@@ -317,8 +326,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void onReceiveValue(String val) {
                         if (!"1".equals(val == null ? "" : val.replace("\"", ""))) {
-                            if (webView.canGoBack()) webView.goBack();
-                            else MainActivity.super.onBackPressed();
+                            MainActivity.super.onBackPressed();
                         }
                     }
                 });

@@ -11,16 +11,18 @@
   --seal:#8c2d25;--text:#f7f2e7;--muted:#9fb0a5;--border:rgba(212,175,106,0.38);
 }
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Noto Sans SC',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding-bottom:84px}
-.banner{position:relative;overflow:hidden;padding:18px 16px 16px;border-bottom:1px solid var(--border);background:#121915}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Noto Sans SC',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding-bottom:132px}
+.banner{position:relative;overflow:hidden;padding:16px 12px 14px;border-bottom:1px solid var(--border);background:#121915}
 .banner img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.34;pointer-events:none}
 .banner-scrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(16,23,19,0.55) 0%,rgba(16,23,19,0.94) 100%);pointer-events:none}
-.banner-in{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px}
-.brand{display:flex;align-items:center;gap:12px}
-.seal{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#8c2d25,#631d17);border:1.5px solid rgba(226,198,133,0.7);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800;font-family:serif;color:var(--text);box-shadow:0 4px 12px rgba(0,0,0,0.4)}
-h1{font-family:Georgia,serif;font-size:20px;font-weight:700;color:var(--text);line-height:1.1}
-.sub{font-size:12px;color:var(--muted);margin-top:2px}
-.stat-pill{background:rgba(11,17,14,0.85);border:1px solid var(--border);border-radius:999px;padding:7px 12px;font-size:12px;font-weight:700;color:var(--gold2);white-space:nowrap}
+.banner-in{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.brand{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.seal{width:36px;height:36px;flex-shrink:0;border-radius:10px;background:linear-gradient(135deg,#8c2d25,#631d17);border:1.5px solid rgba(226,198,133,0.7);display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:800;font-family:serif;color:var(--text);box-shadow:0 4px 12px rgba(0,0,0,0.4)}
+.brand-txt{min-width:0;flex:1}
+h1{font-family:Georgia,serif;font-size:18px;font-weight:700;color:var(--text);line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-acts{display:flex;align-items:center;gap:5px;flex-shrink:0}
+.stat-pill{background:rgba(11,17,14,0.85);border:1px solid var(--border);border-radius:999px;padding:5px 9px;font-size:11px;font-weight:700;color:var(--gold2);white-space:nowrap}
 .wrap{padding:14px;max-width:620px;margin:0 auto}
 .panel{display:none}
 .panel.active{display:block}
@@ -31,11 +33,11 @@ h1{font-family:Georgia,serif;font-size:20px;font-weight:700;color:var(--text);li
 .img-drop img{max-width:100%;max-height:220px;border-radius:10px;display:block;margin:0 auto 8px}
 .img-placeholder{color:var(--muted);font-size:13px;padding:14px 4px}
 .img-placeholder b{color:var(--gold2);display:block;font-size:14px;margin-bottom:4px}
-input[type=text],input[type=number],input[type=time],textarea,select{
+input[type=text],input[type=search],input[type=number],input[type=time],textarea,select{
   width:100%;background:var(--ink);border:1px solid rgba(143,184,154,0.3);border-radius:12px;color:var(--text);padding:10px 12px;font-size:15px;font-family:inherit;outline:none
 }
 textarea{resize:vertical;min-height:62px;line-height:1.45}
-input:focus,textarea:focus{border-color:var(--gold)}
+input:focus,textarea:focus,select:focus{border-color:var(--gold)}
 .sent-block{background:rgba(11,17,14,0.65);border:1px solid rgba(143,184,154,0.25);border-radius:14px;padding:12px;margin-bottom:10px}
 .sent-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12px;color:var(--jade);font-weight:700}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
@@ -56,9 +58,12 @@ input:focus,textarea:focus{border-color:var(--gold)}
 .py-row{display:flex;gap:8px;align-items:center;margin-top:6px}
 .py-row input{font-size:13px;padding:8px 10px;color:var(--gold2)}
 .btn{border:none;border-radius:12px;padding:11px 16px;font-size:14px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
-.btn-gold{background:linear-gradient(135deg,#d4af6a,#b98d46);color:#141b17;width:100%}
+.btn-gold{background:linear-gradient(135deg,#d4af6a,#b98d46);color:#141b17}
+.btn-jade{background:linear-gradient(135deg,#3d7c58,#29593e);color:var(--text);border:1px solid rgba(111,168,130,0.45)}
 .btn-ghost{background:rgba(20,29,24,0.95);color:var(--text);border:1px solid var(--border)}
 .btn-sm{padding:7px 11px;font-size:12px;border-radius:10px}
+.btn-xs{padding:5px 9px;font-size:11px;border-radius:8px;font-weight:700}
+.btn-block{width:100%}
 .btn-danger{background:rgba(140,45,37,0.28);color:#fca5a5;border:1px solid rgba(248,113,113,0.35)}
 .row-gap{display:flex;gap:8px;margin-top:8px}
 .t1{color:#f87171}.t2{color:#fbbf24}.t3{color:#34d399}.t4{color:#60a5fa}.py-cloze{font-weight:900;text-decoration:underline;background:rgba(212,175,106,0.2);border-radius:4px;padding:0 3px}.t0{color:#cbd5e1}
@@ -76,9 +81,10 @@ input:focus,textarea:focus{border-color:var(--gold)}
 .deck-hanzi{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .deck-sub{font-size:12px;color:var(--muted);margin-top:2px}
 .nav{position:fixed;bottom:0;left:0;right:0;background:rgba(12,18,15,0.96);backdrop-filter:blur(10px);border-top:1px solid var(--border);display:flex;z-index:50}
-.nav button{flex:1;background:none;border:none;color:var(--muted);padding:11px 6px 13px;font-size:12px;font-weight:700;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px}
+.nav button{position:relative;flex:1;background:none;border:none;color:var(--muted);padding:9px 2px 11px;font-size:11px;font-weight:700;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px}
 .nav button.active{color:var(--gold2)}
-.nav-ico{font-size:18px}
+.nav button.active::before{content:'';position:absolute;top:0;left:18%;right:18%;border-top:3px solid var(--gold2);border-radius:0 0 3px 3px}
+.nav-ico{font-size:17px}
 .toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);background:#1c2b22;border:1px solid var(--gold);color:var(--text);padding:9px 16px;border-radius:999px;font-size:13px;font-weight:700;z-index:99;display:none;box-shadow:0 8px 24px rgba(0,0,0,0.5)}
 .toggle-row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;font-size:14px}
 .shot-open{overflow:hidden}
@@ -96,10 +102,9 @@ input:focus,textarea:focus{border-color:var(--gold)}
 #shotDialog .shot-note-acts button{min-height:34px;padding:4px 10px}
 #shotNote{width:100%;background:rgba(11,17,14,.85);color:var(--text);border:1px solid rgba(212,175,106,.28);border-radius:8px;padding:8px 10px;font-size:15px;line-height:1.4;resize:vertical}
 #shotHint,.shot-brush{color:var(--muted);font-size:13px;margin:8px 0}.shot-brush{display:flex;align-items:center;gap:8px}.shot-brush input{accent-color:var(--gold)}
-.nav button{padding:9px 2px 11px;font-size:11px}
-.nav-ico{font-size:17px}
 .fab-mine{position:fixed;right:16px;bottom:76px;z-index:55;background:linear-gradient(135deg,var(--gold),var(--gold2));color:#141b17;border:none;border-radius:999px;padding:12px 16px;font-size:14px;font-weight:800;box-shadow:0 8px 22px rgba(0,0,0,0.45);cursor:pointer;display:flex;align-items:center;gap:6px}
-.overlay-sheet{position:fixed;inset:0;z-index:75;background:var(--bg);overflow:auto;padding-bottom:28px}
+body.overlay-open .fab-mine{display:none}
+.overlay-sheet{position:fixed;inset:0;z-index:75;background:var(--bg);overflow:auto;overscroll-behavior:contain;padding-bottom:28px}
 .overlay-sheet[hidden]{display:none!important}
 .overlay-head{position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:rgba(12,18,15,0.96);backdrop-filter:blur(8px);border-bottom:1px solid var(--border)}
 body.overlay-open{overflow:hidden}
@@ -107,6 +112,7 @@ body.overlay-open{overflow:hidden}
 .stat-box{background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:10px;padding:8px 4px;text-align:center;cursor:pointer}
 .stat-num{font-size:18px;font-weight:800;color:var(--jade)}
 .stat-lbl{font-size:10px;color:var(--muted);margin-top:2px}
+.status-seg{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
 .home-strip{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
 .home-scene-tile{flex:0 0 124px;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:rgba(255,255,255,0.02);cursor:pointer}
 .home-scene-tile img{width:100%;height:76px;object-fit:cover;display:block}
@@ -120,9 +126,13 @@ body.overlay-open{overflow:hidden}
 .sent-row{padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.06);cursor:pointer}
 .sent-row:last-child{border-bottom:none}
 .chip-link{background:rgba(232,185,90,0.12);border:1px solid rgba(232,185,90,0.32);color:var(--gold2);border-radius:999px;padding:5px 11px;font-size:13px;cursor:pointer}
+.alias-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 4px 3px 9px;border-radius:999px;background:rgba(255,255,255,0.05);border:1px solid var(--border);font-size:12px}
 .mini{font-size:12px;color:var(--muted)}
 .tag{display:inline-block;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(78,191,138,0.16);color:var(--jade);border:1px solid rgba(78,191,138,0.28)}
 .tag-gold{background:rgba(232,185,90,0.15);color:var(--gold2);border-color:rgba(232,185,90,0.3)}
+.tag-known{background:rgba(52,211,153,0.2);color:#6ee7b7;border-color:rgba(52,211,153,0.4)}
+.tag-warn{background:rgba(245,158,11,0.18);color:#fcd34d;border-color:rgba(245,158,11,0.38)}
+.tag-muted{background:rgba(154,173,161,0.16);color:var(--muted);border-color:rgba(154,173,161,0.3)}
 .card-item{border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--card);margin-bottom:10px}
 
 </style>
@@ -135,14 +145,14 @@ body.overlay-open{overflow:hidden}
   <div class="banner-in">
     <div class="brand">
       <div class="seal">字</div>
-      <div>
+      <div class="brand-txt">
         <h1>DragonMine v2</h1>
         <div class="sub">Chinese Scene &amp; Knowledge Library</div>
       </div>
     </div>
-    <div style="display:flex;align-items:center;gap:6px">
-      <button class="btn btn-ghost btn-xs" onclick="openGlobalSearch()" aria-label="Search">🔍</button>
-      <button class="btn btn-ghost btn-xs" onclick="openExportSettings()" aria-label="Export and Settings">⚙️</button>
+    <div class="top-acts">
+      <button type="button" class="btn btn-ghost btn-xs" onclick="openGlobalSearch()" aria-label="Search" style="padding:5px 7px;font-size:13px">🔍</button>
+      <button type="button" class="btn btn-ghost btn-xs" onclick="openExportSettings()" aria-label="Export and Settings" style="padding:5px 7px;font-size:13px">⚙️</button>
       <div class="stat-pill" id="statPill">🐉 0d • 0/5</div>
     </div>
   </div>
@@ -189,20 +199,21 @@ body.overlay-open{overflow:hidden}
 
     <div class="card">
       <div class="lbl">3. Meaning &amp; Memory Cue</div>
-      <input id="meaningInput" type="text" placeholder="Meaning / context (e.g. Don't rush yet!)" style="margin-bottom:10px">
-      <input id="hmmInput" type="text" placeholder="Optional HMM cue (Actor / Prop / Set)">
+      <input id="meaningInput" type="text" placeholder="Meaning / context (e.g. Don't rush yet!)" oninput="if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="margin-bottom:10px">
+      <input id="hmmInput" type="text" placeholder="Optional HMM cue (Actor / Prop / Set)" oninput="if(window.v2SaveMineDraft)window.v2SaveMineDraft()">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
-        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer"><input type="checkbox" id="sceneFrontHintChk"> Show meaning inside [ ___ ] on Front</label>
-        <select id="sceneContextSelect" style="width:auto;font-size:12px;padding:4px 8px"><option value="off">Context: Off</option><option value="front">Context: Front masked</option><option value="back">Context: Back only</option></select>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer"><input type="checkbox" id="sceneFrontHintChk" onchange="if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Show meaning inside [ ___ ] on Front</label>
+        <select id="sceneContextSelect" onchange="if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="width:auto;font-size:12px;padding:4px 8px"><option value="off">Context: Off</option><option value="front">Context: Front masked</option><option value="back">Context: Back only</option></select>
       </div>
+      <label class="toggle-row" style="padding:8px 0 0;font-size:13px"><span>Local only (skip Anki export; clozes optional)</span><input id="mineLocalOnlyChk" type="checkbox" onchange="if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="width:18px;height:18px"></label>
     </div>
 
-    <button class="btn btn-gold" onclick="saveSceneCard()">Save Scene Card</button>
+    <button type="button" class="btn btn-gold btn-block" onclick="saveSceneCard()">Save Scene Card</button>
   </section>
 
   </div>
 </div>
-  <!-- LEGACY REVIEW (hidden in v2 M1) -->
+  <!-- LEGACY REVIEW (hidden in v2) -->
   <section id="tab-review" class="panel" style="display:none!important">
     <div class="card" style="padding:10px 12px">
       <input id="cardsSearch" type="text" placeholder="Search hanzi, meaning, or HMM..." oninput="renderReview()" style="margin-bottom:8px">
@@ -247,12 +258,12 @@ body.overlay-open{overflow:hidden}
         <span>Include AnkiDroid <code>{{tts zh_CN}}</code></span>
         <input id="ttsToggle" type="checkbox" checked style="width:20px;height:20px">
       </div>
-      <button class="btn btn-gold" onclick="exportToAnki()" style="margin-top:8px">Export .apkg to AnkiDroid</button>
-      <button class="btn btn-ghost btn-sm" onclick="markAllNew()" style="width:100%;margin-top:8px">Mark all cards as New</button>
+      <button type="button" class="btn btn-gold btn-block" onclick="exportToAnki()" style="margin-top:8px">Export .apkg to AnkiDroid</button>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="markAllNew()" style="width:100%;margin-top:8px">Mark all cards as New</button>
       <div class="row-gap" style="margin-top:8px">
-        <button class="btn btn-ghost btn-sm" style="flex:1" onclick="exportBackupJson()">Backup JSON</button>
-        <button class="btn btn-ghost btn-sm" style="flex:1" onclick="document.getElementById('backupFileIn').click()">Restore JSON</button>
-        <button class="btn btn-danger btn-sm" style="flex:1" onclick="clearExportedCards()">Clear exported</button>
+        <button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="exportBackupJson()">Backup JSON</button>
+        <button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="document.getElementById('backupFileIn').click()">Restore JSON</button>
+        <button type="button" class="btn btn-danger btn-sm" style="flex:1" onclick="clearExportedCards()">Clear exported</button>
       </div>
       <input id="backupFileIn" type="file" accept=".json,application/json" style="display:none" onchange="importBackupJson(event)">
     </div>
@@ -273,7 +284,7 @@ body.overlay-open{overflow:hidden}
         <span>Daily notification if goal unmet</span>
         <input id="remToggle" type="checkbox" checked style="width:20px;height:20px">
       </div>
-      <button class="btn btn-ghost btn-sm" onclick="saveSettings()" style="width:100%;margin-top:8px">Save Goal &amp; Reminder</button>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="saveSettings()" style="width:100%;margin-top:8px">Save Goal &amp; Reminder</button>
     </div>
 
     <div class="card">
@@ -285,15 +296,16 @@ body.overlay-open{overflow:hidden}
 </div>
 
 <div id="sceneDetailOverlay" class="overlay-sheet" hidden></div>
+<div id="wordDetailOverlay" class="overlay-sheet" hidden></div>
 <div id="searchStubOverlay" class="overlay-sheet" hidden></div>
 <button id="fabQuickMine" class="fab-mine" onclick="openQuickMine()">⛏️ Mine</button>
 
-<nav class="nav">
-  <button id="nav-home" class="active" onclick="switchTab('home')"><span class="nav-ico">🏠</span>Home</button>
-  <button id="nav-scenes" onclick="switchTab('scenes')"><span class="nav-ico">🖼️</span>Scenes</button>
-  <button id="nav-words" onclick="switchTab('words')"><span class="nav-ico">字</span>Words</button>
-  <button id="nav-sentences" onclick="switchTab('sentences')"><span class="nav-ico">💬</span>Sentences</button>
-  <button id="nav-collections" onclick="switchTab('collections')"><span class="nav-ico">🗂️</span>Collections</button>
+<nav class="nav" aria-label="Main navigation">
+  <button type="button" id="nav-home" class="active" aria-current="page" onclick="switchTab('home')"><span class="nav-ico">🏠</span>Home</button>
+  <button type="button" id="nav-scenes" onclick="switchTab('scenes')"><span class="nav-ico">🖼️</span>Scenes</button>
+  <button type="button" id="nav-words" onclick="switchTab('words')"><span class="nav-ico">字</span>Words</button>
+  <button type="button" id="nav-sentences" onclick="switchTab('sentences')"><span class="nav-ico">💬</span>Sentences</button>
+  <button type="button" id="nav-collections" onclick="switchTab('collections')"><span class="nav-ico">🗂️</span>Collections</button>
 </nav>
 
 <div id="carouselDialog" style="display:none;position:fixed;inset:0;background:#0d1410;z-index:95;flex-direction:column">
@@ -391,6 +403,13 @@ let editLineTarget = null;
 let editLineSlot = null;
 let editInfoCardIdx = -1;
 let cardBackShown = {};
+window._getMineDraftVars = () => ({ currentImageData, currentBackImageData, sentenceSlots });
+window._setMineDraftVars = d => {
+  if (!d) return;
+  if (d.currentImageData !== undefined) currentImageData = d.currentImageData;
+  if (d.currentBackImageData !== undefined) currentBackImageData = d.currentBackImageData;
+  if (Array.isArray(d.sentenceSlots)) sentenceSlots = d.sentenceSlots;
+};
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -406,7 +425,12 @@ function todayStr() {
 }
 
 function ensureSentenceIds(cards) {
-  for (const c of cards) c.sentences.forEach((r,i) => { if (!r.id) r.id = 'legacy-' + i; });
+  if (!Array.isArray(cards)) return [];
+  for (const c of cards) {
+    if (!c || typeof c !== 'object') continue;
+    if (!Array.isArray(c.sentences)) c.sentences = [];
+    c.sentences.forEach((r, i) => { if (r && !r.id) r.id = 'legacy-' + i; });
+  }
   return cards;
 }
 function freshId() {
@@ -416,10 +440,13 @@ function loadCards() {
   try { return ensureSentenceIds(JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')); } catch (e) { return []; }
 }
 function saveCards(cards) {
-  try { const previous = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-    if (!Array.isArray(previous) || previous.some(c => !c || !Array.isArray(c.sentences))) throw Error();
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(ensureSentenceIds(cards))); return true; } catch (e) {
-    toast('Could not save changes. Your saved cards are unchanged.'); return false;
+  try {
+    if (!Array.isArray(cards) || cards.some(c => !c || typeof c !== 'object' || !Array.isArray(c.sentences))) throw Error('Invalid cards');
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(ensureSentenceIds(cards)));
+    return true;
+  } catch (e) {
+    toast('Could not save changes. Your saved cards are unchanged.');
+    return false;
   }
 }
 function loadSettings() {
@@ -572,12 +599,14 @@ function addSentenceSlot(initialText) {
   if (sentenceSlots.length >= 4) { toast('Max 4 lines per scene'); return; }
   sentenceSlots.push({ text: initialText || '', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: initialText ? autoPinyin(initialText) : '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false });
   renderSentences();
+  if (window.v2SaveMineDraft) window.v2SaveMineDraft();
 }
 
 function removeSentenceSlot(idx) {
   if (sentenceSlots.length <= 1) return;
   sentenceSlots.splice(idx, 1);
   renderSentences();
+  if (window.v2SaveMineDraft) window.v2SaveMineDraft();
 }
 
 function onSentenceInput(idx, val) {
@@ -587,18 +616,21 @@ function onSentenceInput(idx, val) {
   slot.clozeGroups = {};
   if (!slot.pinyinEdited) slot.pinyin = autoPinyin(val);
   renderChipsAndPinyin(idx);
+  if (window.v2SaveMineDraft) window.v2SaveMineDraft();
 }
 
 function setSlotActiveGroup(sIdx, g) {
   const slot = ensureSlotGroups(sentenceSlots[sIdx]);
   slot.activeGroup = g;
   renderSentences();
+  if (window.v2SaveMineDraft) window.v2SaveMineDraft();
 }
 
 function toggleSlotCharMode(sIdx) {
   const slot = ensureSlotGroups(sentenceSlots[sIdx]);
   remapClozeGroupsOnModeToggle(slot, !slot.charMode);
   renderSentences();
+  if (window.v2SaveMineDraft) window.v2SaveMineDraft();
 }
 
 function toggleChip(sIdx, tIdx) {
@@ -607,6 +639,7 @@ function toggleChip(sIdx, tIdx) {
   if (slot.clozeGroups[tIdx] === g) delete slot.clozeGroups[tIdx];
   else slot.clozeGroups[tIdx] = g;
   renderChipsAndPinyin(sIdx);
+  if (window.v2SaveMineDraft) window.v2SaveMineDraft();
 }
 
 function renderSlotChipsHtml(slot, onClickName, idxArg) {
@@ -669,16 +702,16 @@ function renderSentences() {
       renderBlankBarHtml(slot, 'setSlotActiveGroup', 'toggleSlotCharMode', idx) +
       '<div class="chips" id="chips-' + idx + '"></div>' +
       '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px">' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (slot.splitClozes ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].splitClozes=this.checked;renderSlotPreview(' + idx + ')"> Split clozes (1 line per blank)</label>' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (slot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].mergeAdjacent=this.checked;renderSlotPreview(' + idx + ')"> Merge adjacent in same blank</label>' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (slot.splitClozes ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].splitClozes=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Split clozes (1 line per blank)</label>' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (slot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].mergeAdjacent=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Merge adjacent in same blank</label>' +
       '</div>' +
       '<div id="preview-' + idx + '" style="font-size:14px;padding:6px 9px;border-radius:8px;background:rgba(20,28,23,.85);border:1px dashed rgba(212,175,106,.25);margin-bottom:8px;line-height:1.45"></div>' +
       '<div class="py-row">' +
-        '<input id="py-' + idx + '" type="text" placeholder="Auto-pinyin (Back only)" value="' + escHtml(slot.pinyin) + '" oninput="sentenceSlots[' + idx + '].pinyin=this.value; sentenceSlots[' + idx + '].pinyinEdited=true">' +
+        '<input id="py-' + idx + '" type="text" placeholder="Auto-pinyin (Back only)" value="' + escHtml(slot.pinyin) + '" oninput="sentenceSlots[' + idx + '].pinyin=this.value; sentenceSlots[' + idx + '].pinyinEdited=true;if(window.v2SaveMineDraft)window.v2SaveMineDraft()">' +
         '<button class="btn btn-ghost btn-sm" onclick="speakText(sentenceSlots[' + idx + '].text)">🔊</button>' +
       '</div>' +
-      '<input id="hint-' + idx + '" type="text" placeholder="Line hint / meaning (optional, overrides scene meaning)" value="' + escHtml(slot.hint || '') + '" oninput="sentenceSlots[' + idx + '].hint=this.value;renderSlotPreview(' + idx + ')" style="margin-top:8px">' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;margin-top:6px"><input type="checkbox" ' + (slot.frontHint ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].frontHint=this.checked;renderSlotPreview(' + idx + ')"> Show hint inside [ ___ ] on Front</label>' +
+      '<input id="hint-' + idx + '" type="text" placeholder="Line hint / meaning (optional, overrides scene meaning)" value="' + escHtml(slot.hint || '') + '" oninput="sentenceSlots[' + idx + '].hint=this.value;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="margin-top:8px">' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;margin-top:6px"><input type="checkbox" ' + (slot.frontHint ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].frontHint=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Show hint inside [ ___ ] on Front</label>' +
     '</div>';
   }).join('');
   sentenceSlots.forEach((_, idx) => renderChipsAndPinyin(idx));
@@ -824,6 +857,7 @@ function carApplyLines() {
       currentImageData = cv.toDataURL("image/jpeg", 0.78);
       currentBackImageData = ""; window._shotHistory = []; window._shotLastSrc = "";
       updateImagePreview();
+      if (window.v2SaveMineDraft) window.v2SaveMineDraft();
     };
     _img.src = carSlides[carMainIdx];
   }
@@ -925,6 +959,7 @@ function handleImagePick(ev) {
       window._shotHistory = [];
       window._shotLastSrc = '';
       updateImagePreview();
+      if (window.v2SaveMineDraft) window.v2SaveMineDraft();
     };
     img.onerror=()=>toast('Could not read image');
     img.src = e.target.result;
@@ -960,6 +995,7 @@ function clearImage() {
   window._shotLastSrc = '';
   document.getElementById('imgInput').value = '';
   updateImagePreview();
+  if (window.v2SaveMineDraft) window.v2SaveMineDraft();
 }
 
 function buildOneClozeRecord(toks, slot, clozeGroupMap, forceC1) {
@@ -1035,7 +1071,8 @@ function buildOneClozeRecord(toks, slot, clozeGroupMap, forceC1) {
   };
 }
 
-function buildSentenceRecords(slot) {
+function buildSentenceRecords(slot, opts) {
+  opts = opts || {};
   ensureSlotGroups(slot);
   const toks = segmentForSlot(slot.text.trim(), slot.charMode);
   const groupMap = new Map();
@@ -1045,6 +1082,9 @@ function buildSentenceRecords(slot) {
     if (ti >= 0 && ti < toks.length && g > 0) groupMap.set(ti, g);
   });
   if (groupMap.size === 0) {
+    if (opts.allowEmptyCloze) {
+      return [buildOneClozeRecord(toks, slot, groupMap)];
+    }
     const hzIdx = toks.map((t, i) => t.isHz ? i : -1).filter(i => i >= 0);
     if (hzIdx.length > 0) groupMap.set(hzIdx[hzIdx.length - 1], 1);
   }
@@ -1087,20 +1127,23 @@ function buildSentenceRecords(slot) {
 function saveSceneCard() {
   const validSlots = sentenceSlots.filter(s => s.text.trim().length > 0);
   if (validSlots.length === 0) { toast('Paste at least 1 Chinese sentence'); return; }
-  for (let i = 0; i < validSlots.length; i++) {
-    const cg = validSlots[i].clozeGroups || {};
-    if (!Object.keys(cg).some(k => cg[k] > 0)) {
-      toast('Tap at least 1 word to cloze on Line ' + (i + 1));
-      return;
+  const localOnly = !!(document.getElementById('mineLocalOnlyChk') && document.getElementById('mineLocalOnlyChk').checked);
+  if (!localOnly) {
+    for (let i = 0; i < validSlots.length; i++) {
+      const cg = validSlots[i].clozeGroups || {};
+      if (!Object.keys(cg).some(k => cg[k] > 0)) {
+        toast('Tap at least 1 word to cloze on Line ' + (i + 1) + ' (or enable Local only)');
+        return;
+      }
     }
   }
-  const sentences = validSlots.flatMap(buildSentenceRecords).map(r => Object.assign(r,{id:freshId()}));
+  const sentences = validSlots.flatMap(slot => buildSentenceRecords(slot, { allowEmptyCloze: localOnly })).map(r => Object.assign(r, { id: freshId() }));
   const card = {
     id: 'dm_' + freshId(),
     createdAt: Date.now(),
     image: currentImageData,
     exported: false,
-    backImage: (currentBackImageData && currentBackImageData !== currentImageData) ? currentBackImageData : '', 
+    backImage: (currentBackImageData && currentBackImageData !== currentImageData) ? currentBackImageData : '',
     meaning: document.getElementById('meaningInput').value.trim(),
     hmm: document.getElementById('hmmInput').value.trim(),
     contextMode: (document.getElementById('sceneContextSelect') ? document.getElementById('sceneContextSelect').value : 'off'),
@@ -1110,35 +1153,41 @@ function saveSceneCard() {
   const cards = loadCards();
   cards.unshift(card);
   if (!saveCards(cards)) return;
-  let statsSaved=true;
-  try { recordMinedToday(); } catch (_) { statsSaved=false; }
+  if (window.v2InitNewSceneMeta) window.v2InitNewSceneMeta(card, { localOnly });
+  let statsSaved = true;
+  try { recordMinedToday(); } catch (_) { statsSaved = false; }
 
   clearImage();
   sentenceSlots = [];
   addSentenceSlot('');
   document.getElementById('meaningInput').value = '';
   document.getElementById('hmmInput').value = '';
+  if (document.getElementById('mineLocalOnlyChk')) document.getElementById('mineLocalOnlyChk').checked = false;
+  if (window.v2ClearMineDraft) window.v2ClearMineDraft();
   refreshUI();
-  if (window.v2RecordActivity) window.v2RecordActivity('Mined new scene');
-  toast(statsSaved ? 'Saved scene card! 🐉' : 'Card saved; streak could not be updated.');
+  if (window.v2RecordActivity) window.v2RecordActivity((localOnly ? 'Saved local scene' : 'Mined new scene'));
+  toast(statsSaved ? (localOnly ? 'Saved local scene!' : 'Saved scene card! 🐉') : 'Card saved; streak could not be updated.');
 }
 
 function refreshUI() {
   const cards = loadCards();
   const stats = loadStats();
   const settings = loadSettings();
+  const activeCards = cards.filter(c => !(window.isSceneArchived && window.isSceneArchived(c)) && !(window.isSceneLocalOnly && window.isSceneLocalOnly(c)));
+  const newCnt = activeCards.filter(c => !c.exported).length;
   document.getElementById('statPill').textContent = '🐉 ' + stats.streak + 'd • ' + stats.todayCount + '/' + settings.dailyGoal;
-  const newCnt = cards.filter(c => !c.exported).length; document.getElementById('queueCountLbl').textContent = newCnt + ' new / ' + cards.length + ' total';
+  document.getElementById('queueCountLbl').textContent = newCnt + ' ready / ' + cards.length + ' total';
   document.getElementById('deckListCount').textContent = cards.length + ' saved';
 
-  const teaserCard = cards.length > 0 ? cards[Math.floor(Math.random() * cards.length)] : null;
+  const teaserPool = activeCards.length > 0 ? activeCards : cards.filter(c => !(window.isSceneArchived && window.isSceneArchived(c)));
+  const teaserCard = teaserPool.length > 0 ? teaserPool[Math.floor(Math.random() * teaserPool.length)] : null;
   const teaserLine = teaserCard && teaserCard.sentences.length > 0 ? teaserCard.sentences[0].widgetTeaser : '先别 [ ___ ] ！';
   if (window.AndroidBridge && window.AndroidBridge.syncWidgetState) {
     window.AndroidBridge.syncWidgetState(JSON.stringify({
       streak: stats.streak,
       todayCount: stats.todayCount,
       dailyGoal: settings.dailyGoal,
-      queuedCount: cards.filter(c => !c.exported).length,
+      queuedCount: newCnt,
       teaserHanzi: teaserLine,
       teaserCardId: teaserCard ? teaserCard.id : ''
     }));
@@ -1168,8 +1217,10 @@ function renderDeckList() {
 function deleteCard(i) {
   if (!confirm('Delete this scene card?')) return;
   const cards = loadCards();
+  const removed = cards[i];
   cards.splice(i, 1);
   if (!saveCards(cards)) return;
+  if (removed && window.v2DeleteSceneMeta) window.v2DeleteSceneMeta(removed.id);
   refreshUI();
   toast('Card deleted');
 }
@@ -1497,15 +1548,26 @@ function clearExportedCards() {
   const expCount = cards.filter(c => c.exported).length;
   if (expCount === 0) { toast('No exported cards to clear'); return; }
   if (!confirm('Remove ' + expCount + ' exported card(s) from DragonMine?')) return;
-  if (!saveCards(cards.filter(c => !c.exported))) return;
+  const kept = cards.filter(c => !c.exported);
+  if (!saveCards(kept)) return;
+  if (window.v2PruneMissingSceneMeta) window.v2PruneMissingSceneMeta(kept.map(c => c.id));
   refreshUI();
   toast('Cleared ' + expCount + ' exported card(s)');
 }
 
 function exportBackupJson() {
   const cards = loadCards();
-  if (cards.length === 0) { toast('No cards to backup'); return; }
-  const json = JSON.stringify({ version: 1, exportedAt: Date.now(), cards: cards });
+  const meta = window.v2ExportMeta ? window.v2ExportMeta() : null;
+  const hasMeta = !!(meta && ((meta.wordMeta && Object.keys(meta.wordMeta).length) || (meta.collections && meta.collections.length)));
+  if (cards.length === 0 && !hasMeta) { toast('No data to backup'); return; }
+  const json = JSON.stringify({
+    version: 2,
+    exportedAt: Date.now(),
+    cards: cards,
+    meta: meta,
+    stats: loadStats(),
+    settings: loadSettings()
+  });
   if (window.AndroidBridge && typeof window.AndroidBridge.exportBackupJson === 'function') {
     const res = window.AndroidBridge.exportBackupJson(json);
     if (res && res.startsWith('OK:')) toast('Choose where to save ' + res.slice(3));
@@ -1525,24 +1587,27 @@ function exportBackupJson() {
   a.download = fname;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-  toast('Backup downloaded (' + cards.length + ' cards)');
+  toast('Backup downloaded (' + cards.length + ' scene(s))');
 }
 
 function cleanCardMarkup(v) {
   return v.replace(/<[^>]*>|</g, tag => /^(<span class="(?:blank|t[0-4](?: py-cloze)?|py-cloze(?: t[0-4])?)">|<span style="color:#e2c685;text-decoration:underline">|<\/span>|<br\s*\/?>)$/.test(tag) ? tag : escHtml(tag));
 }
-function validateBackup(data) {
-  const list = Array.isArray(data) ? data : data && data.version === 1 && data.cards;
+function parseBackupPayload(data) {
+  const isV2 = !!(data && !Array.isArray(data) && data.version === 2);
+  const list = Array.isArray(data) ? data : (data && (data.version === 1 || data.version === 2) && data.cards);
   if (!Array.isArray(list) || list.length > 5000) throw Error('Invalid cards');
+  const metaScene = (isV2 && data.meta && data.meta.sceneMeta && typeof data.meta.sceneMeta === 'object') ? data.meta.sceneMeta : {};
   const ids = new Set();
   const text = (o,k,max=100000) => {
     const v=o[k]; if(v===undefined) return '';
     if(typeof v!=='string'||v.length>max||v.includes('\u001f')) throw Error('Invalid '+k); return v;
   };
   const id = v => typeof v==='string' && /^[a-zA-Z0-9_-]{1,100}$/.test(v);
-  return ensureSentenceIds(list.map(c => {
+  const cards = ensureSentenceIds(list.map(c => {
     if(!c || !id(c.id) || ids.has(c.id) || !Array.isArray(c.sentences) || !c.sentences.length || c.sentences.length>200) throw Error('Invalid scene');
     ids.add(c.id);
+    const isLocal = !!(metaScene[c.id] && metaScene[c.id].localOnly === true);
     const out={id:c.id,createdAt:Number.isFinite(c.createdAt)?c.createdAt:0,exported:c.exported===true,sceneFrontHint:c.sceneFrontHint===true};
     if(['off','front','back'].includes(c.contextMode)) out.contextMode=c.contextMode;
     for(const k of ['meaning','hmm','image','backImage']) out[k]=text(c,k,k.endsWith('mage')?11000000:100000);
@@ -1553,12 +1618,22 @@ function validateBackup(data) {
       const n={id:r.id===undefined?'legacy-'+i:r.id,frontHint:r.frontHint===true,charMode:r.charMode===true};
       if(!id(n.id)||lineIds.has(n.id)) throw Error('Invalid sentence ID'); lineIds.add(n.id);
       for(const k of ['plain','hint','pinyin','targetWord','ankiCloze','widgetTeaser','pinyinHtml','targetPinyinHtml','maskedHtml','revealHtml']) n[k]=text(r,k);
-      if(!n.plain.trim()||!n.ankiCloze.trim()) throw Error('Empty line');
+      if(!n.plain.trim() || (!isLocal && !n.ankiCloze.trim())) throw Error('Empty line');
+      if(isLocal && !n.ankiCloze.trim()) n.ankiCloze = n.plain;
       for(const k of ['pinyinHtml','targetPinyinHtml','maskedHtml','revealHtml']) n[k]=cleanCardMarkup(n[k]);
       return n;
     });
     return out;
   }));
+  return {
+    cards: cards,
+    meta: isV2 && data.meta && typeof data.meta === 'object' ? data.meta : null,
+    stats: isV2 && data.stats && typeof data.stats === 'object' ? data.stats : null,
+    settings: isV2 && data.settings && typeof data.settings === 'object' ? data.settings : null
+  };
+}
+function validateBackup(data) {
+  return parseBackupPayload(data).cards;
 }
 function importBackupJson(ev) {
   const file = ev.target.files && ev.target.files[0];
@@ -1568,8 +1643,9 @@ function importBackupJson(ev) {
   reader.onload = e => {
     try {
       const data = JSON.parse(e.target.result);
-      const incoming = validateBackup(data);
-      if (!incoming.length) { toast('No cards in backup file'); return; }
+      const parsed = parseBackupPayload(data);
+      const incoming = parsed.cards;
+      if (!incoming.length && !parsed.meta) { toast('No data in backup file'); return; }
       const cur = loadCards();
       const seen = new Set(cur.map(c => c.id));
       let added = 0;
@@ -1579,8 +1655,24 @@ function importBackupJson(ev) {
         }
       });
       if (!saveCards(cur)) return;
+      if (parsed.meta && window.v2ImportMeta) window.v2ImportMeta(parsed.meta);
+      if (parsed.stats) {
+        try {
+          const curS = JSON.parse(localStorage.getItem(STATS_KEY) || '{}');
+          const mergedS = {
+            streak: Math.max(parsed.stats.streak || 0, curS.streak || 0),
+            todayCount: Math.max(parsed.stats.todayCount || 0, curS.todayCount || 0),
+            lastDate: (parsed.stats.lastDate && (!curS.lastDate || parsed.stats.lastDate >= curS.lastDate)) ? parsed.stats.lastDate : (curS.lastDate || todayStr())
+          };
+          localStorage.setItem(STATS_KEY, JSON.stringify(mergedS));
+        } catch (_) {}
+      }
+      if (parsed.settings && !localStorage.getItem(SETTINGS_KEY)) {
+        try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(parsed.settings)); } catch (_) {}
+      }
+      if (window.v2RecordActivity) window.v2RecordActivity('Restored backup (' + added + ' new scene(s))');
       refreshUI();
-      toast('Imported ' + added + ' new card(s)');
+      toast('Imported ' + added + ' new scene(s)');
     } catch (err) {
       toast('Invalid backup file');
     } finally {
@@ -1644,21 +1736,13 @@ function saveSettings() {
   toast('Settings & reminder saved!');
 }
 
-function switchTab(tab) {
-  ['mine', 'review', 'export'].forEach(t => {
-    document.getElementById('tab-' + t).classList.toggle('active', t === tab);
-    document.getElementById('nav-' + t).classList.toggle('active', t === tab);
-  });
-  if (tab === 'review') renderReview();
-  if (tab === 'export') renderDeckList();
-}
-
 function usePendingShot() {
   if (!window._pendingShot || window._editingCardImgId) return;
   if (currentImageData && !confirm('Replace the current draft screenshot?')) return;
   currentImageData=window._pendingShot; currentBackImageData='';
   window._pendingShot=''; window._shotHistory=[]; window._shotLastSrc='';
   document.getElementById('pendingShotBtn').hidden=true; updateImagePreview();
+  if (window.v2SaveMineDraft) window.v2SaveMineDraft();
 }
 window.onNativeLaunch = function() {
   if (!window.AndroidBridge || !window.AndroidBridge.consumeLaunchPayload) return;
@@ -1667,13 +1751,30 @@ window.onNativeLaunch = function() {
     if (p.sharedImage && (window._editingCardImgId || (currentImageData && !confirm('Replace your current draft screenshot with the shared image?')))) {
       window._pendingShot = p.sharedImage;
       document.getElementById('pendingShotBtn').hidden=false;
-    } else if (p.sharedImage) { currentImageData = p.sharedImage; currentBackImageData = ''; window._shotHistory = []; window._shotLastSrc = ''; updateImagePreview(); }
-    if (p.sharedText) {
-      addSentenceSlot(p.sharedText);
+    } else if (p.sharedImage) {
+      currentImageData = p.sharedImage;
+      currentBackImageData = '';
+      window._shotHistory = [];
+      window._shotLastSrc = '';
+      updateImagePreview();
+      if (window.v2SaveMineDraft) window.v2SaveMineDraft();
     }
-    if (p.sharedImage || p.sharedText || p.tab === 'mine') openQuickMine();
-    else if (p.tab) switchTab(p.tab);
-    if (p.cardId && window.openSceneDetail) openSceneDetail(p.cardId);
+    if (p.sharedText) {
+      if (sentenceSlots.length === 1 && !sentenceSlots[0].text.trim()) {
+        onSentenceInput(0, p.sharedText);
+        renderSentences();
+      } else {
+        addSentenceSlot(p.sharedText);
+      }
+      if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+    }
+    if (p.sharedImage || p.sharedText || p.tab === 'mine') {
+      if (window.openQuickMine) openQuickMine();
+    } else if (p.cardId && window.openSceneDetail) {
+      openSceneDetail(p.cardId);
+    } else if (p.tab && window.switchTab) {
+      switchTab(p.tab);
+    }
   } catch (e) {}
 };
 
@@ -1685,12 +1786,13 @@ window.onNativeLaunch = function() {
   document.getElementById('deckNameInput').value = s.deckName;
   addSentenceSlot('');
   refreshUI();
-  window.onNativeLaunch();
 })();
 </script>
 <script defer src="ocr/tesseract.min.js"></script>
 <script defer src="ocr-helper.js"></script>
-<script src="v2-m1.js"></script>
+<script src="v2-store.js"></script>
+<script src="v2-words.js"></script>
+<script src="v2-shell.js"></script>
 <script src="shot-editor.js"></script>
 </body>
 </html>
