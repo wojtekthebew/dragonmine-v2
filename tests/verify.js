@@ -197,12 +197,13 @@ test('index.html asset refs exist, no speakLine/blurBox bugs, static HTML IDs un
   }
   const themeCss = fs.readFileSync(path.join(WWW, 'dm-theme.css'), 'utf8');
   const cssUrls = [...themeCss.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/gi)].map(m => m[1]);
-  assert(cssUrls.length >= 2, 'expected offline font url() declarations in dm-theme.css');
+  assert(cssUrls.length >= 4, 'expected 4 offline font url() declarations (latin + latin-ext) in dm-theme.css');
   for (const u of cssUrls) {
     assert(!/^https?:|^data:/i.test(u), `dm-theme.css must not use external url(): ${u}`);
     const assetPath = path.join(WWW, u);
     assert(fs.existsSync(assetPath) && fs.statSync(assetPath).size > 0, `missing or empty CSS asset: ${u}`);
   }
+  assert(html.includes('<meta name="color-scheme" content="light">'), 'index.html must declare light color-scheme default');
 
   const shotJs = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
   assert(!shotJs.includes('blurBox('), 'shot-editor.js must not call undefined blurBox()');

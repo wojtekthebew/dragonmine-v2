@@ -2,26 +2,28 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<script>
+(function(){try{var t=localStorage.getItem('dragonmine_theme_v1');if(t==='dark'||t==='light'){document.querySelector('meta[name="color-scheme"]').content=t;}}catch(e){}})();
+</script>
 <title>DragonMine</title>
 <link rel="stylesheet" href="dm-theme.css">
 </head>
 <body>
-<div class="atmo-stage" aria-hidden="true"><img src="dragon_bg.jpg" alt=""></div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <header class="banner">
   <div class="banner-in">
     <div class="brand">
-      <div class="seal" aria-hidden="true">字</div>
+      <div class="seal chop" aria-hidden="true">龍</div>
       <div class="brand-txt">
         <h1>DragonMine</h1>
-        <div class="sub">Immersion Library</div>
       </div>
     </div>
     <div class="top-acts">
-      <div class="stat-pill" id="statPill" title="Streak and daily harvest"><span data-dm-ico="flame" data-dm-size="13"></span><span id="statPillTxt">0d · 0/5</span></div>
-      <button type="button" class="btn btn-ghost btn-icon" onclick="openGlobalSearch()" aria-label="Search"><span data-dm-ico="search" data-dm-size="16"></span></button>
-      <button type="button" class="btn btn-ghost btn-icon" onclick="openExportSettings()" aria-label="Export and Settings"><span data-dm-ico="settings" data-dm-size="16"></span></button>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="openGlobalSearch()" aria-label="Search"><span data-dm-ico="search" data-dm-size="18"></span></button>
+      <button type="button" class="btn btn-ghost btn-icon" id="themeToggleBtn" onclick="toggleTheme()" aria-label="Toggle color theme" title="Toggle Light / Dark Ink"><span class="theme-ico-to-dark" data-dm-ico="moon" data-dm-size="18"></span><span class="theme-ico-to-light" data-dm-ico="sun" data-dm-size="18"></span></button>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="openExportSettings()" aria-label="Export and Settings"><span data-dm-ico="sliders" data-dm-size="18"></span><span class="ready-dot" id="readyDot" hidden aria-hidden="true"></span></button>
     </div>
   </div>
 </header>
@@ -36,14 +38,14 @@
 
 <div id="quickMineOverlay" class="overlay-sheet" hidden>
   <div class="overlay-head">
-    <strong style="display:inline-flex;align-items:center;gap:7px;color:var(--gold2);font-size:15px"><span data-dm-ico="mine" data-dm-size="16"></span><span>Quick Mine</span></strong>
+    <strong style="display:inline-flex;align-items:center;gap:7px;color:var(--text);font-size:15px"><span data-dm-ico="mine" data-dm-size="16"></span><span>Quick Mine</span></strong>
     <button type="button" class="btn btn-ghost btn-sm" onclick="closeQuickMine()"><span>Done</span><span data-dm-ico="close" data-dm-size="14"></span></button>
   </div>
   <div class="wrap" style="padding-top:10px">
   <!-- TAB 1: MINE -->
   <section id="tab-mine" class="panel active">
     <div class="card">
-      <div class="lbl">1. Game Screenshot <span id="imgInfo">Auto-compressed</span></div>
+      <div class="lbl">Screenshot <span id="imgInfo">Auto-compressed</span></div>
       <div class="img-drop" onclick="document.getElementById('imgInput').click()">
         <img id="imgPreview" style="display:none">
         <div id="imgEmpty" class="img-placeholder">
@@ -61,17 +63,17 @@
     </div>
 
     <div class="card">
-      <div class="lbl">2. Scene Sentences <span>Tap word chips to cloze</span></div>
+      <div class="lbl">Sentences <span>Tap word chips to cloze</span></div>
       <div id="sentencesList"></div>
       <div class="row-gap" style="margin-top:0">
-        <button type="button" class="btn btn-ghost btn-sm" id="btnCarouselShots" onclick="openCarouselPicker()" style="flex:1"><span data-dm-ico="carousel" data-dm-size="14"></span><span>Carousel + Notepad</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCarouselShots" onclick="openCarouselPicker()" style="flex:1"><span data-dm-ico="carousel" data-dm-size="14"></span><span style="white-space:nowrap">Carousel</span></button>
         <input type="file" id="carouselInput" accept="image/*" multiple style="display:none" onchange="handleCarouselPick(event)">
         <button type="button" class="btn btn-ghost btn-sm" onclick="addSentenceSlot()" style="flex:1"><span data-dm-ico="plus" data-dm-size="14"></span><span>Add line</span></button>
       </div>
     </div>
 
     <div class="card">
-      <div class="lbl">3. Meaning &amp; Memory Cue</div>
+      <div class="lbl">Meaning &amp; cue</div>
       <input id="meaningInput" type="text" placeholder="Meaning / context (e.g. Don't rush yet!)" oninput="if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="margin-bottom:10px">
       <input id="hmmInput" type="text" placeholder="Optional HMM cue (Actor / Prop / Set)" oninput="if(window.v2SaveMineDraft)window.v2SaveMineDraft()">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
@@ -101,7 +103,7 @@
 
 <div id="exportSettingsOverlay" class="overlay-sheet" hidden>
   <div class="overlay-head">
-    <strong style="display:inline-flex;align-items:center;gap:7px;color:var(--gold2);font-size:15px"><span data-dm-ico="export" data-dm-size="16"></span><span>Export &amp; Settings</span></strong>
+    <strong style="display:inline-flex;align-items:center;gap:7px;color:var(--text);font-size:15px"><span data-dm-ico="export" data-dm-size="16"></span><span>Export &amp; Settings</span></strong>
     <button type="button" class="btn btn-ghost btn-sm" onclick="closeExportSettings()"><span>Done</span><span data-dm-ico="close" data-dm-size="14"></span></button>
   </div>
   <div class="wrap" style="padding-top:10px">
@@ -142,7 +144,7 @@
     </div>
 
     <div class="card">
-      <div class="lbl">Daily Goal &amp; Widget Reminder</div>
+      <div class="lbl">Daily Goal &amp; Widget Reminder <span id="settingsStatsLbl" class="mini">0d · 0/5</span></div>
       <div class="row-gap" style="margin-bottom:10px">
         <div style="flex:1">
           <div style="font-size:12px;color:var(--muted);margin-bottom:4px">Daily Goal</div>
@@ -171,19 +173,19 @@
 <div id="sceneDetailOverlay" class="overlay-sheet" hidden></div>
 <div id="wordDetailOverlay" class="overlay-sheet" hidden></div>
 <div id="searchStubOverlay" class="overlay-sheet" hidden></div>
-<button type="button" id="fabQuickMine" class="fab-mine" onclick="openQuickMine()" aria-label="Quick Mine"><span data-dm-ico="mine" data-dm-size="16"></span><span>Mine</span></button>
+<button type="button" id="fabQuickMine" class="fab-mine" onclick="openQuickMine()" aria-label="Quick Mine"><span data-dm-ico="mine" data-dm-size="20"></span></button>
 
 <nav class="nav" aria-label="Main navigation">
-  <button type="button" id="nav-home" class="active" aria-current="page" onclick="switchTab('home')"><span class="nav-ico" data-dm-ico="home" data-dm-size="18"></span><span>Home</span></button>
-  <button type="button" id="nav-scenes" onclick="switchTab('scenes')"><span class="nav-ico" data-dm-ico="scenes" data-dm-size="18"></span><span>Scenes</span></button>
-  <button type="button" id="nav-words" onclick="switchTab('words')"><span class="nav-ico nav-hanzi" aria-hidden="true">字</span><span>Words</span></button>
-  <button type="button" id="nav-sentences" onclick="switchTab('sentences')"><span class="nav-ico" data-dm-ico="sentences" data-dm-size="18"></span><span>Sentences</span></button>
-  <button type="button" id="nav-collections" onclick="switchTab('collections')"><span class="nav-ico" data-dm-ico="collections" data-dm-size="18"></span><span>Collections</span></button>
+  <button type="button" id="nav-home" class="active" aria-current="page" onclick="switchTab('home')"><span class="nav-ico" data-dm-ico="home" data-dm-size="19"></span><span>Home</span></button>
+  <button type="button" id="nav-scenes" onclick="switchTab('scenes')"><span class="nav-ico" data-dm-ico="scenes" data-dm-size="19"></span><span>Scenes</span></button>
+  <button type="button" id="nav-words" onclick="switchTab('words')"><span class="nav-ico" data-dm-ico="words" data-dm-size="19"></span><span>Words</span></button>
+  <button type="button" id="nav-sentences" onclick="switchTab('sentences')"><span class="nav-ico" data-dm-ico="sentences" data-dm-size="19"></span><span>Sentences</span></button>
+  <button type="button" id="nav-collections" onclick="switchTab('collections')"><span class="nav-ico" data-dm-ico="collections" data-dm-size="19"></span><span>Collections</span></button>
 </nav>
 
 <div id="carouselDialog" style="display:none;position:fixed;inset:0;background:var(--bg);z-index:95;flex-direction:column">
   <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)">
-    <div style="display:flex;align-items:center;gap:8px"><strong style="color:var(--gold2);font-size:14px">Carousel + Notepad</strong><span id="carCounter" style="font-size:12px;color:var(--muted)">1 / 1</span></div>
+    <div style="display:flex;align-items:center;gap:8px"><strong style="color:var(--text);font-size:14px">Carousel + Notepad</strong><span id="carCounter" style="font-size:12px;color:var(--muted)">1 / 1</span></div>
     <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick="closeCarousel()" aria-label="Close carousel"><span data-dm-ico="close" data-dm-size="15"></span></button>
   </div>
   <div style="display:flex;gap:6px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--line);align-items:center">
@@ -197,11 +199,11 @@
   </div>
   <div id="carStage" style="flex:1;min-height:180px;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;background:var(--ink);position:relative;border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
     <img id="carImg" draggable="false" style="max-width:100%;max-height:100%;transform-origin:center center;user-select:none;-webkit-user-select:none;pointer-events:none" />
-    <div style="position:absolute;inset:8px;border:1.5px dashed rgba(216,179,106,.45);border-radius:10px;pointer-events:none"></div>
+    <div style="position:absolute;inset:8px;border:1px dashed var(--line-strong);border-radius:2px;pointer-events:none"></div>
   </div>
-  <div style="padding:10px 12px;border-top:1px solid var(--line);background:var(--surface-1)">
+  <div style="padding:10px 12px;border-top:1px solid var(--line);background:var(--bg-elev)">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-      <span style="font-size:12px;color:var(--gold2);font-weight:700">Notepad (1 line per row)</span>
+      <span style="font-size:12px;color:var(--text);font-weight:700">Notepad (1 line per row)</span>
       <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px"><input type="checkbox" id="carHanziOnly" checked> Hanzi only</label>
     </div>
     <textarea id="carNote" rows="4" placeholder="Swipe slides above, copy or OCR lines here..."></textarea>
@@ -541,12 +543,12 @@ function renderBlankBarHtml(slot, groupFn, modeFn, idxArg) {
   const prefix = idxArg !== null ? idxArg + ',' : '';
   const pills = [1, 2, 3, 4].map(g => {
     const act = slot.activeGroup === g ? ' act-' + g : '';
-    return '<button type="button" class="bpill' + act + '" onclick="' + groupFn + '(' + prefix + g + ')">Blank ' + g + '</button>';
+    return '<button type="button" class="bpill' + act + '" style="min-width:30px;padding:4px 8px" aria-label="Blank ' + g + '" onclick="' + groupFn + '(' + prefix + g + ')">' + g + '</button>';
   }).join('');
   const modeArg = idxArg !== null ? idxArg : '';
-  const modeLabel = slot.charMode ? 'Chars (1字)' : 'Words';
-  return '<div class="blank-bar"><div class="blank-pills"><span style="font-size:11px;color:var(--muted)">Tap:</span>' + pills + '</div>' +
-    '<button type="button" class="btn btn-ghost btn-sm" style="padding:3px 9px;font-size:11px" onclick="' + modeFn + '(' + modeArg + ')">' + modeLabel + '</button></div>';
+  const modeLabel = slot.charMode ? 'Chars' : 'Words';
+  return '<div class="blank-bar" style="flex-wrap:nowrap"><div class="blank-pills"><span style="font-size:11.5px;color:var(--muted);margin-right:2px">Blank:</span>' + pills + '</div>' +
+    '<button type="button" class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:11.5px;min-height:30px;flex-shrink:0" onclick="' + modeFn + '(' + modeArg + ')">' + modeLabel + '</button></div>';
 }
 
 function renderSlotPreviewHtml(slot) {
@@ -555,7 +557,7 @@ function renderSlotPreviewHtml(slot) {
   const hasAny = Object.keys(cg).some(k => cg[k] > 0);
   if (!hasAny) return '<span style="color:var(--muted);font-style:italic">Tap word(s) above to preview cloze...</span>';
   const recs = buildSentenceRecords(slot);
-  return recs.map((r, i) => (recs.length > 1 ? '<span style="color:var(--gold);font-size:11px;margin-right:4px">#' + (i + 1) + '</span>' : '') + r.maskedHtml).join('<br>');
+  return recs.map((r, i) => (recs.length > 1 ? '<span style="color:var(--primary);font-size:11px;margin-right:4px">#' + (i + 1) + '</span>' : '') + r.maskedHtml).join('<br>');
 }
 
 function renderSlotPreview(idx) {
@@ -579,19 +581,19 @@ function renderSentences() {
     const rmBtn = sentenceSlots.length > 1 ? '<button class="btn btn-danger btn-sm" onclick="removeSentenceSlot(' + idx + ')">Delete line</button>' : '<button class="btn btn-ghost btn-sm" onclick="onSentenceInput(' + idx + ', String());renderSentences()">Clear</button>';
     return '<div class="sent-block">' +
       '<div class="sent-top"><span>Line ' + (idx + 1) + '</span>' + rmBtn + '</div>' +
-      '<textarea id="ta-' + idx + '" placeholder="Paste Simplified Chinese line..." oninput="onSentenceInput(' + idx + ', this.value)">' + escHtml(slot.text) + '</textarea>' +
+      '<textarea id="ta-' + idx + '" rows="2" style="resize:none" placeholder="Paste Simplified Chinese line..." oninput="onSentenceInput(' + idx + ', this.value)">' + escHtml(slot.text) + '</textarea>' +
       renderBlankBarHtml(slot, 'setSlotActiveGroup', 'toggleSlotCharMode', idx) +
       '<div class="chips" id="chips-' + idx + '"></div>' +
       '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px">' +
       '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (slot.splitClozes ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].splitClozes=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Split clozes (1 line per blank)</label>' +
       '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (slot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].mergeAdjacent=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Merge adjacent in same blank</label>' +
       '</div>' +
-      '<div id="preview-' + idx + '" style="font-size:14px;padding:6px 9px;border-radius:8px;background:rgba(20,28,23,.85);border:1px dashed rgba(212,175,106,.25);margin-bottom:8px;line-height:1.45"></div>' +
+      '<div id="preview-' + idx + '"></div>' +
       '<div class="py-row">' +
         '<input id="py-' + idx + '" type="text" placeholder="Auto-pinyin (Back only)" value="' + escHtml(slot.pinyin) + '" oninput="sentenceSlots[' + idx + '].pinyin=this.value; sentenceSlots[' + idx + '].pinyinEdited=true;if(window.v2SaveMineDraft)window.v2SaveMineDraft()">' +
         '<button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Speak line" onclick="speakText(sentenceSlots[' + idx + '].text)">' + (window.DMIcon ? window.DMIcon('volume', 15) : '') + '</button>' +
       '</div>' +
-      '<input id="hint-' + idx + '" type="text" placeholder="Line hint / meaning (optional, overrides scene meaning)" value="' + escHtml(slot.hint || '') + '" oninput="sentenceSlots[' + idx + '].hint=this.value;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="margin-top:8px">' +
+      '<input id="hint-' + idx + '" type="text" placeholder="Line hint / meaning (optional)" value="' + escHtml(slot.hint || '') + '" oninput="sentenceSlots[' + idx + '].hint=this.value;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="margin-top:8px">' +
       '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;margin-top:6px"><input type="checkbox" ' + (slot.frontHint ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].frontHint=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Show hint inside [ ___ ] on Front</label>' +
     '</div>';
   }).join('');
@@ -917,7 +919,7 @@ function buildOneClozeRecord(toks, slot, clozeGroupMap, forceC1) {
       ankiCloze += '{{c' + cNum + '::' + chunk + (useFrontHint ? '::' + safeFrontHint : '') + '}}';
       const blankLabel = useFrontHint ? ('[ ' + escHtml(hintStr) + ' ]') : '[ ___ ]';
       maskedHtml += '<span class="blank">' + blankLabel + '</span>';
-      revealHtml += '<span style="color:#e2c685;text-decoration:underline">' + escHtml(chunk) + '</span>';
+      revealHtml += '<span class="cloze-mark">' + escHtml(chunk) + '</span>';
       widgetTeaser += ' ' + (useFrontHint ? '[' + hintStr + ']' : '[ ___ ]') + ' ';
     } else {
       const txt = toks[i].text;
@@ -1057,9 +1059,16 @@ function refreshUI() {
   const activeCards = cards.filter(c => !(window.isSceneArchived && window.isSceneArchived(c)) && !(window.isSceneLocalOnly && window.isSceneLocalOnly(c)));
   const newCnt = activeCards.filter(c => !c.exported).length;
   const pillTxt = document.getElementById('statPillTxt');
+  const pillEl = document.getElementById('statPill');
   const pillText = stats.streak + 'd · ' + stats.todayCount + '/' + settings.dailyGoal;
   if (pillTxt) pillTxt.textContent = pillText;
-  else document.getElementById('statPill').textContent = pillText;
+  else if (pillEl) pillEl.textContent = pillText;
+  const setStatsLbl = document.getElementById('settingsStatsLbl');
+  if (setStatsLbl) setStatsLbl.textContent = pillText;
+  const readyDot = document.getElementById('readyDot');
+  if (readyDot) readyDot.hidden = (newCnt === 0);
+  const fab = document.getElementById('fabQuickMine');
+  if (fab && window.DM2 && window.DM2.hasMineDraft) fab.classList.toggle('has-draft', !!window.DM2.hasMineDraft());
   document.getElementById('queueCountLbl').textContent = newCnt + ' ready / ' + cards.length + ' total';
   document.getElementById('deckListCount').textContent = cards.length + ' saved';
 
@@ -1354,14 +1363,14 @@ function renderReview(cardIdOverride) {
 
     const linesHtml = c.sentences.map((s, sIdx) => {
       if (editLineTarget && editLineTarget.cIdx === idx && editLineTarget.sIdx === sIdx && editLineSlot) {
-        return '<div style="padding:10px;border:1px solid var(--gold);border-radius:10px;margin:8px 0;background:rgba(11,17,14,.7)">' +
+        return '<div style="padding:12px;border:1px solid var(--primary);border-radius:2px;margin:8px 0;background:var(--bg-elev)">' +
           '<textarea id="cardEditTa" oninput="onCardEditInput(this.value)">' + escHtml(editLineSlot.text) + '</textarea>' +
           renderBlankBarHtml(editLineSlot, 'setCardEditActiveGroup', 'toggleCardEditCharMode', null) + '<div class="chips" id="cardEditChips"></div>' +
           '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px">' +
           '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (editLineSlot.splitClozes ? 'checked ' : '') + 'onchange="editLineSlot.splitClozes=this.checked;renderCardEditPreview()"> Split clozes (1 line per blank)</label>' +
           '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (editLineSlot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="editLineSlot.mergeAdjacent=this.checked;renderCardEditPreview()"> Merge adjacent chips = 1 blank</label>' +
           '</div>' +
-          '<div id="cardEditPreview" style="font-size:14px;padding:6px 9px;border-radius:8px;background:rgba(20,28,23,.85);border:1px dashed rgba(212,175,106,.25);margin-bottom:8px;line-height:1.45"></div>' +
+          '<div id="cardEditPreview"></div>' +
           '<input id="cardEditPy" type="text" placeholder="Pinyin" value="' + escHtml(editLineSlot.pinyin) + '" oninput="editLineSlot.pinyin=this.value;editLineSlot.pinyinEdited=true" style="margin-bottom:8px">' +
           '<input id="cardEditHint" type="text" placeholder="Line hint / meaning (optional)" value="' + escHtml(editLineSlot.hint || '') + '" oninput="editLineSlot.hint=this.value;renderCardEditPreview()" style="margin-bottom:8px">' +
           '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;margin-bottom:8px"><input type="checkbox" ' + (editLineSlot.frontHint ? 'checked ' : '') + 'onchange="editLineSlot.frontHint=this.checked;renderCardEditPreview()"> Show hint inside [ ___ ] on Front</label>' +
@@ -1373,7 +1382,7 @@ function renderReview(cardIdOverride) {
       }
       return '<div style="padding:8px 0;border-top:1px solid var(--line)">' +
         '<div style="font-size:18px;font-weight:700;line-height:1.4">' + s.maskedHtml + '</div>' +
-        (s.targetWord ? '<div style="display:flex;align-items:center;gap:5px;font-size:13px;font-weight:700;color:var(--gold2);margin-top:3px">' + (window.DMIcon ? window.DMIcon('target', 13) : '') + '<span>' + escHtml(s.targetWord) + (s.targetPinyinHtml ? ' · <span style="font-weight:600">' + s.targetPinyinHtml + '</span>' : '') + '</span></div>' : '') + '<div style="font-size:16px;color:var(--text-2);margin-top:2px">' + s.revealHtml + '</div>' +
+        (s.targetWord ? '<div style="display:flex;align-items:center;gap:5px;font-size:13px;font-weight:700;color:var(--primary);margin-top:3px">' + (window.DMIcon ? window.DMIcon('target', 13) : '') + '<span>' + escHtml(s.targetWord) + (s.targetPinyinHtml ? ' · <span style="font-weight:600">' + s.targetPinyinHtml + '</span>' : '') + '</span></div>' : '') + '<div style="font-size:16px;color:var(--text-2);margin-top:2px">' + s.revealHtml + '</div>' +
         '<div style="font-size:13px;margin-top:2px">' + s.pinyinHtml + '</div>' +
         (s.hint ? '<div style="display:flex;align-items:center;gap:5px;font-size:13px;color:var(--text-2);margin-top:3px">' + (window.DMIcon ? window.DMIcon('spark', 12) : '') + '<span>' + escHtml(s.hint) + '</span></div>' : '') +
         '<div class="row-gap" style="margin-top:6px">' +
@@ -1383,14 +1392,14 @@ function renderReview(cardIdOverride) {
         '</div>' +
       '</div>';
     }).join('') + ((editLineTarget && editLineTarget.cIdx === idx && editLineTarget.isNew && editLineSlot) ? (
-      '<div style="padding:10px;border:1px solid var(--gold);border-radius:10px;margin:8px 0;background:rgba(11,17,14,.7)">' +
+      '<div style="padding:12px;border:1px solid var(--primary);border-radius:2px;margin:8px 0;background:var(--bg-elev)">' +
         '<textarea id="cardEditTa" placeholder="New Chinese line..." oninput="onCardEditInput(this.value)">' + escHtml(editLineSlot.text) + '</textarea>' +
         renderBlankBarHtml(editLineSlot, 'setCardEditActiveGroup', 'toggleCardEditCharMode', null) + '<div class="chips" id="cardEditChips"></div>' +
         '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px">' +
         '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (editLineSlot.splitClozes ? 'checked ' : '') + 'onchange="editLineSlot.splitClozes=this.checked;renderCardEditPreview()"> Split clozes (1 line per blank)</label>' +
         '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (editLineSlot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="editLineSlot.mergeAdjacent=this.checked;renderCardEditPreview()"> Merge adjacent chips = 1 blank</label>' +
         '</div>' +
-        '<div id="cardEditPreview" style="font-size:14px;padding:6px 9px;border-radius:8px;background:rgba(20,28,23,.85);border:1px dashed rgba(212,175,106,.25);margin-bottom:8px;line-height:1.45"></div>' +
+        '<div id="cardEditPreview"></div>' +
         '<input id="cardEditPy" type="text" placeholder="Pinyin" value="' + escHtml(editLineSlot.pinyin) + '" oninput="editLineSlot.pinyin=this.value;editLineSlot.pinyinEdited=true" style="margin-bottom:8px">' +
         '<input id="cardEditHint" type="text" placeholder="Line hint / meaning (optional)" value="' + escHtml(editLineSlot.hint || '') + '" oninput="editLineSlot.hint=this.value;renderCardEditPreview()" style="margin-bottom:8px">' +
         '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;margin-bottom:8px"><input type="checkbox" ' + (editLineSlot.frontHint ? 'checked ' : '') + 'onchange="editLineSlot.frontHint=this.checked;renderCardEditPreview()"> Show hint inside [ ___ ] on Front</label>' +
@@ -1475,7 +1484,7 @@ function exportBackupJson() {
 }
 
 function cleanCardMarkup(v) {
-  return v.replace(/<[^>]*>|</g, tag => /^(<span class="(?:blank|t[0-4](?: py-cloze)?|py-cloze(?: t[0-4])?)">|<span style="color:#e2c685;text-decoration:underline">|<\/span>|<br\s*\/?>)$/.test(tag) ? tag : escHtml(tag));
+  return v.replace(/<[^>]*>|</g, tag => /^(<span class="(?:blank|cloze-mark|cloze-reveal|target-ul|t[0-5](?: py-cloze)?|py-cloze(?: t[0-5])?)">|<span style="color:#e2c685;text-decoration:underline">|<\/span>|<br\s*\/?>)$/.test(tag) ? tag : escHtml(tag));
 }
 function parseBackupPayload(data) {
   const isV2 = !!(data && !Array.isArray(data) && data.version === 2);
@@ -1661,6 +1670,25 @@ window.onNativeLaunch = function() {
     }
   } catch (e) {}
 };
+
+const THEME_KEY = 'dragonmine_theme_v1';
+function setTheme(next) {
+  const val = next === 'dark' ? 'dark' : 'light';
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.content = val;
+  try { localStorage.setItem(THEME_KEY, val); } catch (e) {}
+  const btn = document.getElementById('themeToggleBtn');
+  if (btn) btn.setAttribute('aria-pressed', String(val === 'dark'));
+}
+function toggleTheme() {
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  const cur = meta && meta.content === 'dark' ? 'dark' : 'light';
+  const next = cur === 'dark' ? 'light' : 'dark';
+  setTheme(next);
+  toast(next === 'dark' ? 'Dark Ink enabled' : 'Xuan Paper enabled');
+}
+window.setTheme = setTheme;
+window.toggleTheme = toggleTheme;
 
 (function init() {
   const s = loadSettings();

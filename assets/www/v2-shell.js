@@ -1,4 +1,4 @@
-// DragonMine v2 — Unified 5-Section Navigation Shell, Back Stack, Home, Scenes, Scene Detail (v1.18 parity), Sentences, Collections & Global Search
+// DragonMine v2 — Unified 5-Tab Navigation Shell, Back Stack, Home, Scenes, Reading-First Scene Detail, Sentences, Collections & Global Search
 (function(global) {
   'use strict';
 
@@ -7,13 +7,15 @@
   let navStack = []; // [{ type:'tab'|'scene'|'word', tab?, id?, scrollTop }]
   let activeSceneId = null;
   let sceneImgMode = 'masked'; // 'masked' | 'original'
+  let sdEditMode = false;
+  let sdHideTargets = false;
   let sdEditTarget = null; // { sceneId, sentenceId, isNew }
   let sdEditSlot = null;
   let spotlightIdx = 0;
 
   const tabState = {
     home: { scrollTop: 0 },
-    scenes: { scrollTop: 0, query: '', filter: 'all', layout: 'grid' },
+    scenes: { scrollTop: 0, query: '', filter: 'all', layout: 'list' },
     words: { scrollTop: 0, query: '', filter: 'all', sort: 'recent', focusWord: '' },
     sentences: { scrollTop: 0, query: '', focusSentenceId: '' },
     collections: { scrollTop: 0 }
@@ -25,8 +27,51 @@
   function escA(v) { return S().escAttr(v); }
   function toastMsg(m) { if (typeof global.toast === 'function') global.toast(m); }
   function ico(name, size, cls) { return typeof global.DMIcon === 'function' ? global.DMIcon(name, size, cls) : ''; }
-  function sceneFallbackChar(sc) { const t = String((sc && sc._title) || '').trim(); const m = t.match(/[\u4e00-\u9fff]/); return m ? m[0] : '景'; }
-  function layoutBtnHtml(layout) { return ico(layout === 'grid' ? 'list' : 'grid', 15) + '<span>' + (layout === 'grid' ? 'List' : 'Grid') + '</span>'; }
+  function sceneFallbackChar(sc) {
+    const t = String((sc && sc._title) || '').trim();
+    const m = t.match(/[\u4e00-\u9fff]/);
+    return m ? m[0] : '景';
+  }
+  function layoutBtnHtml(layout) {
+    return ico(layout === 'list' ? 'grid' : 'list', 15) + '<span>' + (layout === 'list' ? 'Grid' : 'Feed') + '</span>';
+  }
+
+  // Normalize legacy inline #e2c685 highlights into theme-aware .cloze-mark spans
+  function normalizeRevealHtml(html, fallbackPlain) {
+    const raw = String(html || '');
+    if (!raw) return escH(fallbackPlain || '');
+    return raw.replace(/<span\s+style="color:\s*#e2c685;\s*text-decoration:\s*underline">/gi, '<span class="cloze-mark">');
+  }
+
+  function sceneStatusKey(sc) {
+    if (!sc) return 'ready';
+    if (sc._archived) return 'archived';
+    if (sc._localOnly) return 'local';
+    if (sc.exported) return 'exported';
+    return 'ready';
+  }
+
+  function sceneStatusLabel(sc) {
+    const k = sceneStatusKey(sc);
+    if (k === 'archived') return 'Archived';
+    if (k === 'local') return 'Local note';
+    if (k === 'exported') return 'Exported';
+    return 'Ready for Anki';
+  }
+
+  function sceneStatusShort(sc) {
+    const k = sceneStatusKey(sc);
+    if (k === 'archived') return 'Archived';
+    if (k === 'local') return 'Local';
+    if (k === 'exported') return 'Exported';
+    return 'Ready';
+  }
+
+  function sceneStatusInline(sc, useShort) {
+    const k = sceneStatusKey(sc);
+    const lbl = useShort ? sceneStatusShort(sc) : sceneStatusLabel(sc);
+    return '<span class="status-inline"><span class="status-sq" data-st="' + k + '" aria-hidden="true"></span><span>' + escH(lbl) + '</span></span>';
+  }
 
   // ===== NAVIGATION & BACK STACK =====
   function saveCurrentTabScroll() {
@@ -62,12 +107,21 @@
     document.body.classList.toggle('overlay-open', anyOpen);
   }
 
+  function syncDraftDot() {
+    const fab = document.getElementById('fabQuickMine');
+    if (fab && S() && S().hasMineDraft) {
+      fab.classList.toggle('has-draft', !!S().hasMineDraft());
+    }
+  }
+
   function hideDetailOverlays() {
     const sd = document.getElementById('sceneDetailOverlay');
     const wd = document.getElementById('wordDetailOverlay');
     if (sd) sd.hidden = true;
     if (wd) wd.hidden = true;
     activeSceneId = null;
+    sdEditMode = false;
+    sdHideTargets = false;
     sdEditTarget = null;
     sdEditSlot = null;
     if (W()) W().clearActiveWord();
@@ -104,6 +158,7 @@
     });
     try { global.localStorage.setItem('dragonmine_active_tab', tab); } catch (e) {}
     syncBodyLock();
+    syncDraftDot();
     renderActiveTab();
     if (opts.resetScroll) {
       tabState[tab].scrollTop = 0;
@@ -140,6 +195,7 @@
       if (S() && S().saveMineDraftNow) S().saveMineDraftNow();
       ov.hidden = true;
       syncBodyLock();
+      syncDraftDot();
       if (activeTab === 'home') renderHome();
       return true;
     }
@@ -185,6 +241,20 @@
 
     const sd = document.getElementById('sceneDetailOverlay');
     const wd = document.getElementById('wordDetailOverlay');
+
+    // Exit Edit mode cleanly before popping detail overlay
+    if (sd && !sd.hidden && sdEditMode) {
+      sdEditMode = false;
+      sdEditTarget = null;
+      sdEditSlot = null;
+      renderSceneDetail();
+      return true;
+    }
+    if (wd && !wd.hidden && W() && typeof W().isEditing === 'function' && W().isEditing()) {
+      W().exitEditIfOpen();
+      return true;
+    }
+
     const inDetail = (sd && !sd.hidden) || (wd && !wd.hidden);
     if (inDetail) {
       if (navStack.length > 0) {
@@ -230,7 +300,7 @@
     return false;
   }
 
-  // ===== HOME =====
+  // ===== HOME (LIVING CHINESE FIRST, NO KPI DASHBOARD OR DUPLICATE CAPTURE) =====
   function renderHome() {
     const el = document.getElementById('tab-home');
     if (!el) return;
@@ -238,151 +308,131 @@
     const sents = S().getAllSentences().filter(s => !s.archived);
     const words = S().getWordsIndex();
     const ready = scenes.filter(s => !s.exported && !s._localOnly).length;
-    const stats = global.loadStats();
-    const settings = global.loadSettings();
-    const meta = S().loadMeta();
     const cols = S().getCollections();
-
-    const recentScenes = scenes.slice(0, 8);
-    const recentWords = words.slice(0, 8);
-    const recentSents = sents.slice(0, 4);
     const hasDraft = S().hasMineDraft();
-    const goal = Math.max(1, Number(settings.dailyGoal) || 1);
-    const pct = Math.min(100, Math.round((stats.todayCount / goal) * 100));
-    const spotWord = words.length ? words[spotlightIdx % words.length] : null;
-    const spotSent = (spotWord && spotWord.relatedSentences && spotWord.relatedSentences[0]) || (sents.length ? sents[spotlightIdx % sents.length] : null);
+    syncDraftDot();
 
-    el.innerHTML =
-      '<div class="folio-frame">' +
-        '<span class="folio-watermark" aria-hidden="true">' + escH(spotWord ? spotWord.headword.charAt(0) : '字') + '</span>' +
-        ((spotWord || spotSent)
-          ? '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
-              '<span class="folio-kicker" style="white-space:nowrap">' + (hasDraft ? 'Draft · Daily Focus' : 'Daily Focus') + '</span>' +
-              '<div style="display:flex;gap:6px;flex-shrink:0">' +
-                (words.length > 1 ? '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-cycle-spotlight="1" aria-label="Next focus word">' + ico('spark', 14) + '</button>' : '') +
-                '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-speak="' + escA(spotSent ? spotSent.plain : spotWord.headword) + '" aria-label="Speak focus">' + ico('volume', 14) + '</button>' +
-              '</div>' +
+    const hero = scenes[0] || null;
+    const heroSent = hero && hero.sentences && hero.sentences[0] ? hero.sentences[0] : (sents[0] || null);
+    const recentWords = words.slice(0, 4);
+    const recentSents = sents.slice(0, 3);
+
+    let html = '';
+
+    if (hasDraft) {
+      html +=
+        '<button type="button" class="home-draft-link" onclick="openQuickMine()">' +
+          '<span>Resume Draft · Unfinished capture saved</span>' +
+          ico('arrowRight', 15) +
+        '</button>';
+    }
+
+    if (hero) {
+      html +=
+        '<article>' +
+          '<button type="button" class="home-hero-plate" data-open-scene="' + escA(hero.id) + '" aria-label="Open scene ' + escA(hero._title) + '" style="border:none;padding:0;cursor:pointer;text-align:left">' +
+            (hero.image
+              ? '<img src="' + hero.image + '" alt="' + escA(hero._title) + '">'
+              : '<div class="no-img" style="width:100%;height:100%;font-size:48px">' + escH(sceneFallbackChar(hero)) + '</div>') +
+          '</button>' +
+          '<div class="home-hero-body">' +
+            '<div class="home-hero-meta">' +
+              '<span style="font-weight:600;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escH(hero._title) + '</span>' +
+              sceneStatusInline(hero, false) +
             '</div>' +
-            '<div style="cursor:pointer;margin-top:8px"' + (spotWord ? ' data-open-word="' + escA(spotWord.headword) + '"' : ' data-open-scene="' + escA(spotSent.sceneId) + '"') + '>' +
-              (spotWord
-                ? '<div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap">' +
-                    '<span class="folio-hanzi">' + escH(spotWord.headword) + '</span>' +
-                    (spotWord.pinyinHtml ? '<span style="font-size:16px">' + spotWord.pinyinHtml + '</span>' : '') +
+            (heroSent
+              ? '<div class="home-hero-line-row">' +
+                  '<div class="home-hero-zh" lang="zh-Hans" data-open-scene="' + escA(hero.id) + '" style="cursor:pointer">' +
+                    normalizeRevealHtml(heroSent.revealHtml, heroSent.plain) +
                   '</div>' +
-                  (spotWord.meaning ? '<div class="folio-gloss">' + escH(spotWord.meaning) + '</div>' : '')
-                : '') +
-              (spotSent
-                ? '<div class="folio-quote">' +
-                    '<div style="font-family:var(--font-hanzi);color:var(--text)">' + (spotSent.revealHtml || escH(spotSent.plain)) + '</div>' +
-                    '<div class="mini" style="margin-top:3px">' + escH(spotSent.sceneTitle) + '</div>' +
-                  '</div>'
-                : '') +
-            '</div>'
-          : '<span class="folio-kicker">Immersion Folio</span>' +
-            '<div class="folio-hanzi" style="font-size:28px;margin-top:6px">Begin Your Collection</div>' +
-            '<div class="folio-gloss">Capture screenshots from Chinese games, shows, or books and turn dialogue into lasting memory.</div>') +
-        '<div class="folio-divider"></div>' +
-        '<div class="row-gap" style="margin-top:0">' +
-          '<button type="button" class="btn btn-gold" style="flex:1;white-space:nowrap;font-size:13.5px" onclick="openQuickMine()">' + ico('mine', 16) + '<span>' + (hasDraft ? 'Resume Draft' : 'Capture') + '</span></button>' +
-          '<button type="button" class="btn btn-jade" style="flex:1;white-space:nowrap;font-size:13.5px" onclick="openExportSettings()">' + ico('export', 16) + '<span>Export (' + ready + ')</span></button>' +
-        '</div>' +
-        '<div style="display:flex;align-items:center;gap:10px;margin-top:10px">' +
-          '<div class="progress-track" role="progressbar" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100" aria-label="Daily harvest progress" style="flex:1;margin:0">' +
-            '<div class="progress-fill" style="width:' + pct + '%"></div>' +
-          '</div>' +
-          '<span class="mini" style="font-variant-numeric:tabular-nums;white-space:nowrap">Today ' + stats.todayCount + '/' + settings.dailyGoal + '</span>' +
-        '</div>' +
-      '</div>' +
-
-      '<div class="ledger-ribbon">' +
-        '<div class="stat-grid">' +
-          '<div class="stat-box" onclick="switchTab(\'scenes\')"><div class="stat-num">' + scenes.length + '</div><div class="stat-lbl">Scenes</div></div>' +
-          '<div class="stat-box" onclick="switchTab(\'words\')"><div class="stat-num">' + words.length + '</div><div class="stat-lbl">Words</div></div>' +
-          '<div class="stat-box" onclick="switchTab(\'sentences\')"><div class="stat-num">' + sents.length + '</div><div class="stat-lbl">Sentences</div></div>' +
-          '<div class="stat-box" onclick="openExportSettings()"><div class="stat-num" style="color:var(--gold2)">' + ready + '</div><div class="stat-lbl">Ready Anki</div></div>' +
-        '</div>' +
-      '</div>' +
-
-      '<section class="ed-section">' +
-        '<div class="ed-head">' +
-          '<div class="ed-title-wrap"><span class="ed-num">01</span><h2 class="ed-title">Recent Scenes</h2></div>' +
-          '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'scenes\')">All ' + ico('arrowRight', 13) + '</button>' +
-        '</div>' +
-        (recentScenes.length
-          ? '<div class="home-strip home-strip-bleed">' + recentScenes.map(sc => {
-              const firstPlain = sc.sentences && sc.sentences[0] && sc.sentences[0].plain ? sc.sentences[0].plain : '';
-              return '<div class="home-scene-tile" data-open-scene="' + escA(sc.id) + '">' +
-                '<div class="tile-badge">' + S().sceneBadgeHtml(sc) + '</div>' +
-                (sc.image ? '<img src="' + sc.image + '" alt="">' : '<div class="no-img" style="height:100%">' + escH(sceneFallbackChar(sc)) + '</div>') +
-                '<div class="tile-scrim">' +
-                  '<div class="tile-cap">' + escH(sc._title) + '</div>' +
-                  (firstPlain ? '<div class="tile-sub">' + escH(firstPlain) + '</div>' : '') +
+                  '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-6px -8px 0 0" data-speak="' + escA(heroSent.plain) + '" aria-label="Speak sentence">' + ico('volume', 17) + '</button>' +
                 '</div>' +
-              '</div>';
-            }).join('') + '</div>'
-          : '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
-              '<div class="mini">No scenes yet. Capture your first screenshot to begin mining.</div>' +
-              '<button type="button" class="btn btn-gold btn-xs" onclick="openQuickMine()">' + ico('mine', 13) + '<span>Capture</span></button>' +
-            '</div>') +
-      '</section>' +
+                (heroSent.pinyinHtml ? '<div class="home-hero-py">' + heroSent.pinyinHtml + '</div>' : '') +
+                ((heroSent.hint || hero.meaning) ? '<div class="home-hero-gloss">' + escH(heroSent.hint || hero.meaning) + '</div>' : '')
+              : '') +
+            '<div class="home-hero-foot">' +
+              '<button type="button" class="text-link" onclick="openExportSettings()">' +
+                (ready > 0 ? 'Export ' + ready + ' ready ' : 'Anki &amp; backup ') + ico('arrowRight', 13) +
+              '</button>' +
+              '<button type="button" class="text-link-muted" data-open-scene="' + escA(hero.id) + '">Open scene ' + ico('arrowRight', 13) + '</button>' +
+            '</div>' +
+          '</div>' +
+        '</article>';
+    } else {
+      html +=
+        '<section class="ed-section" style="padding:28px var(--pad-x);border-bottom:1px solid var(--line)">' +
+          '<div style="font-family:var(--font-display);font-size:1.75rem;font-weight:700;color:var(--text);line-height:1.15">Begin Your Library</div>' +
+          '<p style="font-size:0.875rem;color:var(--text-2);margin-top:8px;line-height:1.5">Capture screenshots from Chinese games, dramas, or books to read dialogue in context and build Anki cards.</p>' +
+          '<div style="margin-top:16px">' +
+            '<button type="button" class="btn btn-primary" onclick="openQuickMine()">' + ico('mine', 16) + '<span>Capture scene</span></button>' +
+          '</div>' +
+        '</section>';
+    }
 
-      '<section class="ed-section">' +
-        '<div class="ed-head">' +
-          '<div class="ed-title-wrap"><span class="ed-num">02</span><h2 class="ed-title">Recent Lexicon</h2></div>' +
-          '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'words\')">All ' + ico('arrowRight', 13) + '</button>' +
+    // 2x2 hairline-ruled Recent words cross-grid
+    html +=
+      '<section class="ed-section" style="padding:16px 0 0">' +
+        '<div class="ed-head" style="padding:0 var(--pad-x) 10px">' +
+          '<h2 class="ed-title">Recent words</h2>' +
+          '<button type="button" class="text-link-muted" onclick="switchTab(\'words\')">All words ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
         (recentWords.length
           ? '<div class="home-word-grid">' + recentWords.map(w =>
               '<button type="button" class="home-word-card" data-open-word="' + escA(w.headword) + '">' +
-                '<div class="hw-top"><span class="hw-zi">' + escH(w.headword) + '</span><span class="hw-count">×' + w.encounterCount + '</span></div>' +
+                '<div class="hw-top">' +
+                  '<span class="hw-zi" lang="zh-Hans">' + escH(w.headword) + '</span>' +
+                  '<span class="hw-count">' + w.encounterCount + '×</span>' +
+                '</div>' +
                 (w.pinyinHtml ? '<div class="hw-py">' + w.pinyinHtml + '</div>' : '') +
                 (w.meaning ? '<div class="hw-mean">' + escH(w.meaning) + '</div>' : '') +
-              '</button>').join('') + '</div>'
-          : '<div class="mini">Words appear automatically from your mined cloze targets.</div>') +
-      '</section>' +
-
-      '<section class="ed-section">' +
-        '<div class="ed-head">' +
-          '<div class="ed-title-wrap"><span class="ed-num">03</span><h2 class="ed-title">Saved Dialogue</h2></div>' +
-          '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'sentences\')">All ' + ico('arrowRight', 13) + '</button>' +
-        '</div>' +
-        (recentSents.length
-          ? recentSents.map(s =>
-              '<div class="quote-row" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">' +
-                '<div style="flex:1;min-width:0;cursor:pointer" data-open-scene="' + escA(s.sceneId) + '">' +
-                  '<div style="font-family:var(--font-hanzi);font-size:15.5px;font-weight:650;color:var(--text);line-height:1.42">' + escH(s.plain) + '</div>' +
-                  (s.pinyinHtml ? '<div style="font-size:12px;margin-top:2px;line-height:1.35">' + s.pinyinHtml + '</div>' : '') +
-                  '<div class="mini" style="margin-top:3px">' + escH(s.sceneTitle) + (s.targetWords.length ? ' • ' + escH(s.targetWords.join(', ')) : '') + '</div>' +
-                '</div>' +
-                '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('play', 13) + '</button>' +
-              '</div>').join('')
-          : '<div class="mini">No sentences saved yet.</div>') +
-      '</section>' +
-
-      '<section class="ed-section">' +
-        '<div class="ed-head">' +
-          '<div class="ed-title-wrap"><span class="ed-num">04</span><h2 class="ed-title">Collections &amp; Journal</h2></div>' +
-          '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'collections\')">All ' + ico('arrowRight', 13) + '</button>' +
-        '</div>' +
-        '<div class="row-gap" style="margin-top:0;margin-bottom:10px;flex-wrap:wrap">' +
-          '<button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="openScenesWithFilter(\'new\')">Ready to Export</button>' +
-          '<button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="openScenesWithFilter(\'local\')">Local Scenes</button>' +
-        '</div>' +
-        (cols.length
-          ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">' + cols.slice(0, 4).map(c =>
-              '<button type="button" class="chip-link" onclick="switchTab(\'collections\')">' + escH(c.name) + ' (' + c.items.length + ')</button>').join('') + '</div>'
-          : '') +
-        (meta.activity.length
-          ? meta.activity.slice(0, 4).map(a =>
-              '<div class="timeline-row">' +
-                '<span class="tl-dot" aria-hidden="true"></span>' +
-                '<div style="flex:1;min-width:0">' +
-                  '<div style="font-size:12.5px;color:var(--text);line-height:1.35">' + escH(a.text) + '</div>' +
-                  '<div class="mini">' + escH(S().fmtDate(a.ts)) + '</div>' +
-                '</div>' +
-              '</div>').join('')
-          : '<div class="mini">Activity log updates as you mine and edit scenes.</div>') +
+              '</button>'
+            ).join('') + '</div>'
+          : '<div class="mini" style="padding:0 var(--pad-x) 16px">Words appear automatically from your mined cloze targets.</div>') +
       '</section>';
+
+    // Quiet Saved Sentences below the fold
+    if (recentSents.length) {
+      html +=
+        '<section class="ed-section" style="padding:16px var(--pad-x) 4px">' +
+          '<div class="ed-head" style="padding-bottom:6px">' +
+            '<h2 class="ed-title">Saved sentences</h2>' +
+            '<button type="button" class="text-link-muted" onclick="switchTab(\'sentences\')">All ' + ico('arrowRight', 13) + '</button>' +
+          '</div>' +
+          recentSents.map(s =>
+            '<div class="dialogue-row">' +
+              '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">' +
+                '<div style="flex:1;min-width:0;cursor:pointer" data-open-scene="' + escA(s.sceneId) + '">' +
+                  '<div class="dialogue-zh" lang="zh-Hans" style="font-size:1.0625rem">' + escH(s.plain) + '</div>' +
+                  (s.pinyinHtml ? '<div class="dialogue-py">' + s.pinyinHtml + '</div>' : '') +
+                  '<div class="mini" style="margin-top:3px">' + escH(s.sceneTitle) + '</div>' +
+                '</div>' +
+                '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
+              '</div>' +
+            '</div>'
+          ).join('') +
+        '</section>';
+    }
+
+    // Quiet Collections rows below the fold
+    html +=
+      '<section class="ed-section" style="padding:16px var(--pad-x) 12px">' +
+        '<div class="ed-head" style="padding-bottom:6px">' +
+          '<h2 class="ed-title">Collections</h2>' +
+          '<button type="button" class="text-link-muted" onclick="switchTab(\'collections\')">All ' + ico('arrowRight', 13) + '</button>' +
+        '</div>' +
+        '<div class="sent-row" onclick="openScenesWithFilter(\'new\')" style="display:flex;justify-content:space-between;align-items:center">' +
+          '<span class="status-inline"><span class="status-sq" data-st="ready" aria-hidden="true"></span><span>Ready for Anki</span></span>' +
+          '<span class="mini" style="font-variant-numeric:tabular-nums">' + ready + '</span>' +
+        '</div>' +
+        (cols.slice(0, 3).map(c =>
+          '<div class="sent-row" onclick="switchTab(\'collections\')" style="display:flex;justify-content:space-between;align-items:center">' +
+            '<span>' + escH(c.name) + '</span>' +
+            '<span class="mini" style="font-variant-numeric:tabular-nums">' + c.items.length + '</span>' +
+          '</div>'
+        ).join('')) +
+      '</section>';
+
+    el.innerHTML = html;
   }
 
   // ===== SCENES LIBRARY =====
@@ -422,7 +472,7 @@
         return;
       }
       if (e.target.closest('#scenesLayoutBtn')) {
-        tabState.scenes.layout = tabState.scenes.layout === 'grid' ? 'list' : 'grid';
+        tabState.scenes.layout = tabState.scenes.layout === 'list' ? 'grid' : 'list';
         const btn = document.getElementById('scenesLayoutBtn');
         if (btn) btn.innerHTML = layoutBtnHtml(tabState.scenes.layout);
         renderScenesListOnly();
@@ -434,9 +484,21 @@
     const bar = document.getElementById('scenesFilterBar');
     if (!bar) return;
     const st = tabState.scenes;
-    bar.innerHTML = [['all', 'Active'], ['new', 'New'], ['exported', 'Exported'], ['local', 'Local'], ['archived', 'Archived']].map(([k, lbl]) =>
-      '<button type="button" class="btn ' + (st.filter === k ? 'btn-gold' : 'btn-ghost') + ' btn-xs" style="flex:0 0 auto;white-space:nowrap" data-scene-filter="' + k + '">' + lbl + '</button>'
-    ).join('');
+    const all = S().getScenes();
+    const counts = {
+      all: all.filter(s => !s._archived).length,
+      new: all.filter(s => !s._archived && !s.exported && !s._localOnly).length,
+      exported: all.filter(s => !s._archived && s.exported).length,
+      local: all.filter(s => !s._archived && s._localOnly).length,
+      archived: all.filter(s => s._archived).length
+    };
+    const items = [['all', 'Active'], ['new', 'Ready'], ['exported', 'Exported'], ['local', 'Local'], ['archived', 'Archived']];
+    bar.innerHTML = items.map(([k, lbl]) => {
+      const act = st.filter === k;
+      return '<button type="button" class="filter-tab' + (act ? ' active' : '') + '" aria-pressed="' + act + '" data-scene-filter="' + k + '">' +
+        lbl + ' <span class="tab-cnt">' + counts[k] + '</span>' +
+      '</button>';
+    }).join('');
   }
 
   function renderScenes() {
@@ -447,8 +509,8 @@
     const existingInput = document.getElementById('scenesSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="toolbar-open">' +
-          '<div style="display:flex;gap:8px;margin-bottom:10px;align-items:center">' +
+        '<div class="toolbar-open" style="padding:12px var(--pad-x) 0">' +
+          '<div style="display:flex;gap:8px;margin-bottom:8px;align-items:center">' +
             '<div class="search-field" style="flex:1;min-width:0">' +
               '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
               '<input id="scenesSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search scenes, Hanzi...">' +
@@ -473,37 +535,53 @@
     const list = filterScenesList();
     const layout = tabState.scenes.layout;
     if (!list.length) {
-      box.innerHTML = '<div class="card"><div class="mini">No matching scenes. Tap Capture Scene to add one.</div></div>';
+      box.innerHTML =
+        '<div style="padding:28px var(--pad-x);text-align:center">' +
+          '<div class="mini" style="margin-bottom:14px">No matching scenes yet.</div>' +
+          '<button type="button" class="btn btn-primary btn-sm" onclick="openQuickMine()">' + ico('mine', 15) + '<span>Capture scene</span></button>' +
+        '</div>';
       return;
     }
     if (layout === 'grid') {
-      box.innerHTML = '<div class="scene-grid">' + list.map(sc =>
-        '<div class="scene-tile" data-open-scene="' + escA(sc.id) + '">' +
-          '<div class="scene-media">' +
-            '<div class="tile-badge">' + S().sceneBadgeHtml(sc) + '</div>' +
-            (sc.image ? '<img src="' + sc.image + '" alt="">' : '<div class="no-img" style="height:100%">' + escH(sceneFallbackChar(sc)) + '</div>') +
+      box.innerHTML = '<div class="scene-grid">' + list.map(sc => {
+        const firstPlain = sc.sentences && sc.sentences[0] && sc.sentences[0].plain ? sc.sentences[0].plain : '';
+        return '<div class="scene-tile" data-open-scene="' + escA(sc.id) + '" style="cursor:pointer">' +
+          '<div class="scene-media" style="aspect-ratio:16/9;overflow:hidden;background:var(--bg-elev)">' +
+            (sc.image
+              ? '<img src="' + sc.image + '" alt="' + escA(sc._title) + '" style="width:100%;height:100%;object-fit:cover;display:block">'
+              : '<div class="no-img" style="height:100%">' + escH(sceneFallbackChar(sc)) + '</div>') +
           '</div>' +
-          '<div class="scene-tile-body">' +
-            '<div class="scene-tile-title">' + escH(sc._title) + '</div>' +
-            '<div class="mini" style="margin-top:3px">' + (sc.sentences || []).length + ' line(s)</div>' +
+          '<div class="scene-tile-body" style="padding:8px 10px 10px">' +
+            '<div class="scene-tile-title" style="font-size:0.8125rem;font-weight:600;color:var(--text)">' + escH(sc._title) + '</div>' +
+            (firstPlain ? '<div lang="zh-Hans" style="font-family:var(--font-hanzi);font-size:0.78125rem;color:var(--text-2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escH(firstPlain) + '</div>' : '') +
+            '<div style="margin-top:4px">' + sceneStatusInline(sc, true) + '</div>' +
           '</div>' +
-        '</div>').join('') + '</div>';
-    } else {
-      box.innerHTML = list.map(sc =>
-        '<div class="card-item" data-open-scene="' + escA(sc.id) + '" style="display:flex;gap:12px;align-items:center;cursor:pointer">' +
-          (sc.image
-            ? '<img src="' + sc.image + '" style="width:96px;height:60px;object-fit:cover;border-radius:10px;margin:0;flex-shrink:0;background:#080d0a" alt="">'
-            : '<div class="no-img" style="width:96px;height:60px;min-height:0;border-radius:10px;flex-shrink:0">' + escH(sceneFallbackChar(sc)) + '</div>') +
-          '<div style="flex:1;min-width:0">' +
-            '<div style="font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escH(sc._title) + '</div>' +
-            '<div class="mini" style="margin-top:2px">' + (sc.sentences || []).length + ' sentence(s) • ' + escH(S().fmtDate(sc.createdAt)) + '</div>' +
-            '<div style="margin-top:5px">' + S().sceneBadgeHtml(sc) + '</div>' +
-          '</div>' +
-        '</div>').join('');
+        '</div>';
+      }).join('') + '</div>';
+      return;
     }
+    box.innerHTML = list.map(sc => {
+      const firstPlain = sc.sentences && sc.sentences[0] && sc.sentences[0].plain ? sc.sentences[0].plain : '';
+      const nLines = (sc.sentences || []).length;
+      return '<figure class="plate-figure" data-open-scene="' + escA(sc.id) + '" style="margin:0;cursor:pointer">' +
+        '<div class="plate-img-wrap">' +
+          (sc.image
+            ? '<img src="' + sc.image + '" alt="' + escA(sc._title) + '">'
+            : '<div class="no-img" style="height:100%;font-size:42px">' + escH(sceneFallbackChar(sc)) + '</div>') +
+        '</div>' +
+        '<figcaption class="plate-caption">' +
+          '<div class="plate-cap-head">' +
+            '<span class="plate-cap-title">' + escH(sc._title) + '</span>' +
+            sceneStatusInline(sc, true) +
+          '</div>' +
+          (firstPlain ? '<div class="plate-cap-zh" lang="zh-Hans">' + escH(firstPlain) + '</div>' : '') +
+          '<div class="plate-cap-meta">' + nLines + (nLines === 1 ? ' line' : ' lines') + ' · ' + escH(S().fmtDate(sc.createdAt)) + '</div>' +
+        '</figcaption>' +
+      '</figure>';
+    }).join('');
   }
 
-  // ===== SCENE DETAIL (FULL v1.18 PARITY) =====
+  // ===== SCENE DETAIL (READING-FIRST + BORDERED EDIT / DONE TOGGLE) =====
   function openSceneDetail(sceneId, opts) {
     opts = opts || {};
     const sc = S().getScenes().find(x => x.id === sceneId);
@@ -515,6 +593,8 @@
     if (wd) wd.hidden = true;
     if (W()) W().clearActiveWord();
     if (activeSceneId !== sceneId) {
+      sdEditMode = false;
+      sdHideTargets = false;
       sdEditTarget = null;
       sdEditSlot = null;
     }
@@ -532,6 +612,8 @@
     if (!ov || ov.hidden) return false;
     ov.hidden = true;
     activeSceneId = null;
+    sdEditMode = false;
+    sdHideTargets = false;
     sdEditTarget = null;
     sdEditSlot = null;
     syncBodyLock();
@@ -539,6 +621,15 @@
   }
 
   function toggleSceneImgMode(mode) { sceneImgMode = mode; renderSceneDetail(); }
+  function toggleSdEditMode() {
+    sdEditMode = !sdEditMode;
+    if (!sdEditMode) { sdEditTarget = null; sdEditSlot = null; }
+    renderSceneDetail();
+  }
+  function toggleSdHideTargets() {
+    sdHideTargets = !sdHideTargets;
+    renderSceneDetail();
+  }
 
   function saveSceneMetaDetail(sceneId) {
     const scView = S().getScenes().find(x => x.id === sceneId);
@@ -582,6 +673,9 @@
     }
     S().setSceneMeta(sceneId, { title: title, notes: notes, localOnly: localOnly });
     S().recordActivity('Updated scene: ' + (title || 'Untitled'));
+    sdEditMode = false;
+    sdEditTarget = null;
+    sdEditSlot = null;
     if (typeof global.refreshUI === 'function') global.refreshUI();
     renderSceneDetail();
     toastMsg('Scene updated');
@@ -608,6 +702,7 @@
     if (!global.saveCards(cards)) return;
     S().deleteSceneMeta(sceneId);
     S().recordActivity('Deleted scene (' + nSent + ' sentences)');
+    sdEditMode = false;
     back();
     if (typeof global.refreshUI === 'function') global.refreshUI();
     toastMsg('Scene deleted');
@@ -620,13 +715,14 @@
     global.editCardImage(idx);
   }
 
-  // Inline Scene Detail Sentence / Cloze Editor (keyed by sceneId + sentenceId)
+  // Inline Scene Detail Sentence / Cloze Editor
   function startSdEditSentence(sceneId, sentenceId) {
     const cards = global.loadCards();
     const c = cards.find(x => x.id === sceneId);
     if (!c) return;
     const sent = (c.sentences || []).find(s => s.id === sentenceId);
     if (!sent) return;
+    sdEditMode = true;
     sdEditTarget = { sceneId, sentenceId, isNew: false };
     const cm = !!sent.charMode;
     const cg = global.inferClozeGroups(sent.plain || '', sent.ankiCloze || '', cm);
@@ -647,6 +743,7 @@
   }
 
   function startSdAddSentence(sceneId) {
+    sdEditMode = true;
     sdEditTarget = { sceneId, sentenceId: '', isNew: true };
     sdEditSlot = {
       text: '',
@@ -772,21 +869,21 @@
   }
 
   function renderSdInlineEditorHtml(isNew) {
-    return '<div style="padding:10px;border:1px solid var(--gold);border-radius:10px;margin:8px 0;background:rgba(11,17,14,.78)">' +
+    return '<div style="padding:12px;border:1px solid var(--primary);border-radius:2px;margin:10px 0;background:var(--surface-inset)">' +
       '<textarea id="sdEditTa" placeholder="' + (isNew ? 'New Chinese line...' : 'Edit Chinese line...') + '" oninput="onSdEditInput(this.value)">' + escH(sdEditSlot.text) + '</textarea>' +
       global.renderBlankBarHtml(sdEditSlot, 'setSdEditActiveGroup', 'toggleSdEditCharMode', null) +
       '<div class="chips" id="sdEditChips"></div>' +
-      '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px">' +
-        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (sdEditSlot.splitClozes ? 'checked ' : '') + 'onchange="window._sdToggleSplit(this.checked)"> Split clozes</label>' +
-        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (sdEditSlot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="window._sdToggleMerge(this.checked)"> Merge adjacent</label>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:8px">' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (sdEditSlot.splitClozes ? 'checked ' : '') + 'onchange="window._sdToggleSplit(this.checked)"> Split clozes</label>' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (sdEditSlot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="window._sdToggleMerge(this.checked)"> Merge adjacent</label>' +
       '</div>' +
-      '<div id="sdEditPreview" style="font-size:14px;padding:6px 9px;border-radius:8px;background:rgba(20,28,23,.85);border:1px dashed rgba(212,175,106,.25);margin-bottom:8px;line-height:1.45"></div>' +
+      '<div id="sdEditPreview"></div>' +
       '<input id="sdEditPy" type="text" placeholder="Pinyin" value="' + escA(sdEditSlot.pinyin) + '" oninput="window._sdSetPy(this.value)" style="margin-bottom:8px">' +
       '<input id="sdEditHint" type="text" placeholder="Line hint / meaning (optional)" value="' + escA(sdEditSlot.hint || '') + '" oninput="window._sdSetHint(this.value)" style="margin-bottom:8px">' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;margin-bottom:8px"><input type="checkbox" ' + (sdEditSlot.frontHint ? 'checked ' : '') + 'onchange="window._sdSetFh(this.checked)"> Show hint inside [ ___ ] on Front</label>' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;margin-bottom:10px"><input type="checkbox" ' + (sdEditSlot.frontHint ? 'checked ' : '') + 'onchange="window._sdSetFh(this.checked)"> Show hint inside [ ___ ] on Front</label>' +
       '<div class="row-gap">' +
         '<button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="cancelSdEditSentence()">Cancel</button>' +
-        '<button type="button" class="btn btn-gold btn-sm" style="flex:1" onclick="saveSdEditSentence()">' + (isNew ? 'Add Sentence' : 'Save Sentence') + '</button>' +
+        '<button type="button" class="btn btn-primary btn-sm" style="flex:1" onclick="saveSdEditSentence()">' + (isNew ? 'Add Sentence' : 'Save Sentence') + '</button>' +
       '</div>' +
     '</div>';
   }
@@ -798,43 +895,123 @@
     if (!sc) { hideDetailOverlays(); switchTab(activeTab, { skipHistory: true }); return; }
     const hasOrig = sc.backImage && sc.backImage !== sc.image;
     const shownImg = (sceneImgMode === 'original' && hasOrig) ? sc.backImage : sc.image;
+    const firstPlain = sc.sentences && sc.sentences[0] ? sc.sentences[0].plain : '';
     const wordSet = new Set();
     (sc.sentences || []).forEach(s => {
       S().extractSentenceWords(s).forEach(tok => wordSet.add(S().resolveHeadword(tok)));
     });
+    const wordsIdx = S().getWordsIndex();
+    const wordMap = new Map();
+    wordsIdx.forEach(w => wordMap.set(w.headword, w));
     const words = Array.from(wordSet);
     const ocrText = (sc.sentences || []).map(s => s.plain || '').filter(Boolean).join('\n');
 
-    ov.innerHTML =
-      '<div class="overlay-head">' +
-        '<button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0" onclick="window._handleAndroidBack()">' + ico('back', 15) + '<span>Back</span></button>' +
-        '<strong style="color:var(--gold2);font-size:15px;flex:1;min-width:0;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escH(sc._title || 'Scene Detail') + '</strong>' +
-        S().sceneBadgeHtml(sc) +
+    const readingHtml =
+      '<div class="sd-title-block">' +
+        '<h2 class="sd-title">' + escH(sc._title || 'Untitled Scene') + '</h2>' +
+        '<div class="sd-meta-line">' +
+          escH([(sc.sentences || []).length + ((sc.sentences || []).length === 1 ? ' line' : ' lines'), words.length + (words.length === 1 ? ' word' : ' words'), S().fmtDate(sc.createdAt)].join(' · ')) +
+        '</div>' +
+        ((sc.meaning && sc.meaning !== sc._title) ? '<p style="font-size:0.875rem;color:var(--text-2);margin-top:6px;line-height:1.45">' + escH(sc.meaning) + '</p>' : '') +
+        (sc.hmm ? '<div class="memory-cue"><strong>Memory cue:</strong> ' + escH(sc.hmm) + '</div>' : '') +
+        (sc._notes ? '<p style="font-size:0.8125rem;color:var(--muted);margin-top:8px;line-height:1.45"><strong style="color:var(--text-2);font-weight:600">Note:</strong> ' + escH(sc._notes) + '</p>' : '') +
       '</div>' +
-      '<div class="wrap" style="padding-top:10px;padding-bottom:36px">' +
-        '<div class="scene-stage">' +
-          (shownImg
-            ? '<img src="' + shownImg + '" style="width:100%;max-height:280px;object-fit:contain;border-radius:10px;background:#080d0a" alt="">'
-            : '<div class="no-img" style="width:100%;height:160px;border-radius:10px;font-size:52px">' + escH(sceneFallbackChar(sc)) + '</div>') +
-          '<div style="font-family:var(--font-display);font-size:22px;font-weight:600;color:#f7f1e4;margin-top:10px;line-height:1.2">' + escH(sc._title || 'Untitled Scene') + '</div>' +
-          ((sc.hmm || sc._notes)
-            ? '<div class="mini" style="margin-top:2px">' + escH([sc.hmm, sc._notes].filter(Boolean).join(' · ')) + '</div>'
-            : '') +
-          ((hasOrig || sc.image)
-            ? '<div class="row-gap" style="margin-top:8px;flex-wrap:wrap">' +
-                (hasOrig
-                  ? '<button type="button" class="btn ' + (sceneImgMode === 'masked' ? 'btn-gold' : 'btn-ghost') + ' btn-xs" onclick="toggleSceneImgMode(\'masked\')">Masked</button>' +
-                    '<button type="button" class="btn ' + (sceneImgMode === 'original' ? 'btn-gold' : 'btn-ghost') + ' btn-xs" onclick="toggleSceneImgMode(\'original\')">Original</button>'
-                  : '') +
-                (sc.image ? '<button type="button" class="btn btn-jade btn-xs" onclick="editSceneImage(\'' + escA(sc.id) + '\')">' + ico('edit', 14) + '<span>Edit Image</span></button>' : '') +
-              '</div>'
-            : '') +
+
+      '<section class="ed-section" style="padding:14px var(--pad-x) 4px">' +
+        '<div class="ed-head" style="padding-bottom:6px">' +
+          '<h3 class="ed-title">Dialogue (' + (sc.sentences || []).length + ')</h3>' +
+          '<button type="button" class="text-link-muted" id="sdHideTargetsBtn">' +
+            ico(sdHideTargets ? 'eye' : 'eyeOff', 14) + '<span>' + (sdHideTargets ? 'Show targets' : 'Hide targets') + '</span>' +
+          '</button>' +
+        '</div>' +
+        (sc.sentences || []).map((s, idx) => {
+          const sid = s.id || (sc.id + '_s' + idx);
+          const tWords = S().extractSentenceWords(s);
+          return '<div class="dialogue-row">' +
+            '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
+              '<div style="flex:1;min-width:0">' +
+                '<div class="dialogue-zh" lang="zh-Hans">' +
+                  (sdHideTargets
+                    ? (s.maskedHtml || escH(s.plain))
+                    : normalizeRevealHtml(s.revealHtml, s.plain)) +
+                '</div>' +
+                (!sdHideTargets && s.pinyinHtml ? '<div class="dialogue-py">' + s.pinyinHtml + '</div>' : '') +
+                (s.hint ? '<div class="dialogue-hint">' + escH(s.hint) + '</div>' : '') +
+              '</div>' +
+              '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
+            '</div>' +
+            (tWords.length
+              ? '<div class="dialogue-targets">' + tWords.map(tok => {
+                  const hw = S().resolveHeadword(tok);
+                  const wObj = wordMap.get(hw);
+                  return '<button type="button" class="target-gloss-link" data-open-word="' + escA(hw) + '">' +
+                    '<strong lang="zh-Hans">' + escH(tok) + '</strong>' +
+                    ((!sdHideTargets && wObj && wObj.pinyin) ? ' <span>' + escH(wObj.pinyin) + '</span>' : '') +
+                  '</button>';
+                }).join('') + '</div>'
+              : '') +
+          '</div>';
+        }).join('') +
+      '</section>' +
+
+      (words.length
+        ? '<section class="ed-section" style="padding:14px var(--pad-x) 8px">' +
+            '<div class="ed-head" style="padding-bottom:6px">' +
+              '<h3 class="ed-title">Words in this scene (' + words.length + ')</h3>' +
+            '</div>' +
+            words.map(hw => {
+              const wObj = wordMap.get(hw);
+              return '<div class="sent-row" data-open-word="' + escA(hw) + '" style="display:flex;justify-content:space-between;align-items:baseline;gap:10px">' +
+                '<div style="min-width:0;flex:1">' +
+                  '<span lang="zh-Hans" style="font-family:var(--font-hanzi-serif);font-size:1.1875rem;font-weight:700;color:var(--text)">' + escH(hw) + '</span>' +
+                  ((wObj && wObj.pinyinHtml) ? ' <span style="font-size:0.8125rem;margin-left:6px">' + wObj.pinyinHtml + '</span>' : '') +
+                  ((wObj && wObj.meaning) ? '<div class="mini" style="margin-top:2px">' + escH(wObj.meaning) + '</div>' : '') +
+                '</div>' +
+                (wObj ? '<span class="mini" style="font-variant-numeric:tabular-nums;flex-shrink:0">' + wObj.encounterCount + '×</span>' : '') +
+              '</div>';
+            }).join('') +
+          '</section>'
+        : '') +
+
+      '<details class="disclosure-block" style="padding:0 var(--pad-x)">' +
+        '<summary><span>Raw scene text (OCR)</span>' + ico('chevronDown', 15) + '</summary>' +
+        '<pre class="disclosure-body" lang="zh-Hans" style="white-space:pre-wrap;font-family:var(--font-hanzi);margin:0 0 12px">' + escH(ocrText || 'No text recorded') + '</pre>' +
+      '</details>';
+
+    const editHtml =
+      '<div class="edit-panel">' +
+        '<div class="edit-panel-head">' +
+          '<span style="font-size:0.8125rem;font-weight:700;color:var(--text)">Editing scene</span>' +
+          (sc.image ? '<button type="button" class="btn btn-ghost btn-xs" onclick="editSceneImage(\'' + escA(sc.id) + '\')">' + ico('edit', 13) + '<span>Edit Image</span></button>' : '') +
         '</div>' +
 
-        '<div class="card">' +
+        '<div style="margin-bottom:14px">' +
+          '<label for="sdTitleIn" class="mini" style="display:block;margin-bottom:4px;font-weight:600">Title / Meaning</label>' +
+          '<input id="sdTitleIn" type="text" value="' + escA(sc.meaning || sc._title) + '" placeholder="Scene title / meaning..." style="margin-bottom:10px">' +
+          '<label for="sdHmmIn" class="mini" style="display:block;margin-bottom:4px;font-weight:600">Memory Cue (Actor / Prop / Set)</label>' +
+          '<input id="sdHmmIn" type="text" value="' + escA(sc.hmm || '') + '" placeholder="Optional memory cue..." style="margin-bottom:10px">' +
+          '<label for="sdNotesIn" class="mini" style="display:block;margin-bottom:4px;font-weight:600">Personal Notes</label>' +
+          '<textarea id="sdNotesIn" rows="3" placeholder="Game/episode context, notes..." style="margin-bottom:10px">' + escH(sc._notes) + '</textarea>' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
+            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);cursor:pointer"><input id="sdFrontHintChk" type="checkbox"' + (sc.sceneFrontHint ? ' checked' : '') + '> Meaning in [ ___ ] on Front</label>' +
+            '<select id="sdContextSel" style="width:auto;font-size:12px;padding:6px 26px 6px 8px">' +
+              '<option value="off"' + ((sc.contextMode || 'off') === 'off' ? ' selected' : '') + '>Context: Off</option>' +
+              '<option value="front"' + (sc.contextMode === 'front' ? ' selected' : '') + '>Context: Front masked</option>' +
+              '<option value="back"' + (sc.contextMode === 'back' ? ' selected' : '') + '>Context: Back only</option>' +
+            '</select>' +
+          '</div>' +
+          '<label class="toggle-row" style="padding:6px 0"><span>Local only (skip Anki export)</span><input id="sdLocalChk" type="checkbox" style="width:18px;height:18px"' + (sc._localOnly ? ' checked' : '') + '></label>' +
+          '<div class="row-gap" style="margin-top:10px;flex-wrap:wrap">' +
+            '<button type="button" class="btn btn-primary btn-sm" style="flex:1" onclick="saveSceneMetaDetail(\'' + escA(sc.id) + '\')">Save Changes</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" onclick="toggleArchiveScene(\'' + escA(sc.id) + '\')">' + (sc._archived ? 'Unarchive' : 'Archive') + '</button>' +
+            '<button type="button" class="btn btn-danger btn-sm" onclick="deleteSceneSafe(\'' + escA(sc.id) + '\')">Delete</button>' +
+          '</div>' +
+        '</div>' +
+
+        '<div style="border-top:1px solid var(--line);padding-top:12px">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">' +
-            '<div class="lbl" style="margin:0;white-space:nowrap">Sentences (' + (sc.sentences || []).length + ')</div>' +
-            '<button type="button" class="btn btn-ghost btn-xs" style="flex-shrink:0" data-sd-add="' + escA(sc.id) + '">+ Add Sentence</button>' +
+            '<span style="font-size:0.8125rem;font-weight:700;color:var(--text)">Sentences (' + (sc.sentences || []).length + ')</span>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-sd-add="' + escA(sc.id) + '">+ Add Sentence</button>' +
           '</div>' +
           (sc.sentences || []).map((s, idx) => {
             const sid = s.id || (sc.id + '_s' + idx);
@@ -843,72 +1020,57 @@
             }
             const tWords = S().extractSentenceWords(s);
             return '<div class="sent-row" style="cursor:default">' +
-              '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">' +
-                '<div style="flex:1;min-width:0;cursor:pointer" data-go-sentence="' + escA(sid) + '">' +
-                  '<div style="font-family:var(--font-hanzi);font-size:16px;font-weight:700;line-height:1.42">' + (s.maskedHtml || escH(s.plain)) + '</div>' +
-                  '<div style="font-family:var(--font-hanzi);font-size:14px;color:#d6ded8;margin-top:2px">' + (s.revealHtml || escH(s.plain)) + '</div>' +
-                  (s.pinyinHtml ? '<div style="font-size:12px;margin-top:2px">' + s.pinyinHtml + '</div>' : '') +
-                  '<div class="mini" style="margin-top:2px">' + (tWords.length ? 'Target: <b>' + escH(tWords.join(', ')) + '</b>' : 'No cloze yet') + (s.hint ? ' • Hint: ' + escH(s.hint) : '') + '</div>' +
-                '</div>' +
-                '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('play', 14) + '</button>' +
-              '</div>' +
+              '<div lang="zh-Hans" style="font-family:var(--font-hanzi);font-size:1rem;font-weight:600;color:var(--text)">' + escH(s.plain) + '</div>' +
+              '<div class="mini" style="margin-top:2px">' + (tWords.length ? 'Target: ' + escH(tWords.join(', ')) : 'No cloze yet') + (s.hint ? ' · ' + escH(s.hint) : '') + '</div>' +
               '<div class="row-gap" style="margin-top:6px">' +
-                '<button type="button" class="btn btn-ghost btn-xs" data-sd-edit="' + escA(sid) + '">Edit</button>' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-sd-edit="' + escA(sid) + '">Edit line</button>' +
                 ((sc.sentences || []).length > 1 ? '<button type="button" class="btn btn-danger btn-xs" data-sd-del="' + escA(sid) + '">Delete</button>' : '') +
               '</div>' +
             '</div>';
           }).join('') +
           ((sdEditTarget && sdEditTarget.sceneId === sc.id && sdEditTarget.isNew && sdEditSlot) ? renderSdInlineEditorHtml(true) : '') +
         '</div>' +
-
-        '<div class="card">' +
-          '<div class="lbl">Associated Vocabulary (' + words.length + ')</div>' +
-          (words.length
-            ? '<div style="display:flex;flex-wrap:wrap;gap:6px">' + words.map(w =>
-                '<button type="button" class="chip-link" data-open-word="' + escA(w) + '">' + escH(w) + '</button>').join('') + '</div>'
-            : '<div class="mini">No target words marked yet.</div>') +
-        '</div>' +
-
-        '<div class="card">' +
-          '<div class="lbl">Scene Metadata</div>' +
-          '<label for="sdTitleIn" class="mini" style="display:block;margin-bottom:3px">Title / Meaning</label>' +
-          '<input id="sdTitleIn" type="text" value="' + escA(sc.meaning || sc._title) + '" placeholder="Scene title / meaning..." style="margin-bottom:8px">' +
-          '<label for="sdHmmIn" class="mini" style="display:block;margin-bottom:3px">HMM Cue (Actor / Prop / Set)</label>' +
-          '<input id="sdHmmIn" type="text" value="' + escA(sc.hmm || '') + '" placeholder="Optional memory cue..." style="margin-bottom:8px">' +
-          '<label for="sdNotesIn" class="mini" style="display:block;margin-bottom:3px">Personal Notes</label>' +
-          '<textarea id="sdNotesIn" rows="2" placeholder="Game/episode context, notes..." style="margin-bottom:8px">' + escH(sc._notes) + '</textarea>' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
-            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer"><input id="sdFrontHintChk" type="checkbox"' + (sc.sceneFrontHint ? ' checked' : '') + '> Meaning in [ ___ ] on Front</label>' +
-            '<select id="sdContextSel" style="width:auto;font-size:12px;padding:4px 8px">' +
-              '<option value="off"' + ((sc.contextMode || 'off') === 'off' ? ' selected' : '') + '>Context: Off</option>' +
-              '<option value="front"' + (sc.contextMode === 'front' ? ' selected' : '') + '>Context: Front masked</option>' +
-              '<option value="back"' + (sc.contextMode === 'back' ? ' selected' : '') + '>Context: Back only</option>' +
-            '</select>' +
-          '</div>' +
-          '<label class="toggle-row" style="padding:4px 0"><span>Local only (skip Anki export)</span><input id="sdLocalChk" type="checkbox" style="width:18px;height:18px"' + (sc._localOnly ? ' checked' : '') + '></label>' +
-          '<div class="row-gap" style="margin-top:8px;flex-wrap:wrap">' +
-            '<button type="button" class="btn btn-gold btn-sm" style="flex:1" onclick="saveSceneMetaDetail(\'' + escA(sc.id) + '\')">Save Changes</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" onclick="toggleArchiveScene(\'' + escA(sc.id) + '\')">' + (sc._archived ? 'Unarchive' : 'Archive') + '</button>' +
-            '<button type="button" class="btn btn-danger btn-sm" onclick="deleteSceneSafe(\'' + escA(sc.id) + '\')">Delete</button>' +
-          '</div>' +
-        '</div>' +
-
-        '<div class="card">' +
-          '<div class="lbl">OCR / Scene Text</div>' +
-          '<pre style="white-space:pre-wrap;font-family:var(--font-hanzi);font-size:14.5px;line-height:1.5;margin:0;color:var(--text)">' + escH(ocrText || 'No text recorded') + '</pre>' +
-        '</div>' +
       '</div>';
 
-    if (sdEditTarget && sdEditSlot) renderSdEditChips();
+    ov.innerHTML =
+      '<div class="overlay-head">' +
+        '<button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0;border-color:transparent;background:transparent;box-shadow:none;padding-left:2px" onclick="window._handleAndroidBack()">' + ico('back', 16) + '<span>Scenes</span></button>' +
+        '<div style="flex:1;min-width:0"></div>' +
+        '<div style="display:flex;gap:4px;flex-shrink:0;align-items:center">' +
+          (firstPlain ? '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="border-color:transparent" data-speak="' + escA(firstPlain) + '" aria-label="Speak first sentence">' + ico('volume', 17) + '</button>' : '') +
+          '<button type="button" id="sdEditToggleBtn" class="btn btn-edit btn-sm" aria-pressed="' + sdEditMode + '">' + (sdEditMode ? 'Done' : 'Edit') + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div style="max-width:var(--max-w);margin:0 auto">' +
+        '<div class="sd-hero-photo">' +
+          (shownImg
+            ? '<img src="' + shownImg + '" alt="' + escA(sc._title) + '">'
+            : '<div class="no-img" style="width:100%;height:100%;font-size:52px">' + escH(sceneFallbackChar(sc)) + '</div>') +
+        '</div>' +
+        '<div class="sd-photo-bar">' +
+          (hasOrig
+            ? '<div class="seg-inline" role="group" aria-label="Image subtitle mode">' +
+                '<button type="button" class="' + (sceneImgMode === 'original' ? 'active' : '') + '" onclick="toggleSceneImgMode(\'original\')">Original</button>' +
+                '<button type="button" class="' + (sceneImgMode === 'masked' ? 'active' : '') + '" onclick="toggleSceneImgMode(\'masked\')">Masked</button>' +
+              '</div>'
+            : '<span class="mini">' + escH(S().fmtDate(sc.createdAt)) + '</span>') +
+          sceneStatusInline(sc, false) +
+        '</div>' +
+        (sdEditMode ? editHtml : readingHtml) +
+      '</div>';
+
+    if (sdEditMode && sdEditTarget && sdEditSlot) renderSdEditChips();
   }
 
-  // Delegated listeners for Scene Detail inline sentence actions
+  // Delegated listeners for Scene Detail actions
   function bindSceneDetailOnce() {
     const ov = document.getElementById('sceneDetailOverlay');
     if (!ov || ov._dmBound) return;
     ov._dmBound = true;
     ov.addEventListener('click', e => {
       if (!activeSceneId) return;
+      if (e.target.closest('#sdEditToggleBtn')) { toggleSdEditMode(); return; }
+      if (e.target.closest('#sdHideTargetsBtn')) { toggleSdHideTargets(); return; }
       const addBtn = e.target.closest('[data-sd-add]');
       if (addBtn) { startSdAddSentence(activeSceneId); return; }
       const editBtn = e.target.closest('[data-sd-edit]');
@@ -940,14 +1102,17 @@
     const existingInput = document.getElementById('sentsSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="toolbar-open">' +
-          '<div class="lbl">Sentences <span id="sentsCountLbl">0</span></div>' +
+        '<div class="toolbar-open" style="padding:12px var(--pad-x) 10px;border-bottom:1px solid var(--line)">' +
+          '<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">' +
+            '<span class="ed-title">Sentences</span>' +
+            '<span id="sentsCountLbl" class="mini" style="font-variant-numeric:tabular-nums">0</span>' +
+          '</div>' +
           '<div class="search-field">' +
             '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
             '<input id="sentsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Filter Hanzi, Pinyin, word, scene...">' +
           '</div>' +
         '</div>' +
-        '<div id="sentsResultsBox"></div>';
+        '<div id="sentsResultsBox" style="padding:0 var(--pad-x)"></div>';
     } else if (document.activeElement !== existingInput && existingInput.value !== (st.query || '')) {
       existingInput.value = st.query || '';
     }
@@ -967,24 +1132,29 @@
       return hay.includes(qLower) || S().matchesPinyinQuery(s.pinyin, q);
     });
     const lbl = document.getElementById('sentsCountLbl');
-    if (lbl) lbl.textContent = String(all.length);
+    if (lbl) lbl.textContent = all.length + (all.length === 1 ? ' line' : ' lines');
     if (!all.length) {
-      box.innerHTML = '<div class="card"><div class="mini">No matching sentences yet.</div></div>';
+      box.innerHTML = '<div class="mini" style="padding:24px 0;text-align:center">No matching sentences yet.</div>';
       return;
     }
     box.innerHTML = all.map(s =>
-      '<div class="card-item" style="' + (st.focusSentenceId === s.sentenceId ? 'border-color:var(--gold);' : '') + '">' +
-        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">' +
+      '<div class="dialogue-row" style="' + (st.focusSentenceId === s.sentenceId ? 'box-shadow:inset 2px 0 0 var(--primary);padding-left:10px;' : '') + '">' +
+        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
           '<div style="flex:1;min-width:0">' +
-            '<div style="font-family:var(--font-hanzi);font-size:16px;font-weight:700;line-height:1.42">' + escH(s.plain) + '</div>' +
-            (s.pinyinHtml ? '<div style="font-size:12px;margin-top:2px">' + s.pinyinHtml + '</div>' : '') +
-            (s.hint ? '<div class="mini" style="display:flex;align-items:center;gap:5px;color:#d6ded8;margin-top:3px">' + ico('spark', 12) + '<span>' + escH(s.hint) + '</span></div>' : '') +
+            '<div class="dialogue-zh" lang="zh-Hans" data-open-scene="' + escA(s.sceneId) + '" style="cursor:pointer">' + escH(s.plain) + '</div>' +
+            (s.pinyinHtml ? '<div class="dialogue-py">' + s.pinyinHtml + '</div>' : '') +
+            (s.hint ? '<div class="dialogue-hint">' + escH(s.hint) + '</div>' : '') +
           '</div>' +
-          '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('play', 13) + '</button>' +
+          '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
         '</div>' +
-        '<div class="mini" style="margin-top:5px">' + escH(s.sceneTitle) + (s.targetWords.length ? ' • ' + s.targetWords.map(w => '<button type="button" class="chip-link" style="padding:1px 7px;font-size:11px" data-open-word="' + escA(S().resolveHeadword(w)) + '">' + escH(w) + '</button>').join(' ') : '') + '</div>' +
-        '<div style="margin-top:6px"><button type="button" class="btn btn-subtle btn-xs" data-open-scene="' + escA(s.sceneId) + '">Open Scene ' + ico('arrowRight', 13) + '</button></div>' +
-      '</div>').join('');
+        '<div class="dialogue-targets" style="justify-content:space-between;align-items:center">' +
+          '<div style="display:flex;flex-wrap:wrap;gap:6px 12px">' +
+            s.targetWords.map(w => '<button type="button" class="target-gloss-link" data-open-word="' + escA(S().resolveHeadword(w)) + '"><strong lang="zh-Hans">' + escH(w) + '</strong></button>').join('') +
+          '</div>' +
+          '<button type="button" class="text-link-muted" data-open-scene="' + escA(s.sceneId) + '">' + escH(s.sceneTitle) + ' ' + ico('arrowRight', 12) + '</button>' +
+        '</div>' +
+      '</div>'
+    ).join('');
   }
 
   // ===== COLLECTIONS =====
@@ -997,25 +1167,36 @@
     const arch = scenes.filter(s => s._archived).length;
     const cols = S().getCollections();
     el.innerHTML =
-      '<div class="card">' +
-        '<div class="lbl">Smart Buckets <span>Full builder in Milestone 4</span></div>' +
-        '<div class="sent-row" onclick="openScenesWithFilter(\'new\')"><b>Ready for Anki</b><div class="mini">' + ready + ' scene(s) queued for export</div></div>' +
-        '<div class="sent-row" onclick="openScenesWithFilter(\'local\')"><b>Local-Only Scenes</b><div class="mini">' + local + ' scene(s) kept outside Anki</div></div>' +
-        '<div class="sent-row" onclick="openScenesWithFilter(\'archived\')"><b>Archived Scenes</b><div class="mini">' + arch + ' archived scene(s)</div></div>' +
-      '</div>' +
-      '<div class="card">' +
-        '<div class="lbl">Custom Collections <span>' + cols.length + '</span></div>' +
+      '<section class="ed-section" style="padding:16px var(--pad-x) 4px">' +
+        '<div class="ed-head" style="padding-bottom:6px"><h2 class="ed-title">Library buckets</h2></div>' +
+        '<div class="sent-row" onclick="openScenesWithFilter(\'new\')" style="display:flex;justify-content:space-between;align-items:center">' +
+          '<span class="status-inline"><span class="status-sq" data-st="ready" aria-hidden="true"></span><span>Ready for Anki</span></span>' +
+          '<span class="mini" style="font-variant-numeric:tabular-nums">' + ready + ' scene(s) ' + ico('arrowRight', 12) + '</span>' +
+        '</div>' +
+        '<div class="sent-row" onclick="openScenesWithFilter(\'local\')" style="display:flex;justify-content:space-between;align-items:center">' +
+          '<span class="status-inline"><span class="status-sq" data-st="local" aria-hidden="true"></span><span>Local-only notes</span></span>' +
+          '<span class="mini" style="font-variant-numeric:tabular-nums">' + local + ' scene(s) ' + ico('arrowRight', 12) + '</span>' +
+        '</div>' +
+        '<div class="sent-row" onclick="openScenesWithFilter(\'archived\')" style="display:flex;justify-content:space-between;align-items:center">' +
+          '<span class="status-inline"><span class="status-sq" data-st="archived" aria-hidden="true"></span><span>Archived scenes</span></span>' +
+          '<span class="mini" style="font-variant-numeric:tabular-nums">' + arch + ' scene(s) ' + ico('arrowRight', 12) + '</span>' +
+        '</div>' +
+      '</section>' +
+      '<section class="ed-section" style="padding:16px var(--pad-x) 4px">' +
+        '<div class="ed-head" style="padding-bottom:6px"><h2 class="ed-title">Custom collections</h2><span class="mini" style="font-variant-numeric:tabular-nums">' + cols.length + '</span></div>' +
         (cols.length
           ? cols.map(c => {
               const wordCount = c.items.filter(it => it.type === 'word').length;
-              return '<div class="sent-row" style="cursor:default"><b>' + escH(c.name) + '</b><div class="mini">' + wordCount + ' word(s) • ' + c.items.length + ' total item(s)</div></div>';
+              return '<div class="sent-row" style="cursor:default;display:flex;justify-content:space-between;align-items:center">' +
+                '<strong style="font-size:0.9375rem;color:var(--text)">' + escH(c.name) + '</strong>' +
+                '<span class="mini" style="font-variant-numeric:tabular-nums">' + wordCount + ' word(s) · ' + c.items.length + ' total</span>' +
+              '</div>';
             }).join('')
-          : '<div class="mini">Assign words to collections inside any Word Detail screen.</div>') +
-      '</div>' +
-      '<div class="card">' +
-        '<div class="lbl">Anki &amp; Backup Tools</div>' +
-        '<button type="button" class="btn btn-gold" onclick="openExportSettings()">' + ico('export', 16) + '<span>Open Export &amp; Backup</span></button>' +
-      '</div>';
+          : '<div class="mini" style="padding:10px 0">Assign words to collections inside Word Detail (Edit mode).</div>') +
+      '</section>' +
+      '<section class="ed-section" style="padding:16px var(--pad-x)">' +
+        '<button type="button" class="text-link" onclick="openExportSettings()">' + ico('export', 15) + '<span>Open Export &amp; Backup</span>' + ico('arrowRight', 13) + '</button>' +
+      '</section>';
   }
 
   // ===== GLOBAL SEARCH (PERSISTENT INPUT) =====
@@ -1023,10 +1204,10 @@
     if (document.getElementById('globalSearchIn')) return;
     ov.innerHTML =
       '<div class="overlay-head">' +
-        '<button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0" onclick="closeGlobalSearch()">' + ico('back', 15) + '<span>Close</span></button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0;border-color:transparent;background:transparent;box-shadow:none;padding-left:2px" onclick="closeGlobalSearch()">' + ico('back', 16) + '<span>Close</span></button>' +
         '<div class="search-field" style="flex:1;min-width:0">' +
           '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
-          '<input id="globalSearchIn" type="search" placeholder="Search scenes, words, Pinyin, notes...">' +
+          '<input id="globalSearchIn" type="search" placeholder="Search scenes, words, Pinyin...">' +
         '</div>' +
       '</div>' +
       '<div class="wrap" id="globalSearchResultsBox" style="padding-top:10px;padding-bottom:32px"></div>';
@@ -1065,30 +1246,31 @@
 
     let html = '';
     if (!term) {
-      html = '<div class="mini">Type Hanzi, Pinyin, meaning, notes, or collection name to jump straight to any record.</div>';
+      html = '<div class="mini" style="padding:12px 0">Type Hanzi, Pinyin, meaning, notes, or collection name to jump straight to any record.</div>';
     } else {
-      if (scenes.length) {
-        html += '<div class="card"><div class="lbl">Scenes (' + scenes.length + ')</div>' + scenes.map(s =>
-          '<div class="sent-row" data-open-scene="' + escA(s.id) + '"><b>' + escH(s._title) + '</b></div>'
-        ).join('') + '</div>';
-      }
       if (words.length) {
-        html += '<div class="card"><div class="lbl">Words (' + words.length + ')</div><div style="display:flex;flex-wrap:wrap;gap:6px">' + words.map(w =>
-          '<button type="button" class="chip-link" data-open-word="' + escA(w.headword) + '"><b>' + escH(w.headword) + '</b>' + (w.pinyin ? ' <span class="mini">' + escH(w.pinyin) + '</span>' : '') + '</button>'
-        ).join('') + '</div></div>';
+        html += '<section style="margin-bottom:14px"><div class="lbl">Words (' + words.length + ')</div>' +
+          words.map(w =>
+            '<div class="sent-row" data-open-word="' + escA(w.headword) + '" style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">' +
+              '<div><strong lang="zh-Hans" style="font-family:var(--font-hanzi-serif);font-size:1.125rem;color:var(--text)">' + escH(w.headword) + '</strong>' + (w.pinyin ? ' <span class="mini" style="margin-left:6px">' + escH(w.pinyin) + '</span>' : '') + '</div>' +
+              '<span class="mini" style="font-variant-numeric:tabular-nums">' + w.encounterCount + '×</span>' +
+            '</div>'
+          ).join('') + '</section>';
+      }
+      if (scenes.length) {
+        html += '<section style="margin-bottom:14px"><div class="lbl">Scenes (' + scenes.length + ')</div>' +
+          scenes.map(s => '<div class="sent-row" data-open-scene="' + escA(s.id) + '"><strong>' + escH(s._title) + '</strong></div>').join('') + '</section>';
       }
       if (sents.length) {
-        html += '<div class="card"><div class="lbl">Sentences (' + sents.length + ')</div>' + sents.map(s =>
-          '<div class="sent-row" data-go-sentence="' + escA(s.sentenceId) + '">' + escH(s.plain) + '</div>'
-        ).join('') + '</div>';
+        html += '<section style="margin-bottom:14px"><div class="lbl">Sentences (' + sents.length + ')</div>' +
+          sents.map(s => '<div class="sent-row" lang="zh-Hans" data-go-sentence="' + escA(s.sentenceId) + '">' + escH(s.plain) + '</div>').join('') + '</section>';
       }
       if (cols.length) {
-        html += '<div class="card"><div class="lbl">Collections (' + cols.length + ')</div>' + cols.map(c =>
-          '<div class="sent-row" onclick="closeGlobalSearch();switchTab(\'collections\')"><b>' + escH(c.name) + '</b> <span class="mini">(' + c.items.length + ')</span></div>'
-        ).join('') + '</div>';
+        html += '<section style="margin-bottom:14px"><div class="lbl">Collections (' + cols.length + ')</div>' +
+          cols.map(c => '<div class="sent-row" onclick="closeGlobalSearch();switchTab(\'collections\')"><strong>' + escH(c.name) + '</strong> <span class="mini">(' + c.items.length + ')</span></div>').join('') + '</section>';
       }
       if (!scenes.length && !words.length && !sents.length && !cols.length) {
-        html = '<div class="mini">No matches found.</div>';
+        html = '<div class="mini" style="padding:12px 0">No matches found.</div>';
       }
     }
     box.innerHTML = html;
@@ -1174,6 +1356,8 @@
   global.openSceneDetail = openSceneDetail;
   global.closeSceneDetail = closeSceneDetail;
   global.toggleSceneImgMode = toggleSceneImgMode;
+  global.toggleSdEditMode = toggleSdEditMode;
+  global.toggleSdHideTargets = toggleSdHideTargets;
   global.saveSceneMetaDetail = saveSceneMetaDetail;
   global.toggleArchiveScene = toggleArchiveScene;
   global.deleteSceneSafe = deleteSceneSafe;
@@ -1193,6 +1377,7 @@
   global.goToSentence = goToSentence;
   global._handleAndroidBack = back;
   global.v2Refresh = function() {
+    syncDraftDot();
     renderActiveTab();
     if (activeSceneId) {
       const sd = document.getElementById('sceneDetailOverlay');

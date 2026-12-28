@@ -1,29 +1,52 @@
-// DragonMine v2 — Milestone 2: Words Library, Word Detail, Familiarity, Collections, Duplicates & Merge/Unmerge
+// DragonMine v2 — Milestone 2: Words Ledger, Reading-First Word Detail, Familiarity, Collections, Duplicates & Merge/Unmerge
 (function(global) {
   'use strict';
 
-  let activeWord = null;
-  let boundTab = false;
-  let boundOverlay = false;
+  var STATUS_CHOP = {
+    'new': '新',
+    'learning': '学',
+    'familiar': '熟',
+    'known': '知'
+  };
+
+  var activeWord = null;
+  var wordEditing = false;
+  var boundTab = false;
+  var boundOverlay = false;
 
   function S() { return global.DM2; }
   function escH(v) { return typeof global.escHtml === 'function' ? global.escHtml(v) : String(v || ''); }
   function escA(v) { return S().escAttr(v); }
   function toastMsg(m) { if (typeof global.toast === 'function') global.toast(m); }
   function ico(name, size, cls) { return typeof global.DMIcon === 'function' ? global.DMIcon(name, size, cls) : ''; }
+
   function sceneFallbackChar(sc) {
-    const t = String((sc && sc._title) || '').trim();
-    const m = t.match(/[\u4e00-\u9fff]/);
+    var t = String((sc && sc._title) || '').trim();
+    var m = t.match(/[\u4e00-\u9fff]/);
     return m ? m[0] : '景';
   }
 
-  function statusBadgeHtml(status) {
-    const label = S().WORD_STATUS_LABELS[status] || 'New';
-    const cls = status === 'known' ? 'tag tag-known'
-      : status === 'familiar' ? 'tag'
-      : status === 'learning' ? 'tag tag-gold'
-      : 'tag tag-muted';
-    return '<span class="' + cls + '">' + escH(label.toUpperCase()) + '</span>';
+  function statusLabel(status) {
+    return S().WORD_STATUS_LABELS[status] || 'New';
+  }
+
+  function statusMarkHtml(status) {
+    var safe = S().WORD_STATUSES.includes(status) ? status : 'new';
+    return '<span class="status-mark status-mark--' + safe + '" aria-hidden="true"></span>';
+  }
+
+  function statusTextHtml(status) {
+    var safe = S().WORD_STATUSES.includes(status) ? status : 'new';
+    return '<span class="word-row-status status-text--' + safe + '">' +
+      statusMarkHtml(safe) + '<span>' + escH(statusLabel(safe)) + '</span>' +
+    '</span>';
+  }
+
+  function normalizeRevealHtml(raw) {
+    return String(raw || '').replace(
+      /<span\s+style="color:\s*#e2c685;[^"]*">/gi,
+      '<span class="cloze-mark">'
+    );
   }
 
   function getWordsState() {
@@ -34,17 +57,17 @@
   }
 
   function filterAndSortWords(all, dupInfo, st) {
-    const q = (st.query || '').trim();
-    const qLower = q.toLowerCase();
-    const out = all.filter(w => {
+    var q = (st.query || '').trim();
+    var qLower = q.toLowerCase();
+    var out = all.filter(function(w) {
       if (st.filter === 'duplicates') {
         if (!dupInfo.byWord.has(w.headword)) return false;
       } else if (st.filter && st.filter !== 'all') {
         if (w.status !== st.filter) return false;
       }
       if (!q) return true;
-      const hwHit = w.headword.toLowerCase().includes(qLower)
-        || (w.aliases || []).some(a => a.toLowerCase().includes(qLower));
+      var hwHit = w.headword.toLowerCase().includes(qLower) ||
+        (w.aliases || []).some(function(a) { return a.toLowerCase().includes(qLower); });
       if (hwHit) return true;
       if (w.meaning && w.meaning.toLowerCase().includes(qLower)) return true;
       if (w.notes && w.notes.toLowerCase().includes(qLower)) return true;
@@ -52,8 +75,8 @@
       return false;
     });
 
-    const sort = st.sort || 'recent';
-    out.sort((a, b) => {
+    var sort = st.sort || 'recent';
+    out.sort(function(a, b) {
       if (sort === 'count') return (b.encounterCount - a.encounterCount) || ((b.lastSeen || 0) - (a.lastSeen || 0));
       if (sort === 'first') return ((a.firstSeen || Number.MAX_SAFE_INTEGER) - (b.firstSeen || Number.MAX_SAFE_INTEGER)) || a.headword.localeCompare(b.headword);
       if (sort === 'pinyin') return (a.pinyinPlain || a.headword).localeCompare(b.pinyinPlain || b.headword);
@@ -62,173 +85,214 @@
     return out;
   }
 
+  function syncSearchClearBtn() {
+    var clr = document.getElementById('wordsSearchClear');
+    var st = getWordsState();
+    if (clr) clr.hidden = !(st.query && st.query.length > 0);
+  }
+
   function bindWordsTabOnce(el) {
     if (boundTab || !el) return;
     boundTab = true;
-    el.addEventListener('input', e => {
+    el.addEventListener('input', function(e) {
       if (e.target && e.target.id === 'wordsSearchIn') {
-        const st = getWordsState();
+        var st = getWordsState();
         st.query = e.target.value;
         st.focusWord = '';
+        syncSearchClearBtn();
         renderWordsListOnly();
       }
     });
-    el.addEventListener('change', e => {
+    el.addEventListener('change', function(e) {
       if (e.target && e.target.id === 'wordsSortSel') {
         getWordsState().sort = e.target.value;
         renderWordsListOnly();
       }
     });
-    el.addEventListener('click', e => {
-      const flt = e.target.closest('[data-words-filter]');
+    el.addEventListener('click', function(e) {
+      var flt = e.target.closest('[data-words-filter]');
       if (flt) {
         getWordsState().filter = flt.getAttribute('data-words-filter');
         renderWordsFilterBar();
         renderWordsListOnly();
         return;
       }
-      const clr = e.target.closest('#wordsSearchClear');
+      var clr = e.target.closest('#wordsSearchClear');
       if (clr) {
-        const st = getWordsState();
+        var st = getWordsState();
         st.query = '';
         st.focusWord = '';
-        const inp = document.getElementById('wordsSearchIn');
+        var inp = document.getElementById('wordsSearchIn');
         if (inp) { inp.value = ''; inp.focus(); }
+        syncSearchClearBtn();
         renderWordsListOnly();
       }
     });
   }
 
   function renderWordsFilterBar() {
-    const bar = document.getElementById('wordsFilterBar');
+    var bar = document.getElementById('wordsFilterBar');
     if (!bar) return;
-    const st = getWordsState();
-    const all = S().getWordsIndex();
-    const dupInfo = S().detectWordDuplicates(all);
-    const counts = { all: all.length, new: 0, learning: 0, familiar: 0, known: 0 };
-    all.forEach(w => { if (counts[w.status] !== undefined) counts[w.status]++; });
-    const pills = [
-      ['all', 'All (' + counts.all + ')'],
-      ['new', 'New (' + counts.new + ')'],
-      ['learning', 'Learning (' + counts.learning + ')'],
-      ['familiar', 'Familiar (' + counts.familiar + ')'],
-      ['known', 'Known (' + counts.known + ')']
+    var st = getWordsState();
+    var all = S().getWordsIndex();
+    var dupInfo = S().detectWordDuplicates(all);
+    var counts = { all: all.length, 'new': 0, learning: 0, familiar: 0, known: 0 };
+    all.forEach(function(w) {
+      if (counts[w.status] !== undefined) counts[w.status]++;
+    });
+    var tabs = [
+      ['all', 'All', counts.all],
+      ['new', 'New', counts['new']],
+      ['learning', 'Learning', counts.learning],
+      ['familiar', 'Familiar', counts.familiar],
+      ['known', 'Known', counts.known]
     ];
     if (dupInfo.byWord.size > 0 || st.filter === 'duplicates') {
-      pills.push(['duplicates', 'Duplicates (' + dupInfo.byWord.size + ')']);
+      tabs.push(['duplicates', 'Duplicates', dupInfo.byWord.size]);
     }
-    bar.innerHTML = pills.map(([k, lbl]) =>
-      '<button type="button" class="btn ' + (st.filter === k ? 'btn-gold' : 'btn-ghost') + ' btn-xs" data-words-filter="' + k + '" style="flex-shrink:0;white-space:nowrap">' + escH(lbl) + '</button>'
-    ).join('');
+    bar.innerHTML = tabs.map(function(item) {
+      var k = item[0];
+      var lbl = item[1];
+      var cnt = item[2];
+      var active = st.filter === k;
+      return '<button type="button" class="filter-tab' + (active ? ' active' : '') + '"' +
+        ' data-words-filter="' + k + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+        '<span>' + escH(lbl) + '</span> <span class="tab-cnt">(' + cnt + ')</span>' +
+      '</button>';
+    }).join('');
   }
 
   function renderWordsTab() {
-    const el = document.getElementById('tab-words');
+    var el = document.getElementById('tab-words');
     if (!el) return;
     bindWordsTabOnce(el);
-    const st = getWordsState();
-    const existingInput = document.getElementById('wordsSearchIn');
+    var st = getWordsState();
+    var existingInput = document.getElementById('wordsSearchIn');
     if (!existingInput) {
       el.innerHTML =
         '<div class="toolbar-open">' +
-          '<div style="display:flex;gap:8px;align-items:center;margin-bottom:9px">' +
-            '<div class="search-field" style="flex:1;margin:0">' +
-              '<span class="search-ico">' + ico('search', 15) + '</span>' +
-              '<input id="wordsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search Hanzi, Pinyin, meaning, notes...">' +
-              '<button type="button" id="wordsSearchClear" class="search-clear" aria-label="Clear search">' + ico('close', 13) + '</button>' +
+          '<div class="words-search-row">' +
+            '<div class="search-field">' +
+              '<span class="search-ico" aria-hidden="true">' + ico('search', 16) + '</span>' +
+              '<input id="wordsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search Hanzi, Pinyin, meaning...">' +
+              '<button type="button" id="wordsSearchClear" class="search-clear" aria-label="Clear search"' + (st.query ? '' : ' hidden') + '>' + ico('close', 14) + '</button>' +
             '</div>' +
-            '<select id="wordsSortSel" aria-label="Sort words" style="width:auto;font-size:12px;padding:7px 10px;border-radius:12px;flex-shrink:0">' +
+          '</div>' +
+          '<div class="filter-rail-wrap">' +
+            '<div id="wordsFilterBar" class="filter-rail" role="group" aria-label="Filter words by familiarity"></div>' +
+          '</div>' +
+          '<div class="words-meta-row">' +
+            '<span id="wordsCountLbl" class="words-count-lbl">0</span>' +
+            '<select id="wordsSortSel" class="words-sort-sel" aria-label="Sort words">' +
               '<option value="recent"' + (st.sort === 'recent' ? ' selected' : '') + '>Recent</option>' +
-              '<option value="count"' + (st.sort === 'count' ? ' selected' : '') + '>Most Seen</option>' +
-              '<option value="first"' + (st.sort === 'first' ? ' selected' : '') + '>First Added</option>' +
+              '<option value="count"' + (st.sort === 'count' ? ' selected' : '') + '>Most seen</option>' +
+              '<option value="first"' + (st.sort === 'first' ? ' selected' : '') + '>First added</option>' +
               '<option value="pinyin"' + (st.sort === 'pinyin' ? ' selected' : '') + '>Pinyin A–Z</option>' +
             '</select>' +
           '</div>' +
-          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
-            '<div id="wordsFilterBar" class="filter-rail" style="flex:1;min-width:0"></div>' +
-            '<span id="wordsCountLbl" style="font-size:11px;color:var(--muted-2);white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0">0</span>' +
-          '</div>' +
         '</div>' +
-        '<div id="wordsResultsBox"></div>';
+        '<div id="wordsResultsBox" class="words-ledger"></div>';
     } else {
       if (document.activeElement !== existingInput && existingInput.value !== (st.query || '')) {
         existingInput.value = st.query || '';
       }
-      const sortSel = document.getElementById('wordsSortSel');
+      var sortSel = document.getElementById('wordsSortSel');
       if (sortSel && sortSel.value !== (st.sort || 'recent')) sortSel.value = st.sort || 'recent';
+      syncSearchClearBtn();
     }
     renderWordsFilterBar();
     renderWordsListOnly();
   }
 
   function renderWordsListOnly() {
-    const box = document.getElementById('wordsResultsBox');
+    var box = document.getElementById('wordsResultsBox');
     if (!box) return;
-    const st = getWordsState();
-    const all = S().getWordsIndex();
-    const dupInfo = S().detectWordDuplicates(all);
-    const list = filterAndSortWords(all, dupInfo, st);
-    const countLbl = document.getElementById('wordsCountLbl');
-    if (countLbl) countLbl.textContent = list.length + ' of ' + all.length;
+    var st = getWordsState();
+    var all = S().getWordsIndex();
+    var dupInfo = S().detectWordDuplicates(all);
+    var list = filterAndSortWords(all, dupInfo, st);
+    var countLbl = document.getElementById('wordsCountLbl');
+    if (countLbl) {
+      countLbl.textContent = list.length + (all.length === list.length ? (list.length === 1 ? ' word' : ' words') : (' of ' + all.length));
+    }
 
     if (!list.length) {
-      box.innerHTML = '<div class="card"><div class="mini">' + (all.length ? 'No matching words. Try another Hanzi, Pinyin, or meaning.' : 'Words appear automatically from your mined cloze targets.') + '</div></div>';
+      box.innerHTML =
+        '<div class="words-empty">' +
+          '<p class="mini">' + (all.length ? 'No matching words. Try another Hanzi, Pinyin, or meaning.' : 'Words appear automatically from your mined cloze targets.') + '</p>' +
+        '</div>';
       return;
     }
 
-    box.innerHTML = list.map(w => {
-      const focused = st.focusWord && st.focusWord === w.headword;
-      const dups = dupInfo.byWord.get(w.headword) || [];
-      const aliasBadge = w.aliases.length ? '<span class="tag tag-muted">+' + w.aliases.length + ' merged</span>' : '';
-      const dupBadge = dups.length ? '<span class="tag tag-warn">Possible dup</span>' : '';
-      const colBadge = w.collectionIds.length ? '<span class="tag">' + w.collectionIds.length + ' col</span>' : '';
-      const preview = w.meaning || w.samplePlain || '';
-      const sceneLabel = w.relatedScenes.length === 1 ? 'scene' : 'scenes';
-      return '<div class="card-item word-row" data-open-word="' + escA(w.headword) + '" data-status="' + escA(w.status) + '" style="cursor:pointer;padding:12px 14px;' + (focused ? 'border-color:var(--gold);' : '') + '">' +
-        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">' +
-          '<div style="min-width:0;flex:1">' +
-            '<div style="display:flex;align-items:baseline;gap:9px;flex-wrap:wrap">' +
-              '<strong style="font-family:var(--font-hanzi-serif);font-size:25px;font-weight:700;color:#f7f0e2;line-height:1.18">' + escH(w.headword) + '</strong>' +
-              (w.pinyinHtml ? '<span style="font-size:13.5px;line-height:1.25">' + w.pinyinHtml + '</span>' : '') +
-            '</div>' +
-            (preview ? '<div class="mini" style="margin-top:4px;font-size:13px;line-height:1.38;color:var(--text-2)">' + escH(preview) + '</div>' : '') +
-            (w.notes ? '<div class="mini" style="margin-top:3px;color:var(--jade);font-style:italic;line-height:1.35">' + escH(w.notes.slice(0, 90)) + '</div>' : '') +
-          '</div>' +
-          '<div style="text-align:right;flex-shrink:0;display:flex;flex-direction:column;align-items:flex-end;gap:5px;padding-top:1px">' +
-            statusBadgeHtml(w.status) +
-            '<div class="mini" style="font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap">' + w.encounterCount + '× · ' + w.relatedScenes.length + ' ' + sceneLabel + '</div>' +
-          '</div>' +
-        '</div>' +
-        ((aliasBadge || dupBadge || colBadge)
-          ? '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;padding-top:7px;border-top:1px solid var(--line)">' + aliasBadge + dupBadge + colBadge + '</div>'
-          : '') +
-      '</div>';
+    box.innerHTML = list.map(function(w) {
+      var focused = st.focusWord && st.focusWord === w.headword;
+      var dups = dupInfo.byWord.get(w.headword) || [];
+      var preview = w.meaning || w.samplePlain || '';
+      var sceneLabel = w.relatedScenes.length === 1 ? 'scene' : 'scenes';
+      var extraBits = [];
+      if (w.aliases.length) extraBits.push('+' + w.aliases.length + ' merged');
+      if (w.collectionIds.length) extraBits.push(w.collectionIds.length + ' col');
+
+      return '<button type="button" class="word-row' + (focused ? ' is-focused' : '') + '"' +
+        ' data-open-word="' + escA(w.headword) + '" data-status="' + escA(w.status) + '">' +
+        '<span class="word-row-main">' +
+          '<span class="word-row-head">' +
+            '<span class="word-row-zi" lang="zh-Hans">' + escH(w.headword) + '</span>' +
+            (w.pinyinHtml ? '<span class="word-row-py">' + w.pinyinHtml + '</span>' : '') +
+          '</span>' +
+          (preview ? '<span class="word-row-mean">' + escH(preview) + '</span>' : '') +
+          (dups.length
+            ? '<span class="word-row-dup-note">' + statusMarkHtml('new') + '<span>Possible duplicate of <span lang="zh-Hans">' + escH(dups[0].word) + '</span></span></span>'
+            : '') +
+          (extraBits.length
+            ? '<span class="word-row-extra">' + escH(extraBits.join(' · ')) + '</span>'
+            : '') +
+        '</span>' +
+        '<span class="word-row-side">' +
+          statusTextHtml(w.status) +
+          '<span class="word-row-meta">' + w.encounterCount + '× · ' + w.relatedScenes.length + ' ' + sceneLabel + '</span>' +
+        '</span>' +
+      '</button>';
     }).join('');
   }
 
-  // ===== WORD DETAIL OVERLAY =====
+  // ===== WORD DETAIL OVERLAY (READING-FIRST + EDIT TOGGLE) =====
   function bindWordOverlayOnce(ov) {
     if (boundOverlay || !ov) return;
     boundOverlay = true;
-    ov.addEventListener('click', e => {
-      const statusBtn = e.target.closest('[data-wd-status]');
+    ov.addEventListener('click', function(e) {
+      if (e.target.closest('#wdEditToggleBtn') && activeWord) {
+        wordEditing = !wordEditing;
+        renderWordDetail();
+        return;
+      }
+      if (e.target.closest('#wdCancelEditBtn') && activeWord) {
+        wordEditing = false;
+        renderWordDetail();
+        return;
+      }
+      var statusBtn = e.target.closest('[data-wd-status]');
       if (statusBtn && activeWord) {
-        const nextStatus = statusBtn.getAttribute('data-wd-status');
+        var nextStatus = statusBtn.getAttribute('data-wd-status');
         if (S().setWordMeta(activeWord, { status: nextStatus })) {
-          S().recordActivity('Marked "' + activeWord + '" as ' + (S().WORD_STATUS_LABELS[nextStatus] || nextStatus));
+          S().recordActivity('Marked "' + activeWord + '" as ' + statusLabel(nextStatus));
           renderWordDetail();
           renderWordsFilterBar();
           renderWordsListOnly();
-          toastMsg('Status: ' + (S().WORD_STATUS_LABELS[nextStatus] || nextStatus));
+          toastMsg('Status: ' + statusLabel(nextStatus));
         }
         return;
       }
       if (e.target.closest('#wdSaveBtn') && activeWord) {
-        const py = (document.getElementById('wdPinyinIn').value || '').trim();
-        const mean = (document.getElementById('wdMeaningIn').value || '').trim();
-        const notes = (document.getElementById('wdNotesIn').value || '').trim();
+        var pyEl = document.getElementById('wdPinyinIn');
+        var meanEl = document.getElementById('wdMeaningIn');
+        var notesEl = document.getElementById('wdNotesIn');
+        var py = pyEl ? pyEl.value.trim() : '';
+        var mean = meanEl ? meanEl.value.trim() : '';
+        var notes = notesEl ? notesEl.value.trim() : '';
         if (S().setWordMeta(activeWord, { pinyin: py, meaning: mean, notes: notes })) {
           S().recordActivity('Updated word "' + activeWord + '"');
+          wordEditing = false;
           renderWordDetail();
           renderWordsListOnly();
           toastMsg('Word saved');
@@ -236,13 +300,15 @@
         return;
       }
       if (e.target.closest('#wdAutoPyBtn') && activeWord) {
-        const inp = document.getElementById('wdPinyinIn');
+        var inp = document.getElementById('wdPinyinIn');
         if (inp) inp.value = typeof global.autoPinyin === 'function' ? global.autoPinyin(activeWord) : '';
         return;
       }
       if (e.target.closest('#wdCopyBtn') && activeWord) {
         if (global.navigator && global.navigator.clipboard && global.navigator.clipboard.writeText) {
-          global.navigator.clipboard.writeText(activeWord).then(() => toastMsg('Copied ' + activeWord)).catch(() => toastMsg(activeWord));
+          global.navigator.clipboard.writeText(activeWord)
+            .then(function() { toastMsg('Copied ' + activeWord); })
+            .catch(function() { toastMsg(activeWord); });
         } else {
           toastMsg(activeWord);
         }
@@ -252,20 +318,20 @@
         addCollectionFromWordDetail();
         return;
       }
-      const colBtn = e.target.closest('[data-toggle-col]');
+      var colBtn = e.target.closest('[data-toggle-col]');
       if (colBtn && activeWord) {
-        const cid = colBtn.getAttribute('data-toggle-col');
-        const added = S().toggleCollectionItem(cid, 'word', activeWord);
+        var cid = colBtn.getAttribute('data-toggle-col');
+        var added = S().toggleCollectionItem(cid, 'word', activeWord);
         renderWordDetail();
         renderWordsListOnly();
         toastMsg(added ? 'Added to collection' : 'Removed from collection');
         return;
       }
-      const unmBtn = e.target.closest('[data-unmerge-alias]');
+      var unmBtn = e.target.closest('[data-unmerge-alias]');
       if (unmBtn && activeWord) {
-        const alias = unmBtn.getAttribute('data-unmerge-alias');
+        var alias = unmBtn.getAttribute('data-unmerge-alias');
         if (!confirm('Unmerge "' + alias + '" from "' + activeWord + '"? Its previous notes and collection memberships will be restored.')) return;
-        const res = S().unmergeWord(activeWord, alias);
+        var res = S().unmergeWord(activeWord, alias);
         if (res.ok) {
           renderWordDetail();
           renderWordsFilterBar();
@@ -276,14 +342,14 @@
         }
         return;
       }
-      const mergeBtn = e.target.closest('[data-merge-source]');
+      var mergeBtn = e.target.closest('[data-merge-source]');
       if (mergeBtn && activeWord) {
-        const src = mergeBtn.getAttribute('data-merge-source');
+        var src = mergeBtn.getAttribute('data-merge-source');
         performMerge(activeWord, src);
         return;
       }
       if (e.target.closest('#wdManualMergeBtn') && activeWord) {
-        const sel = document.getElementById('wdMergeSelect');
+        var sel = document.getElementById('wdMergeSelect');
         if (!sel || !sel.value) { toastMsg('Select a word to merge'); return; }
         performMerge(activeWord, sel.value);
         return;
@@ -292,13 +358,14 @@
         if (!confirm('Remove saved entry "' + activeWord + '"? It has 0 active scene encounters.')) return;
         S().deleteWordMeta(activeWord);
         S().recordActivity('Removed word entry "' + activeWord + '"');
+        wordEditing = false;
         if (global.DM2Nav && global.DM2Nav.back) global.DM2Nav.back();
         else closeWordDetail();
         if (typeof global.v2Refresh === 'function') global.v2Refresh();
         toastMsg('Word entry removed');
       }
     });
-    ov.addEventListener('keydown', e => {
+    ov.addEventListener('keydown', function(e) {
       if (e.target && e.target.id === 'wdNewColIn' && e.key === 'Enter') {
         e.preventDefault();
         if (e.isComposing || e.keyCode === 229) return;
@@ -309,26 +376,26 @@
 
   function performMerge(targetHw, sourceHw) {
     if (!confirm('Merge "' + sourceHw + '" into "' + targetHw + '"? Encounters, notes, and collections will combine. You can unmerge later.')) return;
-    const res = S().mergeWords(targetHw, sourceHw);
+    var res = S().mergeWords(targetHw, sourceHw);
     if (res.ok) {
       activeWord = res.target;
       renderWordDetail();
       renderWordsFilterBar();
       renderWordsListOnly();
       if (global.v2Refresh) global.v2Refresh();
-      toastMsg('Merged "' + sourceHw + '" → "' + res.target + '"');
+      toastMsg('Merged "' + sourceHw + '" into "' + res.target + '"');
     } else {
       toastMsg(res.error || 'Could not merge');
     }
   }
 
   function addCollectionFromWordDetail() {
-    const inp = document.getElementById('wdNewColIn');
-    const name = inp ? inp.value.trim() : '';
+    var inp = document.getElementById('wdNewColIn');
+    var name = inp ? inp.value.trim() : '';
     if (!name || !activeWord) { toastMsg('Enter a collection name'); return; }
-    const col = S().createCollection(name);
+    var col = S().createCollection(name);
     if (!col) return;
-    if (!col.items.some(it => it.type === 'word' && it.id === activeWord)) {
+    if (!col.items.some(function(it) { return it.type === 'word' && it.id === activeWord; })) {
       S().toggleCollectionItem(col.id, 'word', activeWord);
     }
     renderWordDetail();
@@ -338,15 +405,21 @@
 
   function openWordDetail(rawWord, opts) {
     opts = opts || {};
-    const hw = S().resolveHeadword(rawWord);
+    var hw = S().resolveHeadword(rawWord);
     if (!hw) { toastMsg('Word not found'); return; }
     if (!opts.skipHistory && global.DM2Nav && global.DM2Nav.pushCurrentView) {
       global.DM2Nav.pushCurrentView();
     }
-    const sd = document.getElementById('sceneDetailOverlay');
+    var sd = document.getElementById('sceneDetailOverlay');
     if (sd) sd.hidden = true;
+    if (activeWord !== hw) {
+      wordEditing = false;
+    } else if (opts.edit !== undefined) {
+      wordEditing = !!opts.edit;
+    }
+    if (opts.edit) wordEditing = true;
     activeWord = hw;
-    const ov = document.getElementById('wordDetailOverlay');
+    var ov = document.getElementById('wordDetailOverlay');
     if (!ov) return;
     bindWordOverlayOnce(ov);
     ov.hidden = false;
@@ -356,178 +429,263 @@
   }
 
   function closeWordDetail() {
-    const ov = document.getElementById('wordDetailOverlay');
+    var ov = document.getElementById('wordDetailOverlay');
     if (!ov || ov.hidden) return false;
     ov.hidden = true;
     activeWord = null;
+    wordEditing = false;
     if (global.DM2Nav && global.DM2Nav.syncBodyLock) global.DM2Nav.syncBodyLock();
     return true;
   }
 
+  function exitEditIfOpen() {
+    var ov = document.getElementById('wordDetailOverlay');
+    if (ov && !ov.hidden && wordEditing) {
+      wordEditing = false;
+      renderWordDetail();
+      return true;
+    }
+    return false;
+  }
+
+  function buildMetaLineHtml(w) {
+    var parts = [
+      w.encounterCount + '×',
+      w.relatedScenes.length + ' ' + (w.relatedScenes.length === 1 ? 'scene' : 'scenes')
+    ];
+    if (w.firstSeen && w.lastSeen) {
+      var f = S().fmtDate(w.firstSeen);
+      var l = S().fmtDate(w.lastSeen);
+      parts.push(f === l ? f : (f + '–' + l));
+    } else if (w.lastSeen) {
+      parts.push(S().fmtDate(w.lastSeen));
+    }
+    return parts.map(escH).join(' · ');
+  }
+
+  function renderWordDetailHeader(w) {
+    return '<div class="overlay-head">' +
+      '<button type="button" class="btn btn-subtle btn-sm overlay-back-btn" onclick="window._handleAndroidBack()">' +
+        ico('back', 16) + '<span>Back</span>' +
+      '</button>' +
+      '<span class="overlay-head-title" lang="zh-Hans">' + escH(w.headword) + '</span>' +
+      '<div class="overlay-head-actions">' +
+        '<button type="button" class="btn btn-subtle btn-icon btn-sm" data-speak="' + escA(w.headword) + '" aria-label="Speak word">' + ico('volume', 17) + '</button>' +
+        '<button type="button" id="wdCopyBtn" class="btn btn-subtle btn-icon btn-sm" aria-label="Copy word">' + ico('copy', 16) + '</button>' +
+        '<button type="button" id="wdEditToggleBtn" class="btn btn-outline btn-sm wd-edit-btn' + (wordEditing ? ' is-active' : '') + '" aria-pressed="' + (wordEditing ? 'true' : 'false') + '">' +
+          (wordEditing ? 'Done' : 'Edit') +
+        '</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderWordDetailEditSheet(w, dupCandidates, otherWords, cols, colSet) {
+    return '<div class="wd-edit-sheet">' +
+      '<div class="wd-edit-head-min">' +
+        '<span class="wd-edit-zi" lang="zh-Hans">' + escH(w.headword) + '</span>' +
+        (w.pinyinHtml ? '<span class="wd-edit-py">' + w.pinyinHtml + '</span>' : '') +
+      '</div>' +
+
+      '<section class="wd-edit-section">' +
+        '<label for="wdPinyinIn" class="field-lbl">Pinyin</label>' +
+        '<div class="wd-input-row">' +
+          '<input id="wdPinyinIn" type="text" value="' + escA(w.customPinyin || w.pinyin || '') + '" placeholder="e.g. zháo jí">' +
+          '<button type="button" id="wdAutoPyBtn" class="btn btn-outline btn-sm">Auto</button>' +
+        '</div>' +
+        '<label for="wdMeaningIn" class="field-lbl">Meaning</label>' +
+        '<input id="wdMeaningIn" type="text" value="' + escA(w.customMeaning || '') + '" placeholder="' + escA(w.sampleMeaning || 'Custom meaning / gloss...') + '">' +
+        '<label for="wdNotesIn" class="field-lbl">Personal notes</label>' +
+        '<textarea id="wdNotesIn" rows="4" placeholder="Usage nuances, collocations, mnemonic...">' + escH(w.notes || '') + '</textarea>' +
+        '<div class="row-gap wd-save-row">' +
+          '<button type="button" id="wdSaveBtn" class="btn btn-primary btn-sm">Save Word</button>' +
+          '<button type="button" id="wdCancelEditBtn" class="btn btn-outline btn-sm">Cancel</button>' +
+          (w.encounterCount === 0 && w.hasUserMeta
+            ? '<button type="button" id="wdDeleteMetaBtn" class="btn btn-danger btn-sm">Remove Entry</button>'
+            : '') +
+        '</div>' +
+      '</section>' +
+
+      '<section class="wd-edit-section">' +
+        '<div class="lbl">Collections <span class="lbl-cnt">' + w.collectionIds.length + ' assigned</span></div>' +
+        (cols.length
+          ? '<div class="wd-col-toggle-grid">' + cols.map(function(c) {
+              var on = colSet.has(c.id);
+              return '<button type="button" class="btn ' + (on ? 'btn-primary' : 'btn-outline') + ' btn-xs wd-col-toggle" data-toggle-col="' + escA(c.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+                (on ? ico('check', 12) : ico('plus', 12)) + '<span>' + escH(c.name) + '</span>' +
+              '</button>';
+            }).join('') + '</div>'
+          : '<p class="mini wd-hint-line">No custom collections yet. Create one below.</p>') +
+        '<div class="wd-input-row">' +
+          '<input id="wdNewColIn" type="text" placeholder="New collection name...">' +
+          '<button type="button" id="wdAddColBtn" class="btn btn-outline btn-sm">' + ico('plus', 13) + '<span>Add</span></button>' +
+        '</div>' +
+      '</section>' +
+
+      '<section class="wd-edit-section">' +
+        '<div class="lbl">Duplicates &amp; merge <span class="lbl-cnt">' + w.aliases.length + ' merged</span></div>' +
+        (w.aliases.length
+          ? '<div class="wd-alias-group">' +
+              '<p class="mini wd-hint-line">Merged variants (tap Unmerge to restore):</p>' +
+              '<div class="wd-alias-row">' +
+                w.aliases.map(function(a) {
+                  return '<span class="alias-pill"><b lang="zh-Hans">' + escH(a) + '</b> ' +
+                    '<button type="button" class="btn btn-outline btn-xs" data-unmerge-alias="' + escA(a) + '">Unmerge</button>' +
+                  '</span>';
+                }).join('') +
+              '</div>' +
+            '</div>'
+          : '') +
+        (dupCandidates.length
+          ? '<div class="wd-dup-group">' +
+              '<p class="mini wd-hint-line">Suggested duplicates:</p>' +
+              dupCandidates.map(function(d) {
+                return '<div class="wd-dup-row">' +
+                  '<div><b lang="zh-Hans">' + escH(d.word) + '</b> <span class="mini">· ' + escH(d.reason) + '</span></div>' +
+                  '<button type="button" class="btn btn-outline btn-xs" data-merge-source="' + escA(d.word) + '">Merge</button>' +
+                '</div>';
+              }).join('') +
+            '</div>'
+          : '') +
+        (otherWords.length
+          ? '<div class="wd-input-row">' +
+              '<select id="wdMergeSelect" aria-label="Select word to merge">' +
+                '<option value="">Merge another word into ' + escH(w.headword) + '...</option>' +
+                otherWords.map(function(o) {
+                  return '<option value="' + escA(o.headword) + '">' + escH(o.headword) + (o.pinyin ? ' (' + escH(o.pinyin) + ')' : '') + '</option>';
+                }).join('') +
+              '</select>' +
+              '<button type="button" id="wdManualMergeBtn" class="btn btn-outline btn-sm">Merge</button>' +
+            '</div>'
+          : '<p class="mini">No other words available to merge.</p>') +
+      '</section>' +
+    '</div>';
+  }
+
   function renderWordDetail() {
-    const ov = document.getElementById('wordDetailOverlay');
+    var ov = document.getElementById('wordDetailOverlay');
     if (!ov || !activeWord) return;
-    const allWords = S().getWordsIndex({ includeArchived: false });
-    const w = allWords.find(x => x.headword === activeWord);
+    var allWords = S().getWordsIndex({ includeArchived: false });
+    var w = allWords.find(function(x) { return x.headword === activeWord; });
     if (!w) {
       if (global.DM2Nav && global.DM2Nav.back) global.DM2Nav.back();
       else closeWordDetail();
       return;
     }
-    const dupInfo = S().detectWordDuplicates(allWords);
-    const dupCandidates = (dupInfo.byWord.get(w.headword) || []).slice(0, 8);
-    const otherWords = allWords.filter(x => x.headword !== w.headword);
-    const cols = S().getCollections();
-    const colSet = new Set(w.collectionIds);
-    const plecoUrl = 'plecoapi://x-callback-url/s?q=' + encodeURIComponent(w.headword);
+    var dupInfo = S().detectWordDuplicates(allWords);
+    var dupCandidates = (dupInfo.byWord.get(w.headword) || []).slice(0, 8);
+    var otherWords = allWords.filter(function(x) { return x.headword !== w.headword; });
+    var cols = S().getCollections();
+    var colSet = new Set(w.collectionIds);
+    var assignedColNames = cols.filter(function(c) { return colSet.has(c.id); }).map(function(c) { return c.name; });
+    var plecoUrl = 'plecoapi://x-callback-url/s?q=' + encodeURIComponent(w.headword);
+    var chopChar = STATUS_CHOP[w.status] || '新';
 
-    ov.innerHTML =
-      '<div class="overlay-head">' +
-        '<button type="button" class="btn btn-ghost btn-sm" onclick="window._handleAndroidBack()">' + ico('back', 15) + '<span>Back</span></button>' +
-        '<strong style="font-family:var(--font-hanzi);color:var(--gold2);font-size:17px;font-weight:750;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escH(w.headword) + '</strong>' +
-        '<div style="display:flex;gap:6px;flex-shrink:0;align-items:center">' +
-          '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-speak="' + escA(w.headword) + '" aria-label="Speak word">' + ico('volume', 16) + '</button>' +
-          '<button type="button" id="wdCopyBtn" class="btn btn-ghost btn-icon btn-sm" aria-label="Copy word">' + ico('copy', 15) + '</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="wrap" style="padding-top:12px;padding-bottom:36px">' +
-
-        '<div class="folio-frame">' +
-          '<span class="folio-watermark" aria-hidden="true">' + escH(w.headword.charAt(0)) + '</span>' +
-          '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px">' +
-            '<div style="min-width:0;flex:1">' +
-              '<div class="folio-kicker" style="margin-bottom:6px">Lexicon Entry</div>' +
-              '<div class="folio-hanzi" style="font-size:42px">' + escH(w.headword) + '</div>' +
-              '<div style="font-size:18px;margin-top:4px">' + (w.pinyinHtml || '<span class="mini">No Pinyin</span>') + '</div>' +
-              (w.meaning ? '<div class="folio-gloss">' + escH(w.meaning) + '</div>' : '') +
-            '</div>' +
-            '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:7px;flex-shrink:0;padding-top:2px">' +
-              statusBadgeHtml(w.status) +
-              '<a class="chip-link" href="' + escA(plecoUrl) + '" style="display:inline-flex;align-items:center;gap:4px;text-decoration:none;font-size:11px;font-weight:700;padding:4px 10px;border-color:var(--gold-line);background:rgba(216,179,106,0.08);color:var(--gold2);white-space:nowrap"><span>Pleco</span>' + ico('ext', 11) + '</a>' +
-            '</div>' +
+    var bodyHtml;
+    if (wordEditing) {
+      bodyHtml = renderWordDetailEditSheet(w, dupCandidates, otherWords, cols, colSet);
+    } else {
+      bodyHtml =
+        '<div class="wd-hero">' +
+          '<div class="wd-hero-top">' +
+            '<h1 class="wd-hanzi" lang="zh-Hans">' + escH(w.headword) + '</h1>' +
+            '<span class="wd-chop wd-chop--' + escA(w.status) + '" lang="zh-Hans" role="img" aria-label="Status: ' + escA(statusLabel(w.status)) + '" title="' + escA(statusLabel(w.status)) + '">' + chopChar + '</span>' +
           '</div>' +
-          '<div class="lbl" style="margin-bottom:6px">Familiarity Status</div>' +
-          '<div class="status-seg">' +
-            S().WORD_STATUSES.map(stKey =>
-              '<button type="button" class="btn ' + (w.status === stKey ? 'btn-gold' : 'btn-ghost') + ' btn-xs" data-wd-status="' + stKey + '">' + escH(S().WORD_STATUS_LABELS[stKey]) + '</button>'
-            ).join('') +
+          '<div class="wd-py">' + (w.pinyinHtml || '<span class="mini">No Pinyin</span>') + '</div>' +
+          (w.meaning ? '<div class="wd-gloss">' + escH(w.meaning) + '</div>' : '') +
+          '<div class="wd-meta-row">' +
+            '<div class="wd-meta-line">' + buildMetaLineHtml(w) + '</div>' +
+            '<a class="wd-pleco-link" href="' + escA(plecoUrl) + '"><span>Pleco</span>' + ico('ext', 12) + '</a>' +
           '</div>' +
-          '<div class="stat-grid" style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(212,175,106,0.16);gap:4px">' +
-            '<div class="stat-box" style="border:none;background:transparent;box-shadow:none;padding:4px 2px;cursor:default"><div class="stat-num" style="font-variant-numeric:tabular-nums">' + w.encounterCount + '</div><div class="stat-lbl">Encounters</div></div>' +
-            '<div class="stat-box" style="border:none;background:transparent;box-shadow:none;padding:4px 2px;cursor:default"><div class="stat-num" style="font-variant-numeric:tabular-nums">' + w.relatedScenes.length + '</div><div class="stat-lbl">Scenes</div></div>' +
-            '<div class="stat-box" style="border:none;background:transparent;box-shadow:none;padding:4px 2px;cursor:default"><div class="stat-num" style="font-size:12px;font-weight:650;color:var(--text);opacity:0.86;line-height:1.4;min-height:22px;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums">' + escH(S().fmtDate(w.firstSeen)) + '</div><div class="stat-lbl">First Seen</div></div>' +
-            '<div class="stat-box" style="border:none;background:transparent;box-shadow:none;padding:4px 2px;cursor:default"><div class="stat-num" style="font-size:12px;font-weight:650;color:var(--text);opacity:0.86;line-height:1.4;min-height:22px;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums">' + escH(S().fmtDate(w.lastSeen)) + '</div><div class="stat-lbl">Last Seen</div></div>' +
-          '</div>' +
-          (w.archivedEncounterCount ? '<div class="mini" style="margin-top:8px;font-variant-numeric:tabular-nums">+' + w.archivedEncounterCount + ' encounter(s) in archived scenes.</div>' : '') +
-        '</div>' +
-
-        '<div class="card">' +
-          '<div class="lbl">Edit Word &amp; Personal Notes</div>' +
-          '<label for="wdPinyinIn" class="mini" style="display:block;margin-bottom:4px;font-size:11px">Pinyin</label>' +
-          '<div style="display:flex;gap:6px;margin-bottom:10px">' +
-            '<input id="wdPinyinIn" type="text" value="' + escA(w.customPinyin || w.pinyin || '') + '" placeholder="e.g. zháo jí" style="flex:1">' +
-            '<button type="button" id="wdAutoPyBtn" class="btn btn-ghost btn-sm">Auto</button>' +
-          '</div>' +
-          '<label for="wdMeaningIn" class="mini" style="display:block;margin-bottom:4px;font-size:11px">Meaning</label>' +
-          '<input id="wdMeaningIn" type="text" value="' + escA(w.customMeaning || '') + '" placeholder="' + escA(w.sampleMeaning || 'Custom meaning / gloss...') + '" style="margin-bottom:10px">' +
-          '<label for="wdNotesIn" class="mini" style="display:block;margin-bottom:4px;font-size:11px">Personal Notes</label>' +
-          '<textarea id="wdNotesIn" rows="3" placeholder="Usage nuances, collocations, mnemonic..." style="margin-bottom:10px">' + escH(w.notes || '') + '</textarea>' +
-          '<div class="row-gap" style="margin-top:0">' +
-            '<button type="button" id="wdSaveBtn" class="btn btn-gold btn-sm" style="flex:1">Save Word</button>' +
-            (w.encounterCount === 0 && w.hasUserMeta ? '<button type="button" id="wdDeleteMetaBtn" class="btn btn-danger btn-sm">Remove Entry</button>' : '') +
-          '</div>' +
-        '</div>' +
-
-        '<div class="card">' +
-          '<div class="lbl">Collections <span style="font-variant-numeric:tabular-nums">' + w.collectionIds.length + ' assigned</span></div>' +
-          (cols.length
-            ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">' + cols.map(c =>
-                '<button type="button" class="btn ' + (colSet.has(c.id) ? 'btn-jade' : 'btn-ghost') + ' btn-xs" data-toggle-col="' + escA(c.id) + '" style="gap:4px">' + (colSet.has(c.id) ? ico('check', 12) : ico('plus', 12)) + '<span>' + escH(c.name) + '</span></button>'
-              ).join('') + '</div>'
-            : '<div class="mini" style="margin-bottom:10px">No custom collections yet. Create one below.</div>') +
-          '<div style="display:flex;gap:6px">' +
-            '<input id="wdNewColIn" type="text" placeholder="New collection name..." style="flex:1">' +
-            '<button type="button" id="wdAddColBtn" class="btn btn-ghost btn-sm">' + ico('plus', 13) + '<span>Add</span></button>' +
-          '</div>' +
-        '</div>' +
-
-        '<div class="card">' +
-          '<div class="lbl">Duplicates &amp; Merge <span style="font-variant-numeric:tabular-nums">' + w.aliases.length + ' merged</span></div>' +
-          (w.aliases.length
-            ? '<div style="margin-bottom:10px"><div class="mini" style="margin-bottom:5px">Merged variants (tap Unmerge to restore):</div><div style="display:flex;flex-wrap:wrap;gap:6px">' +
-              w.aliases.map(a =>
-                '<span class="alias-pill"><b style="font-family:var(--font-hanzi)">' + escH(a) + '</b> <button type="button" class="btn btn-ghost btn-xs" data-unmerge-alias="' + escA(a) + '">Unmerge</button></span>'
-              ).join('') + '</div></div>'
+          (w.archivedEncounterCount
+            ? '<div class="mini wd-arch-note">+' + w.archivedEncounterCount + ' in archived scenes</div>'
             : '') +
-          (dupCandidates.length
-            ? '<div style="margin-bottom:10px"><div class="mini" style="margin-bottom:4px">Suggested duplicates:</div>' +
-              dupCandidates.map(d =>
-                '<div class="sent-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:default">' +
-                  '<div><b style="font-family:var(--font-hanzi)">' + escH(d.word) + '</b> <span class="mini">· ' + escH(d.reason) + '</span></div>' +
-                  '<button type="button" class="btn btn-jade btn-xs" data-merge-source="' + escA(d.word) + '">Merge</button>' +
-                '</div>'
-              ).join('') + '</div>'
-            : '') +
-          (otherWords.length
-            ? '<div style="display:flex;gap:6px;align-items:center">' +
-                '<select id="wdMergeSelect" style="flex:1;font-size:13px;padding:7px 9px">' +
-                  '<option value="">Merge another word into ' + escH(w.headword) + '...</option>' +
-                  otherWords.map(o => '<option value="' + escA(o.headword) + '">' + escH(o.headword) + (o.pinyin ? ' (' + escH(o.pinyin) + ')' : '') + '</option>').join('') +
-                '</select>' +
-                '<button type="button" id="wdManualMergeBtn" class="btn btn-ghost btn-sm">Merge</button>' +
-              '</div>'
-            : '<div class="mini">No other words available to merge.</div>') +
         '</div>' +
 
-        '<div class="card">' +
-          '<div class="lbl">Related Sentences <span style="font-variant-numeric:tabular-nums">' + w.relatedSentences.length + '</span></div>' +
+        '<div class="status-seg wd-fam-band" role="group" aria-label="Familiarity status">' +
+          S().WORD_STATUSES.map(function(stKey) {
+            var active = w.status === stKey;
+            return '<button type="button" class="status-seg-btn' + (active ? ' active' : '') + '" data-wd-status="' + stKey + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+              escH(statusLabel(stKey)) +
+            '</button>';
+          }).join('') +
+        '</div>' +
+
+        (w.notes
+          ? '<section class="wd-section">' +
+              '<h2 class="wd-section-title">Note</h2>' +
+              '<p class="wd-note-prose">' + escH(w.notes) + '</p>' +
+            '</section>'
+          : '') +
+
+        '<section class="wd-section">' +
+          '<h2 class="wd-section-title">In context <span class="wd-section-cnt">' + w.relatedSentences.length + '</span></h2>' +
           (w.relatedSentences.length
-            ? w.relatedSentences.map(s =>
-                '<div class="quote-row">' +
-                  '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">' +
-                    '<div style="flex:1;min-width:0;cursor:pointer" data-open-scene="' + escA(s.sceneId) + '">' +
-                      '<div style="font-family:var(--font-hanzi);font-size:16.5px;font-weight:700;line-height:1.45">' + s.revealHtml + '</div>' +
-                      (s.pinyinHtml ? '<div style="font-size:12.5px;margin-top:3px">' + s.pinyinHtml + '</div>' : '') +
-                      '<div class="mini" style="margin-top:4px">' + escH(s.sceneTitle) + (s.matchedForm !== w.headword ? ' · matched "' + escH(s.matchedForm) + '"' : '') + (s.hint ? ' · ' + escH(s.hint) : '') + '</div>' +
-                    '</div>' +
-                    '<div style="display:flex;gap:5px;flex-shrink:0;align-items:center">' +
-                      '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('play', 13) + '</button>' +
-                      '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-go-sentence="' + escA(s.sentenceId) + '" aria-label="Open sentence">' + ico('ext', 13) + '</button>' +
+            ? w.relatedSentences.map(function(s) {
+                return '<article class="quote-row wd-context-row">' +
+                  '<div class="wd-context-main" data-open-scene="' + escA(s.sceneId) + '">' +
+                    '<div class="wd-context-hanzi" lang="zh-Hans">' + normalizeRevealHtml(s.revealHtml) + '</div>' +
+                    (s.pinyinHtml ? '<div class="wd-context-py">' + s.pinyinHtml + '</div>' : '') +
+                    '<div class="wd-context-meta">' +
+                      '<span>' + escH(s.sceneTitle) + '</span>' +
+                      (s.matchedForm !== w.headword ? ' · matched <span lang="zh-Hans">' + escH(s.matchedForm) + '</span>' : '') +
+                      (s.hint ? ' · ' + escH(s.hint) : '') +
                     '</div>' +
                   '</div>' +
-                '</div>'
-              ).join('')
-            : '<div class="mini">No active sentence encounters yet.</div>') +
-        '</div>' +
+                  '<div class="wd-context-acts">' +
+                    '<button type="button" class="btn btn-subtle btn-icon btn-sm" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
+                    '<button type="button" class="btn btn-subtle btn-icon btn-sm" data-go-sentence="' + escA(s.sentenceId) + '" aria-label="Open sentence">' + ico('ext', 14) + '</button>' +
+                  '</div>' +
+                '</article>';
+              }).join('')
+            : '<p class="mini">No active sentence encounters yet.</p>') +
+        '</section>' +
 
-        '<div class="card">' +
-          '<div class="lbl">Related Scenes <span style="font-variant-numeric:tabular-nums">' + w.relatedScenes.length + '</span></div>' +
+        '<section class="wd-section">' +
+          '<h2 class="wd-section-title">Appears in <span class="wd-section-cnt">' + w.relatedScenes.length + '</span></h2>' +
           (w.relatedScenes.length
-            ? '<div class="home-strip">' + w.relatedScenes.map(sc =>
-                '<div class="home-scene-tile" data-open-scene="' + escA(sc.id) + '" style="position:relative">' +
-                  (sc.image
-                    ? '<img src="' + sc.image + '" alt="">'
-                    : '<div class="no-img" style="font-family:var(--font-hanzi);font-size:30px;font-weight:700;color:var(--gold2);opacity:0.72">' + escH(sceneFallbackChar(sc)) + '</div>') +
-                  '<div class="tile-scrim"></div>' +
-                  '<div class="tile-cap">' + escH(sc._title) + '</div>' +
-                '</div>'
-              ).join('') + '</div>'
-            : '<div class="mini">No linked scenes yet.</div>') +
-        '</div>' +
+            ? '<div class="wd-scene-strip">' + w.relatedScenes.map(function(sc) {
+                return '<button type="button" class="home-scene-tile wd-scene-card" data-open-scene="' + escA(sc.id) + '">' +
+                  '<span class="wd-scene-media">' +
+                    (sc.image
+                      ? '<img src="' + sc.image + '" alt="">'
+                      : '<span class="no-img" lang="zh-Hans">' + escH(sceneFallbackChar(sc)) + '</span>') +
+                  '</span>' +
+                  '<span class="wd-scene-cap">' + escH(sc._title) + '</span>' +
+                '</button>';
+              }).join('') + '</div>'
+            : '<p class="mini">No linked scenes yet.</p>') +
+        '</section>' +
 
-      '</div>';
+        ((assignedColNames.length || w.aliases.length || dupCandidates.length)
+          ? '<section class="wd-section wd-colophon">' +
+              (assignedColNames.length
+                ? '<div class="wd-colophon-line"><span class="wd-colophon-lbl">Collections</span><span>' + escH(assignedColNames.join(' · ')) + '</span></div>'
+                : '') +
+              (w.aliases.length
+                ? '<div class="wd-colophon-line"><span class="wd-colophon-lbl">Merged</span><span lang="zh-Hans">' + escH(w.aliases.join(', ')) + '</span></div>'
+                : '') +
+              (dupCandidates.length
+                ? '<div class="wd-colophon-line wd-dup-hint">' + statusMarkHtml('new') + '<span>Possible duplicate: <span lang="zh-Hans">' + escH(dupCandidates.map(function(d) { return d.word; }).join(', ')) + '</span> — tap Edit to merge.</span></div>'
+                : '') +
+            '</section>'
+          : '');
+    }
+
+    ov.innerHTML = renderWordDetailHeader(w) + '<div class="wrap wd-wrap">' + bodyHtml + '</div>';
   }
 
-  const DM2Words = {
-    renderWordsTab,
-    renderWordsListOnly,
-    renderWordsFilterBar,
-    openWordDetail,
-    closeWordDetail,
-    renderWordDetail,
-    getActiveWord: () => activeWord,
-    setActiveWord: w => { activeWord = w; },
-    clearActiveWord: () => { activeWord = null; }
+  var DM2Words = {
+    renderWordsTab: renderWordsTab,
+    renderWordsListOnly: renderWordsListOnly,
+    renderWordsFilterBar: renderWordsFilterBar,
+    openWordDetail: openWordDetail,
+    closeWordDetail: closeWordDetail,
+    renderWordDetail: renderWordDetail,
+    exitEditIfOpen: exitEditIfOpen,
+    isEditing: function() { return wordEditing; },
+    getActiveWord: function() { return activeWord; },
+    setActiveWord: function(w) { activeWord = w; },
+    clearActiveWord: function() { activeWord = null; wordEditing = false; }
   };
 
   global.DM2Words = DM2Words;
