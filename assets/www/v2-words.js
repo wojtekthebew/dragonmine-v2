@@ -130,22 +130,23 @@
     const existingInput = document.getElementById('wordsSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="card" style="padding:12px 14px">' +
-          '<div class="lbl" style="margin-bottom:8px">Words <span id="wordsCountLbl" style="font-variant-numeric:tabular-nums">0</span></div>' +
-          '<div class="search-field" style="margin-bottom:10px">' +
-            '<span class="search-ico">' + ico('search', 15) + '</span>' +
-            '<input id="wordsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search Hanzi, Pinyin, meaning, notes...">' +
-            '<button type="button" id="wordsSearchClear" class="search-clear" aria-label="Clear search">' + ico('close', 13) + '</button>' +
-          '</div>' +
-          '<div id="wordsFilterBar" class="filter-rail" style="margin-bottom:8px"></div>' +
-          '<div style="display:flex;justify-content:flex-end;align-items:center;gap:6px">' +
-            '<label for="wordsSortSel" class="mini" style="font-size:11px;letter-spacing:0.3px;opacity:0.8">Sort</label>' +
-            '<select id="wordsSortSel" style="width:auto;font-size:12px;padding:4px 10px">' +
+        '<div class="toolbar-open">' +
+          '<div style="display:flex;gap:8px;align-items:center;margin-bottom:9px">' +
+            '<div class="search-field" style="flex:1;margin:0">' +
+              '<span class="search-ico">' + ico('search', 15) + '</span>' +
+              '<input id="wordsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search Hanzi, Pinyin, meaning, notes...">' +
+              '<button type="button" id="wordsSearchClear" class="search-clear" aria-label="Clear search">' + ico('close', 13) + '</button>' +
+            '</div>' +
+            '<select id="wordsSortSel" aria-label="Sort words" style="width:auto;font-size:12px;padding:7px 10px;border-radius:12px;flex-shrink:0">' +
               '<option value="recent"' + (st.sort === 'recent' ? ' selected' : '') + '>Recent</option>' +
               '<option value="count"' + (st.sort === 'count' ? ' selected' : '') + '>Most Seen</option>' +
               '<option value="first"' + (st.sort === 'first' ? ' selected' : '') + '>First Added</option>' +
               '<option value="pinyin"' + (st.sort === 'pinyin' ? ' selected' : '') + '>Pinyin A–Z</option>' +
             '</select>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+            '<div id="wordsFilterBar" class="filter-rail" style="flex:1;min-width:0"></div>' +
+            '<span id="wordsCountLbl" style="font-size:11px;color:var(--muted-2);white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0">0</span>' +
           '</div>' +
         '</div>' +
         '<div id="wordsResultsBox"></div>';
@@ -183,14 +184,14 @@
       const colBadge = w.collectionIds.length ? '<span class="tag">' + w.collectionIds.length + ' col</span>' : '';
       const preview = w.meaning || w.samplePlain || '';
       const sceneLabel = w.relatedScenes.length === 1 ? 'scene' : 'scenes';
-      return '<div class="card-item word-row" data-open-word="' + escA(w.headword) + '" style="cursor:pointer;padding:12px 14px;' + (focused ? 'border-color:var(--gold);' : '') + '">' +
+      return '<div class="card-item word-row" data-open-word="' + escA(w.headword) + '" data-status="' + escA(w.status) + '" style="cursor:pointer;padding:12px 14px;' + (focused ? 'border-color:var(--gold);' : '') + '">' +
         '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">' +
           '<div style="min-width:0;flex:1">' +
             '<div style="display:flex;align-items:baseline;gap:9px;flex-wrap:wrap">' +
-              '<strong style="font-family:var(--font-hanzi);font-size:21px;font-weight:750;color:var(--gold2);line-height:1.2;letter-spacing:0.01em">' + escH(w.headword) + '</strong>' +
+              '<strong style="font-family:var(--font-hanzi-serif);font-size:25px;font-weight:700;color:#f7f0e2;line-height:1.18">' + escH(w.headword) + '</strong>' +
               (w.pinyinHtml ? '<span style="font-size:13.5px;line-height:1.25">' + w.pinyinHtml + '</span>' : '') +
             '</div>' +
-            (preview ? '<div class="mini" style="margin-top:4px;font-size:13px;line-height:1.38;color:var(--text);opacity:0.86">' + escH(preview) + '</div>' : '') +
+            (preview ? '<div class="mini" style="margin-top:4px;font-size:13px;line-height:1.38;color:var(--text-2)">' + escH(preview) + '</div>' : '') +
             (w.notes ? '<div class="mini" style="margin-top:3px;color:var(--jade);font-style:italic;line-height:1.35">' + escH(w.notes.slice(0, 90)) + '</div>' : '') +
           '</div>' +
           '<div style="text-align:right;flex-shrink:0;display:flex;flex-direction:column;align-items:flex-end;gap:5px;padding-top:1px">' +
@@ -199,7 +200,7 @@
           '</div>' +
         '</div>' +
         ((aliasBadge || dupBadge || colBadge)
-          ? '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,0.06)">' + aliasBadge + dupBadge + colBadge + '</div>'
+          ? '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;padding-top:7px;border-top:1px solid var(--line)">' + aliasBadge + dupBadge + colBadge + '</div>'
           : '') +
       '</div>';
     }).join('');
@@ -391,15 +392,18 @@
       '</div>' +
       '<div class="wrap" style="padding-top:12px;padding-bottom:36px">' +
 
-        '<div class="card hero-card">' +
-          '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px">' +
+        '<div class="folio-frame">' +
+          '<span class="folio-watermark" aria-hidden="true">' + escH(w.headword.charAt(0)) + '</span>' +
+          '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px">' +
             '<div style="min-width:0;flex:1">' +
-              '<div style="font-family:var(--font-hanzi);font-size:34px;font-weight:750;letter-spacing:0.02em;color:var(--gold2);line-height:1.15;word-break:break-word">' + escH(w.headword) + '</div>' +
-              '<div style="font-size:16.5px;margin-top:5px;line-height:1.3">' + (w.pinyinHtml || '<span class="mini">No Pinyin</span>') + '</div>' +
+              '<div class="folio-kicker" style="margin-bottom:6px">Lexicon Entry</div>' +
+              '<div class="folio-hanzi" style="font-size:42px">' + escH(w.headword) + '</div>' +
+              '<div style="font-size:18px;margin-top:4px">' + (w.pinyinHtml || '<span class="mini">No Pinyin</span>') + '</div>' +
+              (w.meaning ? '<div class="folio-gloss">' + escH(w.meaning) + '</div>' : '') +
             '</div>' +
             '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:7px;flex-shrink:0;padding-top:2px">' +
               statusBadgeHtml(w.status) +
-              '<a class="chip-link" href="' + escA(plecoUrl) + '" style="display:inline-flex;align-items:center;gap:4px;text-decoration:none;font-size:11px;font-weight:700;padding:4px 9px;white-space:nowrap"><span>Pleco</span>' + ico('ext', 11) + '</a>' +
+              '<a class="chip-link" href="' + escA(plecoUrl) + '" style="display:inline-flex;align-items:center;gap:4px;text-decoration:none;font-size:11px;font-weight:700;padding:4px 10px;border-color:var(--gold-line);background:rgba(216,179,106,0.08);color:var(--gold2);white-space:nowrap"><span>Pleco</span>' + ico('ext', 11) + '</a>' +
             '</div>' +
           '</div>' +
           '<div class="lbl" style="margin-bottom:6px">Familiarity Status</div>' +
@@ -479,7 +483,7 @@
           '<div class="lbl">Related Sentences <span style="font-variant-numeric:tabular-nums">' + w.relatedSentences.length + '</span></div>' +
           (w.relatedSentences.length
             ? w.relatedSentences.map(s =>
-                '<div class="sent-row" style="cursor:default">' +
+                '<div class="quote-row">' +
                   '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">' +
                     '<div style="flex:1;min-width:0;cursor:pointer" data-open-scene="' + escA(s.sceneId) + '">' +
                       '<div style="font-family:var(--font-hanzi);font-size:16.5px;font-weight:700;line-height:1.45">' + s.revealHtml + '</div>' +

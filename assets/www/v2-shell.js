@@ -9,6 +9,7 @@
   let sceneImgMode = 'masked'; // 'masked' | 'original'
   let sdEditTarget = null; // { sceneId, sentenceId, isNew }
   let sdEditSlot = null;
+  let spotlightIdx = 0;
 
   const tabState = {
     home: { scrollTop: 0 },
@@ -248,21 +249,53 @@
     const hasDraft = S().hasMineDraft();
     const goal = Math.max(1, Number(settings.dailyGoal) || 1);
     const pct = Math.min(100, Math.round((stats.todayCount / goal) * 100));
+    const spotWord = words.length ? words[spotlightIdx % words.length] : null;
+    const spotSent = (spotWord && spotWord.relatedSentences && spotWord.relatedSentences[0]) || (sents.length ? sents[spotlightIdx % sents.length] : null);
 
     el.innerHTML =
-      '<div class="card hero-card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">' +
-          '<div class="lbl" style="margin:0;white-space:nowrap">Today&#39;s Harvest</div>' +
-          '<span class="mini" style="font-variant-numeric:tabular-nums;white-space:nowrap">' + stats.todayCount + ' / ' + settings.dailyGoal + ' today</span>' +
-        '</div>' +
-        '<div class="progress-track" role="progressbar" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100" aria-label="Daily harvest progress" style="margin-bottom:12px">' +
-          '<div class="progress-fill" style="width:' + pct + '%"></div>' +
-        '</div>' +
-        '<div class="row-gap">' +
+      '<div class="folio-frame">' +
+        '<span class="folio-watermark" aria-hidden="true">' + escH(spotWord ? spotWord.headword.charAt(0) : '字') + '</span>' +
+        ((spotWord || spotSent)
+          ? '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+              '<span class="folio-kicker" style="white-space:nowrap">' + (hasDraft ? 'Draft · Daily Focus' : 'Daily Focus') + '</span>' +
+              '<div style="display:flex;gap:6px;flex-shrink:0">' +
+                (words.length > 1 ? '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-cycle-spotlight="1" aria-label="Next focus word">' + ico('spark', 14) + '</button>' : '') +
+                '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-speak="' + escA(spotSent ? spotSent.plain : spotWord.headword) + '" aria-label="Speak focus">' + ico('volume', 14) + '</button>' +
+              '</div>' +
+            '</div>' +
+            '<div style="cursor:pointer;margin-top:8px"' + (spotWord ? ' data-open-word="' + escA(spotWord.headword) + '"' : ' data-open-scene="' + escA(spotSent.sceneId) + '"') + '>' +
+              (spotWord
+                ? '<div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap">' +
+                    '<span class="folio-hanzi">' + escH(spotWord.headword) + '</span>' +
+                    (spotWord.pinyinHtml ? '<span style="font-size:16px">' + spotWord.pinyinHtml + '</span>' : '') +
+                  '</div>' +
+                  (spotWord.meaning ? '<div class="folio-gloss">' + escH(spotWord.meaning) + '</div>' : '')
+                : '') +
+              (spotSent
+                ? '<div class="folio-quote">' +
+                    '<div style="font-family:var(--font-hanzi);color:var(--text)">' + (spotSent.revealHtml || escH(spotSent.plain)) + '</div>' +
+                    '<div class="mini" style="margin-top:3px">' + escH(spotSent.sceneTitle) + '</div>' +
+                  '</div>'
+                : '') +
+            '</div>'
+          : '<span class="folio-kicker">Immersion Folio</span>' +
+            '<div class="folio-hanzi" style="font-size:28px;margin-top:6px">Begin Your Collection</div>' +
+            '<div class="folio-gloss">Capture screenshots from Chinese games, shows, or books and turn dialogue into lasting memory.</div>') +
+        '<div class="folio-divider"></div>' +
+        '<div class="row-gap" style="margin-top:0">' +
           '<button type="button" class="btn btn-gold" style="flex:1;white-space:nowrap;font-size:13.5px" onclick="openQuickMine()">' + ico('mine', 16) + '<span>' + (hasDraft ? 'Resume Draft' : 'Capture') + '</span></button>' +
           '<button type="button" class="btn btn-jade" style="flex:1;white-space:nowrap;font-size:13.5px" onclick="openExportSettings()">' + ico('export', 16) + '<span>Export (' + ready + ')</span></button>' +
         '</div>' +
-        '<div class="stat-grid" style="margin-top:12px">' +
+        '<div style="display:flex;align-items:center;gap:10px;margin-top:10px">' +
+          '<div class="progress-track" role="progressbar" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100" aria-label="Daily harvest progress" style="flex:1;margin:0">' +
+            '<div class="progress-fill" style="width:' + pct + '%"></div>' +
+          '</div>' +
+          '<span class="mini" style="font-variant-numeric:tabular-nums;white-space:nowrap">Today ' + stats.todayCount + '/' + settings.dailyGoal + '</span>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="ledger-ribbon">' +
+        '<div class="stat-grid">' +
           '<div class="stat-box" onclick="switchTab(\'scenes\')"><div class="stat-num">' + scenes.length + '</div><div class="stat-lbl">Scenes</div></div>' +
           '<div class="stat-box" onclick="switchTab(\'words\')"><div class="stat-num">' + words.length + '</div><div class="stat-lbl">Words</div></div>' +
           '<div class="stat-box" onclick="switchTab(\'sentences\')"><div class="stat-num">' + sents.length + '</div><div class="stat-lbl">Sentences</div></div>' +
@@ -270,13 +303,13 @@
         '</div>' +
       '</div>' +
 
-      '<div class="card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">' +
-          '<div class="lbl" style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">Recent Scenes</div>' +
+      '<section class="ed-section">' +
+        '<div class="ed-head">' +
+          '<div class="ed-title-wrap"><span class="ed-num">01</span><h2 class="ed-title">Recent Scenes</h2></div>' +
           '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'scenes\')">All ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
         (recentScenes.length
-          ? '<div class="home-strip">' + recentScenes.map(sc => {
+          ? '<div class="home-strip home-strip-bleed">' + recentScenes.map(sc => {
               const firstPlain = sc.sentences && sc.sentences[0] && sc.sentences[0].plain ? sc.sentences[0].plain : '';
               return '<div class="home-scene-tile" data-open-scene="' + escA(sc.id) + '">' +
                 '<div class="tile-badge">' + S().sceneBadgeHtml(sc) + '</div>' +
@@ -291,11 +324,11 @@
               '<div class="mini">No scenes yet. Capture your first screenshot to begin mining.</div>' +
               '<button type="button" class="btn btn-gold btn-xs" onclick="openQuickMine()">' + ico('mine', 13) + '<span>Capture</span></button>' +
             '</div>') +
-      '</div>' +
+      '</section>' +
 
-      '<div class="card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">' +
-          '<div class="lbl" style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">Recently Added Words</div>' +
+      '<section class="ed-section">' +
+        '<div class="ed-head">' +
+          '<div class="ed-title-wrap"><span class="ed-num">02</span><h2 class="ed-title">Recent Lexicon</h2></div>' +
           '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'words\')">All ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
         (recentWords.length
@@ -306,16 +339,16 @@
                 (w.meaning ? '<div class="hw-mean">' + escH(w.meaning) + '</div>' : '') +
               '</button>').join('') + '</div>'
           : '<div class="mini">Words appear automatically from your mined cloze targets.</div>') +
-      '</div>' +
+      '</section>' +
 
-      '<div class="card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">' +
-          '<div class="lbl" style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">Recently Saved Sentences</div>' +
+      '<section class="ed-section">' +
+        '<div class="ed-head">' +
+          '<div class="ed-title-wrap"><span class="ed-num">03</span><h2 class="ed-title">Saved Dialogue</h2></div>' +
           '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'sentences\')">All ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
         (recentSents.length
           ? recentSents.map(s =>
-              '<div class="sent-row" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">' +
+              '<div class="quote-row" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">' +
                 '<div style="flex:1;min-width:0;cursor:pointer" data-open-scene="' + escA(s.sceneId) + '">' +
                   '<div style="font-family:var(--font-hanzi);font-size:15.5px;font-weight:650;color:var(--text);line-height:1.42">' + escH(s.plain) + '</div>' +
                   (s.pinyinHtml ? '<div style="font-size:12px;margin-top:2px;line-height:1.35">' + s.pinyinHtml + '</div>' : '') +
@@ -324,11 +357,11 @@
                 '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('play', 13) + '</button>' +
               '</div>').join('')
           : '<div class="mini">No sentences saved yet.</div>') +
-      '</div>' +
+      '</section>' +
 
-      '<div class="card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">' +
-          '<div class="lbl" style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">Collections &amp; Activity</div>' +
+      '<section class="ed-section">' +
+        '<div class="ed-head">' +
+          '<div class="ed-title-wrap"><span class="ed-num">04</span><h2 class="ed-title">Collections &amp; Journal</h2></div>' +
           '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'collections\')">All ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
         '<div class="row-gap" style="margin-top:0;margin-bottom:10px;flex-wrap:wrap">' +
@@ -349,7 +382,7 @@
                 '</div>' +
               '</div>').join('')
           : '<div class="mini">Activity log updates as you mine and edit scenes.</div>') +
-      '</div>';
+      '</section>';
   }
 
   // ===== SCENES LIBRARY =====
@@ -414,7 +447,7 @@
     const existingInput = document.getElementById('scenesSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="card" style="padding:12px">' +
+        '<div class="toolbar-open">' +
           '<div style="display:flex;gap:8px;margin-bottom:10px;align-items:center">' +
             '<div class="search-field" style="flex:1;min-width:0">' +
               '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
@@ -779,49 +812,28 @@
         S().sceneBadgeHtml(sc) +
       '</div>' +
       '<div class="wrap" style="padding-top:10px;padding-bottom:36px">' +
-        '<div class="card">' +
-          (shownImg ? '<img src="' + shownImg + '" style="width:100%;max-height:280px;object-fit:contain;border-radius:10px;background:#080d0a" alt="">' : '<div class="mini">No image attached</div>') +
-          '<div class="row-gap" style="margin-top:8px;flex-wrap:wrap">' +
-            (hasOrig
-              ? '<button type="button" class="btn ' + (sceneImgMode === 'masked' ? 'btn-gold' : 'btn-ghost') + ' btn-xs" onclick="toggleSceneImgMode(\'masked\')">Masked</button>' +
-                '<button type="button" class="btn ' + (sceneImgMode === 'original' ? 'btn-gold' : 'btn-ghost') + ' btn-xs" onclick="toggleSceneImgMode(\'original\')">Original</button>'
-              : '') +
-            (sc.image ? '<button type="button" class="btn btn-jade btn-xs" onclick="editSceneImage(\'' + escA(sc.id) + '\')">' + ico('edit', 14) + '<span>Edit Image</span></button>' : '') +
-          '</div>' +
-        '</div>' +
-
-        '<div class="card">' +
-          '<div class="lbl">Scene Metadata</div>' +
-          '<label for="sdTitleIn" class="mini" style="display:block;margin-bottom:3px">Title / Meaning</label>' +
-          '<input id="sdTitleIn" type="text" value="' + escA(sc.meaning || sc._title) + '" placeholder="Scene title / meaning..." style="margin-bottom:8px">' +
-          '<label for="sdHmmIn" class="mini" style="display:block;margin-bottom:3px">HMM Cue (Actor / Prop / Set)</label>' +
-          '<input id="sdHmmIn" type="text" value="' + escA(sc.hmm || '') + '" placeholder="Optional memory cue..." style="margin-bottom:8px">' +
-          '<label for="sdNotesIn" class="mini" style="display:block;margin-bottom:3px">Personal Notes</label>' +
-          '<textarea id="sdNotesIn" rows="2" placeholder="Game/episode context, notes..." style="margin-bottom:8px">' + escH(sc._notes) + '</textarea>' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
-            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer"><input id="sdFrontHintChk" type="checkbox"' + (sc.sceneFrontHint ? ' checked' : '') + '> Meaning in [ ___ ] on Front</label>' +
-            '<select id="sdContextSel" style="width:auto;font-size:12px;padding:4px 8px">' +
-              '<option value="off"' + ((sc.contextMode || 'off') === 'off' ? ' selected' : '') + '>Context: Off</option>' +
-              '<option value="front"' + (sc.contextMode === 'front' ? ' selected' : '') + '>Context: Front masked</option>' +
-              '<option value="back"' + (sc.contextMode === 'back' ? ' selected' : '') + '>Context: Back only</option>' +
-            '</select>' +
-          '</div>' +
-          '<label class="toggle-row" style="padding:4px 0"><span>Local only (skip Anki export)</span><input id="sdLocalChk" type="checkbox" style="width:18px;height:18px"' + (sc._localOnly ? ' checked' : '') + '></label>' +
-          '<div class="row-gap" style="margin-top:8px;flex-wrap:wrap">' +
-            '<button type="button" class="btn btn-gold btn-sm" style="flex:1" onclick="saveSceneMetaDetail(\'' + escA(sc.id) + '\')">Save Changes</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" onclick="toggleArchiveScene(\'' + escA(sc.id) + '\')">' + (sc._archived ? 'Unarchive' : 'Archive') + '</button>' +
-            '<button type="button" class="btn btn-danger btn-sm" onclick="deleteSceneSafe(\'' + escA(sc.id) + '\')">Delete</button>' +
-          '</div>' +
-        '</div>' +
-
-        '<div class="card">' +
-          '<div class="lbl">OCR / Scene Text</div>' +
-          '<pre style="white-space:pre-wrap;font-family:var(--font-hanzi);font-size:14.5px;line-height:1.5;margin:0;color:var(--text)">' + escH(ocrText || 'No text recorded') + '</pre>' +
+        '<div class="scene-stage">' +
+          (shownImg
+            ? '<img src="' + shownImg + '" style="width:100%;max-height:280px;object-fit:contain;border-radius:10px;background:#080d0a" alt="">'
+            : '<div class="no-img" style="width:100%;height:160px;border-radius:10px;font-size:52px">' + escH(sceneFallbackChar(sc)) + '</div>') +
+          '<div style="font-family:var(--font-display);font-size:22px;font-weight:600;color:#f7f1e4;margin-top:10px;line-height:1.2">' + escH(sc._title || 'Untitled Scene') + '</div>' +
+          ((sc.hmm || sc._notes)
+            ? '<div class="mini" style="margin-top:2px">' + escH([sc.hmm, sc._notes].filter(Boolean).join(' · ')) + '</div>'
+            : '') +
+          ((hasOrig || sc.image)
+            ? '<div class="row-gap" style="margin-top:8px;flex-wrap:wrap">' +
+                (hasOrig
+                  ? '<button type="button" class="btn ' + (sceneImgMode === 'masked' ? 'btn-gold' : 'btn-ghost') + ' btn-xs" onclick="toggleSceneImgMode(\'masked\')">Masked</button>' +
+                    '<button type="button" class="btn ' + (sceneImgMode === 'original' ? 'btn-gold' : 'btn-ghost') + ' btn-xs" onclick="toggleSceneImgMode(\'original\')">Original</button>'
+                  : '') +
+                (sc.image ? '<button type="button" class="btn btn-jade btn-xs" onclick="editSceneImage(\'' + escA(sc.id) + '\')">' + ico('edit', 14) + '<span>Edit Image</span></button>' : '') +
+              '</div>'
+            : '') +
         '</div>' +
 
         '<div class="card">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">' +
-            '<div class="lbl" style="margin:0">Associated Sentences (' + (sc.sentences || []).length + ')</div>' +
+            '<div class="lbl" style="margin:0;white-space:nowrap">Sentences (' + (sc.sentences || []).length + ')</div>' +
             '<button type="button" class="btn btn-ghost btn-xs" style="flex-shrink:0" data-sd-add="' + escA(sc.id) + '">+ Add Sentence</button>' +
           '</div>' +
           (sc.sentences || []).map((s, idx) => {
@@ -855,6 +867,35 @@
             ? '<div style="display:flex;flex-wrap:wrap;gap:6px">' + words.map(w =>
                 '<button type="button" class="chip-link" data-open-word="' + escA(w) + '">' + escH(w) + '</button>').join('') + '</div>'
             : '<div class="mini">No target words marked yet.</div>') +
+        '</div>' +
+
+        '<div class="card">' +
+          '<div class="lbl">Scene Metadata</div>' +
+          '<label for="sdTitleIn" class="mini" style="display:block;margin-bottom:3px">Title / Meaning</label>' +
+          '<input id="sdTitleIn" type="text" value="' + escA(sc.meaning || sc._title) + '" placeholder="Scene title / meaning..." style="margin-bottom:8px">' +
+          '<label for="sdHmmIn" class="mini" style="display:block;margin-bottom:3px">HMM Cue (Actor / Prop / Set)</label>' +
+          '<input id="sdHmmIn" type="text" value="' + escA(sc.hmm || '') + '" placeholder="Optional memory cue..." style="margin-bottom:8px">' +
+          '<label for="sdNotesIn" class="mini" style="display:block;margin-bottom:3px">Personal Notes</label>' +
+          '<textarea id="sdNotesIn" rows="2" placeholder="Game/episode context, notes..." style="margin-bottom:8px">' + escH(sc._notes) + '</textarea>' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
+            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer"><input id="sdFrontHintChk" type="checkbox"' + (sc.sceneFrontHint ? ' checked' : '') + '> Meaning in [ ___ ] on Front</label>' +
+            '<select id="sdContextSel" style="width:auto;font-size:12px;padding:4px 8px">' +
+              '<option value="off"' + ((sc.contextMode || 'off') === 'off' ? ' selected' : '') + '>Context: Off</option>' +
+              '<option value="front"' + (sc.contextMode === 'front' ? ' selected' : '') + '>Context: Front masked</option>' +
+              '<option value="back"' + (sc.contextMode === 'back' ? ' selected' : '') + '>Context: Back only</option>' +
+            '</select>' +
+          '</div>' +
+          '<label class="toggle-row" style="padding:4px 0"><span>Local only (skip Anki export)</span><input id="sdLocalChk" type="checkbox" style="width:18px;height:18px"' + (sc._localOnly ? ' checked' : '') + '></label>' +
+          '<div class="row-gap" style="margin-top:8px;flex-wrap:wrap">' +
+            '<button type="button" class="btn btn-gold btn-sm" style="flex:1" onclick="saveSceneMetaDetail(\'' + escA(sc.id) + '\')">Save Changes</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" onclick="toggleArchiveScene(\'' + escA(sc.id) + '\')">' + (sc._archived ? 'Unarchive' : 'Archive') + '</button>' +
+            '<button type="button" class="btn btn-danger btn-sm" onclick="deleteSceneSafe(\'' + escA(sc.id) + '\')">Delete</button>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="card">' +
+          '<div class="lbl">OCR / Scene Text</div>' +
+          '<pre style="white-space:pre-wrap;font-family:var(--font-hanzi);font-size:14.5px;line-height:1.5;margin:0;color:var(--text)">' + escH(ocrText || 'No text recorded') + '</pre>' +
         '</div>' +
       '</div>';
 
@@ -899,7 +940,7 @@
     const existingInput = document.getElementById('sentsSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="card" style="padding:12px">' +
+        '<div class="toolbar-open">' +
           '<div class="lbl">Sentences <span id="sentsCountLbl">0</span></div>' +
           '<div class="search-field">' +
             '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
@@ -1083,6 +1124,8 @@
     if (global._dm2ClicksBound) return;
     global._dm2ClicksBound = true;
     document.addEventListener('click', e => {
+      const cyc = e.target.closest('[data-cycle-spotlight]');
+      if (cyc) { spotlightIdx++; renderHome(); return; }
       const speakEl = e.target.closest('[data-speak]');
       if (speakEl) {
         e.stopPropagation();

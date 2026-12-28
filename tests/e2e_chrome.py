@@ -264,6 +264,8 @@ def run_suite(port, viewport):
         page.wait_for_timeout(240)
 
         if SCREENSHOT_DIR and viewport['width'] == 360:
+            page.evaluate("document.getElementById('wordDetailOverlay').scrollTop = 0")
+            page.wait_for_timeout(120)
             page.screenshot(path=os.path.join(SCREENSHOT_DIR, 'word_detail_v2_m2.png'))
 
         # Verify v2 backup payload includes wordMeta & collections

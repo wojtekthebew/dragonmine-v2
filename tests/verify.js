@@ -162,6 +162,8 @@ test('AndroidManifest.xml, MainActivity, ApkgFileProvider, and ApkgBuilder invar
     'Content-Security-Policy',
     'X-Content-Type-Options',
     'exportBackupJson',
+    'font/woff2',
+    '.woff2',
   ]) {
     assert(mainJava.includes(tok), `MainActivity.java missing ${tok}`);
   }
@@ -192,6 +194,14 @@ test('index.html asset refs exist, no speakLine/blurBox bugs, static HTML IDs un
   for (const href of linkHrefs) {
     if (/^https?:|^data:/i.test(href)) continue;
     assert(fs.existsSync(path.join(WWW, href)), `missing stylesheet referenced by index.html: ${href}`);
+  }
+  const themeCss = fs.readFileSync(path.join(WWW, 'dm-theme.css'), 'utf8');
+  const cssUrls = [...themeCss.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/gi)].map(m => m[1]);
+  assert(cssUrls.length >= 2, 'expected offline font url() declarations in dm-theme.css');
+  for (const u of cssUrls) {
+    assert(!/^https?:|^data:/i.test(u), `dm-theme.css must not use external url(): ${u}`);
+    const assetPath = path.join(WWW, u);
+    assert(fs.existsSync(assetPath) && fs.statSync(assetPath).size > 0, `missing or empty CSS asset: ${u}`);
   }
 
   const shotJs = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
