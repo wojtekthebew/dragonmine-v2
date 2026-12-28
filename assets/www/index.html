@@ -4,138 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>DragonMine</title>
-<style>
-:root{
-  --bg:#101713;--bg2:#16211b;--card:rgba(20,30,24,0.92);--ink:#0b110e;
-  --gold:#d4af6a;--gold2:#e2c685;--jade:#6fa882;--jade-dim:rgba(111,168,130,0.2);
-  --seal:#8c2d25;--text:#f7f2e7;--muted:#9fb0a5;--border:rgba(212,175,106,0.38);
-}
-*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Noto Sans SC',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding-bottom:132px}
-.banner{position:relative;overflow:hidden;padding:16px 12px 14px;border-bottom:1px solid var(--border);background:#121915}
-.banner img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.34;pointer-events:none}
-.banner-scrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(16,23,19,0.55) 0%,rgba(16,23,19,0.94) 100%);pointer-events:none}
-.banner-in{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px}
-.brand{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
-.seal{width:36px;height:36px;flex-shrink:0;border-radius:10px;background:linear-gradient(135deg,#8c2d25,#631d17);border:1.5px solid rgba(226,198,133,0.7);display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:800;font-family:serif;color:var(--text);box-shadow:0 4px 12px rgba(0,0,0,0.4)}
-.brand-txt{min-width:0;flex:1}
-h1{font-family:Georgia,serif;font-size:18px;font-weight:700;color:var(--text);line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sub{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.top-acts{display:flex;align-items:center;gap:5px;flex-shrink:0}
-.stat-pill{background:rgba(11,17,14,0.85);border:1px solid var(--border);border-radius:999px;padding:5px 9px;font-size:11px;font-weight:700;color:var(--gold2);white-space:nowrap}
-.wrap{padding:14px;max-width:620px;margin:0 auto}
-.panel{display:none}
-.panel.active{display:block}
-.card{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:14px;margin-bottom:14px;box-shadow:0 10px 26px rgba(0,0,0,0.35)}
-.lbl{font-size:12px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;color:var(--gold2);margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
-.lbl span{font-size:11px;color:var(--muted);text-transform:none;letter-spacing:0;font-weight:500}
-.img-drop{border:1.5px dashed rgba(212,175,106,0.55);border-radius:14px;background:var(--ink);padding:16px;text-align:center;cursor:pointer;position:relative}
-.img-drop img{max-width:100%;max-height:220px;border-radius:10px;display:block;margin:0 auto 8px}
-.img-placeholder{color:var(--muted);font-size:13px;padding:14px 4px}
-.img-placeholder b{color:var(--gold2);display:block;font-size:14px;margin-bottom:4px}
-input[type=text],input[type=search],input[type=number],input[type=time],textarea,select{
-  width:100%;background:var(--ink);border:1px solid rgba(143,184,154,0.3);border-radius:12px;color:var(--text);padding:10px 12px;font-size:15px;font-family:inherit;outline:none
-}
-textarea{resize:vertical;min-height:62px;line-height:1.45}
-input:focus,textarea:focus,select:focus{border-color:var(--gold)}
-.sent-block{background:rgba(11,17,14,0.65);border:1px solid rgba(143,184,154,0.25);border-radius:14px;padding:12px;margin-bottom:10px}
-.sent-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12px;color:var(--jade);font-weight:700}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
-.chip{background:#18241d;border:1px solid rgba(143,184,154,0.35);color:var(--text);padding:6px 10px;border-radius:10px;font-size:17px;font-weight:600;cursor:pointer;user-select:none;transition:0.12s}
-.chip.clozed{background:linear-gradient(135deg,#d4af6a,#b98d46);color:#141b17;border-color:#f7f2e7;font-weight:800;position:relative}
-.chip.clozed.g2{background:linear-gradient(135deg,#6fcf97,#3b9b68);color:#0d1a13}
-.chip.clozed.g3{background:linear-gradient(135deg,#56ccf2,#2f80ed);color:#0b1520}
-.chip.clozed.g4{background:linear-gradient(135deg,#f28b82,#d94848);color:#1e0d0d}
-.gbadge{font-size:10px;font-weight:900;margin-left:3px;opacity:0.9}
-.blank-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:8px}
-.blank-pills{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-.bpill{border:1px solid rgba(143,184,154,0.35);background:#141f18;color:var(--muted);border-radius:999px;padding:3px 9px;font-size:11px;font-weight:800;cursor:pointer}
-.bpill.act-1{background:#d4af6a;color:#141b17;border-color:#f7f2e7}
-.bpill.act-2{background:#6fcf97;color:#0d1a13;border-color:#e6fff0}
-.bpill.act-3{background:#56ccf2;color:#0b1520;border-color:#e6f7ff}
-.bpill.act-4{background:#f28b82;color:#1e0d0d;border-color:#ffeaea}
-.chip.punct{opacity:0.55;cursor:default;font-size:15px;padding:6px 7px}
-.py-row{display:flex;gap:8px;align-items:center;margin-top:6px}
-.py-row input{font-size:13px;padding:8px 10px;color:var(--gold2)}
-.btn{border:none;border-radius:12px;padding:11px 16px;font-size:14px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
-.btn-gold{background:linear-gradient(135deg,#d4af6a,#b98d46);color:#141b17}
-.btn-jade{background:linear-gradient(135deg,#3d7c58,#29593e);color:var(--text);border:1px solid rgba(111,168,130,0.45)}
-.btn-ghost{background:rgba(20,29,24,0.95);color:var(--text);border:1px solid var(--border)}
-.btn-sm{padding:7px 11px;font-size:12px;border-radius:10px}
-.btn-xs{padding:5px 9px;font-size:11px;border-radius:8px;font-weight:700}
-.btn-block{width:100%}
-.btn-danger{background:rgba(140,45,37,0.28);color:#fca5a5;border:1px solid rgba(248,113,113,0.35)}
-.row-gap{display:flex;gap:8px;margin-top:8px}
-.t1{color:#f87171}.t2{color:#fbbf24}.t3{color:#34d399}.t4{color:#60a5fa}.py-cloze{font-weight:900;text-decoration:underline;background:rgba(212,175,106,0.2);border-radius:4px;padding:0 3px}.t0{color:#cbd5e1}
-.review-box{text-align:center}
-.review-sentence{font-size:24px;font-weight:700;line-height:1.45;margin:10px 0 14px;letter-spacing:1px}
-.blank{color:var(--gold2);border-bottom:2px solid var(--gold);padding:0 6px}
-.review-img{max-width:100%;max-height:240px;border-radius:12px;border:1px solid var(--border);margin:0 auto 12px;display:block}
-.reveal-box{border-top:1px solid rgba(212,175,106,0.25);padding-top:12px;margin-top:10px}
-.py-big{font-size:18px;font-weight:600;margin-bottom:6px}
-.meaning-big{font-size:16px;color:#d6ded8;margin-bottom:6px}
-.hmm-big{font-size:13px;color:var(--muted);font-style:italic;margin-bottom:10px}
-.deck-item{display:flex;gap:10px;align-items:center;background:var(--ink);border:1px solid rgba(143,184,154,0.22);border-radius:12px;padding:10px;margin-bottom:8px}
-.deck-thumb{width:54px;height:54px;border-radius:8px;object-fit:cover;background:#1a261f;flex-shrink:0}
-.deck-meta{flex:1;min-width:0}
-.deck-hanzi{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.deck-sub{font-size:12px;color:var(--muted);margin-top:2px}
-.nav{position:fixed;bottom:0;left:0;right:0;background:rgba(12,18,15,0.96);backdrop-filter:blur(10px);border-top:1px solid var(--border);display:flex;z-index:50}
-.nav button{position:relative;flex:1;background:none;border:none;color:var(--muted);padding:9px 2px 11px;font-size:11px;font-weight:700;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px}
-.nav button.active{color:var(--gold2)}
-.nav button.active::before{content:'';position:absolute;top:0;left:18%;right:18%;border-top:3px solid var(--gold2);border-radius:0 0 3px 3px}
-.nav-ico{font-size:17px}
-.toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);background:#1c2b22;border:1px solid var(--gold);color:var(--text);padding:9px 16px;border-radius:999px;font-size:13px;font-weight:700;z-index:99;display:none;box-shadow:0 8px 24px rgba(0,0,0,0.5)}
-.toggle-row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;font-size:14px}
-.shot-open{overflow:hidden}
-#shotDialog[hidden],#shotDialog [hidden]{display:none!important}
-#shotDialog{position:fixed;inset:0;z-index:90;background:#101713;overflow:auto;padding:12px 14px 20px}
-.shot-frame{max-width:620px;margin:auto}.shot-head,.shot-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0 10px}
-.shot-head h2{font:24px Georgia,serif}.shot-tools{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}
-#shotDialog button,#editShot{min-height:44px}.shot-tools button{padding:5px}
-.shot-tools button[aria-pressed=true]{background:#d4af6a;color:#141b17}.shot-frame button:disabled{opacity:.45}
-.shot-stage{background:#0b110e;text-align:center;line-height:0}
-#shotCanvas{display:inline-block;max-width:100%;max-height:56vh;touch-action:none;vertical-align:middle;user-select:none}
-.shot-note{margin-top:10px;padding:10px;border-radius:12px;background:rgba(212,175,106,.08);border:1px dashed rgba(212,175,106,.45)}
-.shot-note-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:12px;font-weight:700;color:var(--gold2)}
-.shot-note-acts{display:flex;gap:6px}
-#shotDialog .shot-note-acts button{min-height:34px;padding:4px 10px}
-#shotNote{width:100%;background:rgba(11,17,14,.85);color:var(--text);border:1px solid rgba(212,175,106,.28);border-radius:8px;padding:8px 10px;font-size:15px;line-height:1.4;resize:vertical}
-#shotHint,.shot-brush{color:var(--muted);font-size:13px;margin:8px 0}.shot-brush{display:flex;align-items:center;gap:8px}.shot-brush input{accent-color:var(--gold)}
-.fab-mine{position:fixed;right:16px;bottom:76px;z-index:55;background:linear-gradient(135deg,var(--gold),var(--gold2));color:#141b17;border:none;border-radius:999px;padding:12px 16px;font-size:14px;font-weight:800;box-shadow:0 8px 22px rgba(0,0,0,0.45);cursor:pointer;display:flex;align-items:center;gap:6px}
-body.overlay-open .fab-mine{display:none}
-.overlay-sheet{position:fixed;inset:0;z-index:75;background:var(--bg);overflow:auto;overscroll-behavior:contain;padding-bottom:28px}
-.overlay-sheet[hidden]{display:none!important}
-.overlay-head{position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:rgba(12,18,15,0.96);backdrop-filter:blur(8px);border-bottom:1px solid var(--border)}
-body.overlay-open{overflow:hidden}
-.stat-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
-.stat-box{background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:10px;padding:8px 4px;text-align:center;cursor:pointer}
-.stat-num{font-size:18px;font-weight:800;color:var(--jade)}
-.stat-lbl{font-size:10px;color:var(--muted);margin-top:2px}
-.status-seg{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
-.home-strip{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
-.home-scene-tile{flex:0 0 124px;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:rgba(255,255,255,0.02);cursor:pointer}
-.home-scene-tile img{width:100%;height:76px;object-fit:cover;display:block}
-.tile-cap{padding:5px 7px;font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.scene-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
-.scene-tile{border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--card);cursor:pointer}
-.scene-tile img{width:100%;height:110px;object-fit:cover;display:block;background:#080d0a}
-.scene-tile-body{padding:8px}
-.scene-tile-title{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.no-img{height:76px;display:flex;align-items:center;justify-content:center;background:#0b110e;color:var(--muted);font-size:22px}
-.sent-row{padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.06);cursor:pointer}
-.sent-row:last-child{border-bottom:none}
-.chip-link{background:rgba(232,185,90,0.12);border:1px solid rgba(232,185,90,0.32);color:var(--gold2);border-radius:999px;padding:5px 11px;font-size:13px;cursor:pointer}
-.alias-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 4px 3px 9px;border-radius:999px;background:rgba(255,255,255,0.05);border:1px solid var(--border);font-size:12px}
-.mini{font-size:12px;color:var(--muted)}
-.tag{display:inline-block;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(78,191,138,0.16);color:var(--jade);border:1px solid rgba(78,191,138,0.28)}
-.tag-gold{background:rgba(232,185,90,0.15);color:var(--gold2);border-color:rgba(232,185,90,0.3)}
-.tag-known{background:rgba(52,211,153,0.2);color:#6ee7b7;border-color:rgba(52,211,153,0.4)}
-.tag-warn{background:rgba(245,158,11,0.18);color:#fcd34d;border-color:rgba(245,158,11,0.38)}
-.tag-muted{background:rgba(154,173,161,0.16);color:var(--muted);border-color:rgba(154,173,161,0.3)}
-.card-item{border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--card);margin-bottom:10px}
-
-</style>
+<link rel="stylesheet" href="dm-theme.css">
 </head>
 <body>
 <div class="toast" id="toast"></div>
@@ -144,16 +13,16 @@ body.overlay-open{overflow:hidden}
   <div class="banner-scrim"></div>
   <div class="banner-in">
     <div class="brand">
-      <div class="seal">字</div>
+      <div class="seal" aria-hidden="true">字</div>
       <div class="brand-txt">
-        <h1>DragonMine v2</h1>
-        <div class="sub">Chinese Scene &amp; Knowledge Library</div>
+        <h1>DragonMine</h1>
+        <div class="sub">Immersion Library</div>
       </div>
     </div>
     <div class="top-acts">
-      <button type="button" class="btn btn-ghost btn-xs" onclick="openGlobalSearch()" aria-label="Search" style="padding:5px 7px;font-size:13px">🔍</button>
-      <button type="button" class="btn btn-ghost btn-xs" onclick="openExportSettings()" aria-label="Export and Settings" style="padding:5px 7px;font-size:13px">⚙️</button>
-      <div class="stat-pill" id="statPill">🐉 0d • 0/5</div>
+      <div class="stat-pill" id="statPill" title="Streak and daily harvest"><span data-dm-ico="flame" data-dm-size="13"></span><span id="statPillTxt">0d · 0/5</span></div>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="openGlobalSearch()" aria-label="Search"><span data-dm-ico="search" data-dm-size="16"></span></button>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="openExportSettings()" aria-label="Export and Settings"><span data-dm-ico="settings" data-dm-size="16"></span></button>
     </div>
   </div>
 </header>
@@ -168,8 +37,8 @@ body.overlay-open{overflow:hidden}
 
 <div id="quickMineOverlay" class="overlay-sheet" hidden>
   <div class="overlay-head">
-    <strong style="color:var(--gold2);font-size:15px">⛏️ Quick Mine</strong>
-    <button class="btn btn-ghost btn-sm" onclick="closeQuickMine()">Done ✕</button>
+    <strong style="display:inline-flex;align-items:center;gap:7px;color:var(--gold2);font-size:15px"><span data-dm-ico="mine" data-dm-size="16"></span><span>Quick Mine</span></strong>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="closeQuickMine()"><span>Done</span><span data-dm-ico="close" data-dm-size="14"></span></button>
   </div>
   <div class="wrap" style="padding-top:10px">
   <!-- TAB 1: MINE -->
@@ -180,21 +49,26 @@ body.overlay-open{overflow:hidden}
         <img id="imgPreview" style="display:none">
         <div id="imgEmpty" class="img-placeholder">
           <b>Tap to attach screenshot</b>
-          Or share an image directly from Gallery / Gaming vid
+          Or share an image directly from Gallery or video
         </div>
       </div>
       <button id="pendingShotBtn" class="btn btn-ghost btn-sm" hidden onclick="usePendingShot()">Use shared screenshot</button>
       <input id="imgInput" type="file" accept="image/*" style="display:none" onchange="handleImagePick(event)">
       <div class="row-gap" id="imgClearRow" style="display:none">
-        <button class="btn btn-ghost btn-sm" id="editShot">Edit screenshot</button> <button class="btn btn-ghost btn-sm" id="ocrShotBtn" onclick="runMineOcr()">🔍 OCR</button>
-        <button class="btn btn-ghost btn-sm" onclick="clearImage()">Remove Image</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="editShot"><span data-dm-ico="edit" data-dm-size="14"></span><span>Edit shot</span></button>
+        <button type="button" class="btn btn-jade btn-sm" id="ocrShotBtn" onclick="runMineOcr()"><span data-dm-ico="ocr" data-dm-size="14"></span><span>OCR</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="clearImage()">Remove</button>
       </div>
     </div>
 
     <div class="card">
       <div class="lbl">2. Scene Sentences <span>Tap word chips to cloze</span></div>
       <div id="sentencesList"></div>
-      <div class="row-gap" style="margin-top:0"><button class="btn btn-ghost btn-sm" id="btnCarouselShots" onclick="openCarouselPicker()" style="flex:1">&#x1F39E;&#xFE0F; Carousel + Notepad</button><input type="file" id="carouselInput" accept="image/*" multiple style="display:none" onchange="handleCarouselPick(event)"><button class="btn btn-ghost btn-sm" onclick="addSentenceSlot()" style="flex:1">+ Add line</button></div>
+      <div class="row-gap" style="margin-top:0">
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCarouselShots" onclick="openCarouselPicker()" style="flex:1"><span data-dm-ico="carousel" data-dm-size="14"></span><span>Carousel + Notepad</span></button>
+        <input type="file" id="carouselInput" accept="image/*" multiple style="display:none" onchange="handleCarouselPick(event)">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="addSentenceSlot()" style="flex:1"><span data-dm-ico="plus" data-dm-size="14"></span><span>Add line</span></button>
+      </div>
     </div>
 
     <div class="card">
@@ -208,7 +82,7 @@ body.overlay-open{overflow:hidden}
       <label class="toggle-row" style="padding:8px 0 0;font-size:13px"><span>Local only (skip Anki export; clozes optional)</span><input id="mineLocalOnlyChk" type="checkbox" onchange="if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="width:18px;height:18px"></label>
     </div>
 
-    <button type="button" class="btn btn-gold btn-block" onclick="saveSceneCard()">Save Scene Card</button>
+    <button type="button" class="btn btn-gold btn-block" onclick="saveSceneCard()"><span data-dm-ico="check" data-dm-size="15"></span><span>Save Scene Card</span></button>
   </section>
 
   </div>
@@ -228,8 +102,8 @@ body.overlay-open{overflow:hidden}
 
 <div id="exportSettingsOverlay" class="overlay-sheet" hidden>
   <div class="overlay-head">
-    <strong style="color:var(--gold2);font-size:15px">📦 Export &amp; Settings</strong>
-    <button class="btn btn-ghost btn-sm" onclick="closeExportSettings()">Done ✕</button>
+    <strong style="display:inline-flex;align-items:center;gap:7px;color:var(--gold2);font-size:15px"><span data-dm-ico="export" data-dm-size="16"></span><span>Export &amp; Settings</span></strong>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="closeExportSettings()"><span>Done</span><span data-dm-ico="close" data-dm-size="14"></span></button>
   </div>
   <div class="wrap" style="padding-top:10px">
   <section id="tab-export" class="panel active">
@@ -258,7 +132,7 @@ body.overlay-open{overflow:hidden}
         <span>Include AnkiDroid <code>{{tts zh_CN}}</code></span>
         <input id="ttsToggle" type="checkbox" checked style="width:20px;height:20px">
       </div>
-      <button type="button" class="btn btn-gold btn-block" onclick="exportToAnki()" style="margin-top:8px">Export .apkg to AnkiDroid</button>
+      <button type="button" class="btn btn-gold btn-block" onclick="exportToAnki()" style="margin-top:8px"><span data-dm-ico="export" data-dm-size="15"></span><span>Export .apkg to AnkiDroid</span></button>
       <button type="button" class="btn btn-ghost btn-sm" onclick="markAllNew()" style="width:100%;margin-top:8px">Mark all cards as New</button>
       <div class="row-gap" style="margin-top:8px">
         <button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="exportBackupJson()">Backup JSON</button>
@@ -298,58 +172,66 @@ body.overlay-open{overflow:hidden}
 <div id="sceneDetailOverlay" class="overlay-sheet" hidden></div>
 <div id="wordDetailOverlay" class="overlay-sheet" hidden></div>
 <div id="searchStubOverlay" class="overlay-sheet" hidden></div>
-<button id="fabQuickMine" class="fab-mine" onclick="openQuickMine()">⛏️ Mine</button>
+<button type="button" id="fabQuickMine" class="fab-mine" onclick="openQuickMine()" aria-label="Quick Mine"><span data-dm-ico="mine" data-dm-size="16"></span><span>Mine</span></button>
 
 <nav class="nav" aria-label="Main navigation">
-  <button type="button" id="nav-home" class="active" aria-current="page" onclick="switchTab('home')"><span class="nav-ico">🏠</span>Home</button>
-  <button type="button" id="nav-scenes" onclick="switchTab('scenes')"><span class="nav-ico">🖼️</span>Scenes</button>
-  <button type="button" id="nav-words" onclick="switchTab('words')"><span class="nav-ico">字</span>Words</button>
-  <button type="button" id="nav-sentences" onclick="switchTab('sentences')"><span class="nav-ico">💬</span>Sentences</button>
-  <button type="button" id="nav-collections" onclick="switchTab('collections')"><span class="nav-ico">🗂️</span>Collections</button>
+  <button type="button" id="nav-home" class="active" aria-current="page" onclick="switchTab('home')"><span class="nav-ico" data-dm-ico="home" data-dm-size="18"></span><span>Home</span></button>
+  <button type="button" id="nav-scenes" onclick="switchTab('scenes')"><span class="nav-ico" data-dm-ico="scenes" data-dm-size="18"></span><span>Scenes</span></button>
+  <button type="button" id="nav-words" onclick="switchTab('words')"><span class="nav-ico nav-hanzi" aria-hidden="true">字</span><span>Words</span></button>
+  <button type="button" id="nav-sentences" onclick="switchTab('sentences')"><span class="nav-ico" data-dm-ico="sentences" data-dm-size="18"></span><span>Sentences</span></button>
+  <button type="button" id="nav-collections" onclick="switchTab('collections')"><span class="nav-ico" data-dm-ico="collections" data-dm-size="18"></span><span>Collections</span></button>
 </nav>
 
-<div id="carouselDialog" style="display:none;position:fixed;inset:0;background:#0d1410;z-index:95;flex-direction:column">
-  <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid rgba(212,175,106,.24)">
+<div id="carouselDialog" style="display:none;position:fixed;inset:0;background:var(--bg);z-index:95;flex-direction:column">
+  <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)">
     <div style="display:flex;align-items:center;gap:8px"><strong style="color:var(--gold2);font-size:14px">Carousel + Notepad</strong><span id="carCounter" style="font-size:12px;color:var(--muted)">1 / 1</span></div>
-    <button class="btn btn-ghost btn-sm" onclick="closeCarousel()">&#x2715;</button>
+    <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick="closeCarousel()" aria-label="Close carousel"><span data-dm-ico="close" data-dm-size="15"></span></button>
   </div>
-  <div style="display:flex;gap:6px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid rgba(212,175,106,.16);align-items:center">
-    <button class="btn btn-ghost btn-sm" id="carPrev" onclick="carMove(-1)">&#x25C0;</button>
-    <button class="btn btn-ghost btn-sm" id="carNext" onclick="carMove(1)">&#x25B6;</button>
-    <button class="btn btn-ghost btn-sm" id="carOcr" onclick="carRunOcr()">&#x1F50D; OCR</button>
-    <button class="btn btn-ghost btn-sm" id="carZoomBtn" onclick="carToggleZoom()">Zoom Btm</button>
-    <button class="btn btn-ghost btn-sm" onclick="carZoomStep(-0.4)">-</button>
-    <button class="btn btn-ghost btn-sm" onclick="carZoomStep(0.4)">+</button>
-    <button class="btn btn-ghost btn-sm" id="carMainBtn" onclick="carSetMain()">&#x2605; Main Shot</button>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--line);align-items:center">
+    <button type="button" class="btn btn-ghost btn-icon btn-sm" id="carPrev" onclick="carMove(-1)" aria-label="Previous slide"><span data-dm-ico="back" data-dm-size="15"></span></button>
+    <button type="button" class="btn btn-ghost btn-icon btn-sm" id="carNext" onclick="carMove(1)" aria-label="Next slide"><span data-dm-ico="arrowRight" data-dm-size="15"></span></button>
+    <button type="button" class="btn btn-jade btn-sm" id="carOcr" onclick="carRunOcr()"><span data-dm-ico="ocr" data-dm-size="14"></span><span>OCR</span></button>
+    <button type="button" class="btn btn-ghost btn-sm" id="carZoomBtn" onclick="carToggleZoom()">Zoom Btm</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="carZoomStep(-0.4)">-</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="carZoomStep(0.4)">+</button>
+    <button type="button" class="btn btn-ghost btn-sm" id="carMainBtn" onclick="carSetMain()"><span data-dm-ico="star" data-dm-size="14"></span><span>Main Shot</span></button>
   </div>
-  <div id="carStage" style="flex:1;min-height:180px;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;background:#080d0a;position:relative;border-top:1px solid rgba(212,175,106,.24);border-bottom:1px solid rgba(212,175,106,.24)">
+  <div id="carStage" style="flex:1;min-height:180px;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;background:var(--ink);position:relative;border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
     <img id="carImg" draggable="false" style="max-width:100%;max-height:100%;transform-origin:center center;user-select:none;-webkit-user-select:none;pointer-events:none" />
-    <div style="position:absolute;inset:8px;border:1.5px dashed rgba(212,175,106,.55);border-radius:8px;pointer-events:none"></div>
+    <div style="position:absolute;inset:8px;border:1.5px dashed rgba(216,179,106,.45);border-radius:10px;pointer-events:none"></div>
   </div>
-  <div style="padding:10px 12px;border-top:1px solid rgba(212,175,106,.24);background:#121b15">
+  <div style="padding:10px 12px;border-top:1px solid var(--line);background:var(--surface-1)">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-      <span style="font-size:12px;color:var(--gold2);font-weight:700">Notepad (paste from Gemini or OCR, 1 line per row)</span>
+      <span style="font-size:12px;color:var(--gold2);font-weight:700">Notepad (1 line per row)</span>
       <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px"><input type="checkbox" id="carHanziOnly" checked> Hanzi only</label>
     </div>
-    <textarea id="carNote" rows="4" placeholder="Swipe slides above, copy/OCR lines here..."></textarea>
+    <textarea id="carNote" rows="4" placeholder="Swipe slides above, copy or OCR lines here..."></textarea>
     <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px">
-      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('carNote').value=''">Clear</button>
-      <button class="btn btn-gold btn-sm" id="carDoneBtn" onclick="carApplyLines()">&#x2192; Add lines to Scene</button>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('carNote').value=''">Clear</button>
+      <button type="button" class="btn btn-gold btn-sm" id="carDoneBtn" onclick="carApplyLines()"><span>Add lines to Scene</span><span data-dm-ico="arrowRight" data-dm-size="14"></span></button>
     </div>
   </div>
 </div>
 
 <section id="shotDialog" role="dialog" aria-modal="true" aria-labelledby="shotTitle" hidden>
   <div class="shot-frame">
-    <div class="shot-head"><h2 id="shotTitle">Edit screenshot</h2><button id="shotCancel" class="btn btn-ghost">Cancel</button></div>
-    <div class="shot-tools"><button class="btn btn-ghost" data-tool="crop">Crop</button><button class="btn btn-ghost" data-tool="cover">Cover</button><button class="btn btn-ghost" data-tool="blur">Blur</button><button class="btn btn-ghost" data-tool="draw">Draw</button></div>
+    <div class="shot-head"><h2 id="shotTitle">Edit screenshot</h2><button type="button" id="shotCancel" class="btn btn-ghost">Cancel</button></div>
+    <div class="shot-tools"><button type="button" class="btn btn-ghost" data-tool="crop">Crop</button><button type="button" class="btn btn-ghost" data-tool="cover">Cover</button><button type="button" class="btn btn-ghost" data-tool="blur">Blur</button><button type="button" class="btn btn-ghost" data-tool="draw">Draw</button></div>
     <div class="shot-stage"><canvas id="shotCanvas" aria-label="Screenshot editing area"></canvas></div>
     <p id="shotHint"></p>
     <label class="shot-brush">Brush size <input type="range" id="shotWidth" min="6" max="44" value="18"></label>
-    <div class="shot-foot"><button class="btn btn-ghost" id="shotUndo">Undo</button><button type="button" class="btn btn-ghost" id="shotBtmStrip">Btm strip</button><button class="btn btn-ghost" id="shotCrop" hidden>Apply crop</button><button class="btn btn-gold" id="shotUse">Use image</button></div>
-    <div class="shot-note"><div class="shot-note-head"><span>Sticky note (temp)</span><div class="shot-note-acts"><button type="button" class="btn btn-gold btn-sm" id="shotNoteOcr">🔍 OCR</button><button type="button" class="btn btn-ghost btn-sm" id="shotNoteClear">Clear</button><button type="button" class="btn btn-ghost btn-sm" id="shotNoteSend">→ Add to lines</button></div></div><textarea id="shotNote" rows="3" placeholder="Paste Chinese text from Gemini selector here before covering/blurring..."></textarea></div>
+    <div class="shot-foot"><button type="button" class="btn btn-ghost" id="shotUndo">Undo</button><button type="button" class="btn btn-ghost" id="shotBtmStrip">Btm strip</button><button type="button" class="btn btn-ghost" id="shotCrop" hidden>Apply crop</button><button type="button" class="btn btn-gold" id="shotUse">Use image</button></div>
+    <div class="shot-note"><div class="shot-note-head"><span>Sticky note (temp)</span><div class="shot-note-acts"><button type="button" class="btn btn-gold btn-sm" id="shotNoteOcr"><span data-dm-ico="ocr" data-dm-size="14"></span><span>OCR</span></button><button type="button" class="btn btn-ghost btn-sm" id="shotNoteClear">Clear</button><button type="button" class="btn btn-ghost btn-sm" id="shotNoteSend"><span>Add to lines</span><span data-dm-ico="arrowRight" data-dm-size="13"></span></button></div></div><textarea id="shotNote" rows="3" placeholder="Paste Chinese text from Gemini selector here before covering or blurring..."></textarea></div>
   </div>
 </section>
+<script src="dm-icons.js"></script>
+<script>
+document.querySelectorAll('[data-dm-ico]').forEach(function(el) {
+  if (typeof window.DMIcon === 'function') {
+    el.innerHTML = window.DMIcon(el.getAttribute('data-dm-ico'), Number(el.getAttribute('data-dm-size')) || 16);
+  }
+});
+</script>
 <script src="pinyin_dict.js"></script>
 <script>
 const STORAGE_KEY = 'dragonmine_cards_v1';
@@ -708,7 +590,7 @@ function renderSentences() {
       '<div id="preview-' + idx + '" style="font-size:14px;padding:6px 9px;border-radius:8px;background:rgba(20,28,23,.85);border:1px dashed rgba(212,175,106,.25);margin-bottom:8px;line-height:1.45"></div>' +
       '<div class="py-row">' +
         '<input id="py-' + idx + '" type="text" placeholder="Auto-pinyin (Back only)" value="' + escHtml(slot.pinyin) + '" oninput="sentenceSlots[' + idx + '].pinyin=this.value; sentenceSlots[' + idx + '].pinyinEdited=true;if(window.v2SaveMineDraft)window.v2SaveMineDraft()">' +
-        '<button class="btn btn-ghost btn-sm" onclick="speakText(sentenceSlots[' + idx + '].text)">🔊</button>' +
+        '<button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Speak line" onclick="speakText(sentenceSlots[' + idx + '].text)">' + (window.DMIcon ? window.DMIcon('volume', 15) : '') + '</button>' +
       '</div>' +
       '<input id="hint-' + idx + '" type="text" placeholder="Line hint / meaning (optional, overrides scene meaning)" value="' + escHtml(slot.hint || '') + '" oninput="sentenceSlots[' + idx + '].hint=this.value;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="margin-top:8px">' +
       '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;margin-top:6px"><input type="checkbox" ' + (slot.frontHint ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].frontHint=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Show hint inside [ ___ ] on Front</label>' +
@@ -792,7 +674,7 @@ function renderCarousel() {
   document.getElementById('carCounter').textContent = (carIdx + 1) + ' / ' + carSlides.length;
   document.getElementById('carZoomBtn').textContent = carZoomBtm ? 'Full Shot' : 'Zoom Btm';
   const mBtn = document.getElementById('carMainBtn');
-  mBtn.textContent = (carMainIdx === carIdx) ? '★ Main' : '★ Main Shot';
+  mBtn.innerHTML = (window.DMIcon ? window.DMIcon('star', 14) : '') + '<span>' + ((carMainIdx === carIdx) ? 'Main' : 'Main Shot') + '</span>';
   mBtn.classList.toggle('btn-gold', carMainIdx === carIdx);
   const img = document.getElementById('carImg');
   img.src = carSlides[carIdx];
@@ -823,7 +705,7 @@ function carGetVisibleCropDataUrl() {
 async function carRunOcr() {
   if (!carSlides.length || !window.runDragonOcr) return toast('OCR not ready');
   const btn = document.getElementById('carOcr');
-  const prev = btn.textContent; btn.disabled = true; btn.textContent = 'OCR...';
+  const prev = btn.innerHTML; btn.disabled = true; btn.textContent = 'OCR...';
   try {
     const hanziOnly = document.getElementById('carHanziOnly').checked;
     const cropUrl = carGetVisibleCropDataUrl(); const txt = await window.runDragonOcr(cropUrl, msg => { btn.textContent = msg.slice(0, 14); }, { subtitleOnly: false, hanziOnly });
@@ -834,7 +716,7 @@ async function carRunOcr() {
     } else { toast('No Chinese text found'); }
   } catch (err) {
     toast('OCR error: ' + (err && err.message ? err.message : String(err || 'Unknown')));
-  } finally { btn.disabled = false; btn.textContent = prev; }
+  } finally { btn.disabled = false; btn.innerHTML = prev; }
 }
 
 function carApplyLines() {
@@ -900,7 +782,7 @@ async function runMineOcr() {
   const src = currentBackImageData || currentImageData;
   if (!src) { toast('Attach a screenshot first'); return; }
   const btn = document.getElementById('ocrShotBtn');
-  const orig = btn ? btn.textContent : '';
+  const orig = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.textContent = 'OCR...'; }
   try {
     const txt = await window.runDragonOcr(src, st => { if (btn) btn.textContent = st; }, { hanziOnly: true });
@@ -918,7 +800,7 @@ async function runMineOcr() {
   } catch (e) {
     toast('OCR error: ' + (e && e.message ? e.message : e));
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = orig; }
+    if (btn) { btn.disabled = false; btn.innerHTML = orig; }
   }
 }
 
@@ -1166,7 +1048,7 @@ function saveSceneCard() {
   if (window.v2ClearMineDraft) window.v2ClearMineDraft();
   refreshUI();
   if (window.v2RecordActivity) window.v2RecordActivity((localOnly ? 'Saved local scene' : 'Mined new scene'));
-  toast(statsSaved ? (localOnly ? 'Saved local scene!' : 'Saved scene card! 🐉') : 'Card saved; streak could not be updated.');
+  toast(statsSaved ? (localOnly ? 'Saved local scene!' : 'Saved scene card!') : 'Card saved; streak could not be updated.');
 }
 
 function refreshUI() {
@@ -1175,7 +1057,10 @@ function refreshUI() {
   const settings = loadSettings();
   const activeCards = cards.filter(c => !(window.isSceneArchived && window.isSceneArchived(c)) && !(window.isSceneLocalOnly && window.isSceneLocalOnly(c)));
   const newCnt = activeCards.filter(c => !c.exported).length;
-  document.getElementById('statPill').textContent = '🐉 ' + stats.streak + 'd • ' + stats.todayCount + '/' + settings.dailyGoal;
+  const pillTxt = document.getElementById('statPillTxt');
+  const pillText = stats.streak + 'd · ' + stats.todayCount + '/' + settings.dailyGoal;
+  if (pillTxt) pillTxt.textContent = pillText;
+  else document.getElementById('statPill').textContent = pillText;
   document.getElementById('queueCountLbl').textContent = newCnt + ' ready / ' + cards.length + ' total';
   document.getElementById('deckListCount').textContent = cards.length + ' saved';
 
@@ -1210,7 +1095,7 @@ function renderDeckList() {
     return '<div class="deck-item">' + imgHtml +
       '<div class="deck-meta"><div class="deck-hanzi">' + escHtml(title) + '</div>' +
       '<div class="deck-sub">' + c.sentences.length + ' line(s) • ' + escHtml(c.meaning || 'No note') + '</div></div>' +
-      '<button class="btn btn-danger btn-sm" onclick="deleteCard(' + i + ')">✕</button></div>';
+      '<button type="button" class="btn btn-danger btn-icon btn-sm" aria-label="Delete scene" onclick="deleteCard(' + i + ')">' + (window.DMIcon ? window.DMIcon('close', 14) : '×') + '</button></div>';
   }).join('');
 }
 
@@ -1463,8 +1348,8 @@ function renderReview(cardIdOverride) {
     const showBack = !!cardBackShown[c.id];
     const imgSrc = (showBack && c.backImage) ? c.backImage : c.image;
     const badge = c.exported
-      ? '<span style="font-size:10px;padding:2px 7px;border-radius:999px;background:rgba(52,211,153,.14);color:#6ee7b7">EXPORTED ✓</span>'
-      : '<span style="font-size:10px;padding:2px 7px;border-radius:999px;background:rgba(212,175,106,.22);color:#f0cf88">NEW</span>';
+      ? '<span class="tag">EXPORTED</span>'
+      : '<span class="tag tag-gold">NEW</span>';
     const imgToggle = c.backImage ? '<div style="font-size:11px;color:var(--muted);margin-bottom:6px;text-align:center">' + (showBack ? 'Showing unblurred Back (tap image for Front)' : 'Showing Front (tap image for unblurred Back)') + '</div>' : '';
     const imgHtml = imgSrc ? '<img class="review-img" style="cursor:pointer;margin-bottom:6px" data-cid="' + escHtml(c.id) + '" onclick="toggleCardImg(this.dataset.cid)" src="' + imgSrc + '">' + imgToggle : '';
 
@@ -1487,13 +1372,13 @@ function renderReview(cardIdOverride) {
           '</div>' +
         '</div>';
       }
-      return '<div style="padding:8px 0;border-top:1px solid rgba(212,175,106,.16)">' +
+      return '<div style="padding:8px 0;border-top:1px solid var(--line)">' +
         '<div style="font-size:18px;font-weight:700;line-height:1.4">' + s.maskedHtml + '</div>' +
-        (s.targetWord ? '<div style="font-size:13px;font-weight:800;color:#e2c685;margin-top:2px">🎯 ' + escHtml(s.targetWord) + (s.targetPinyinHtml ? ' · <span style="font-weight:700">' + s.targetPinyinHtml + '</span>' : '') + '</div>' : '') + '<div style="font-size:16px;color:#d6ded8;margin-top:2px">' + s.revealHtml + '</div>' +
+        (s.targetWord ? '<div style="display:flex;align-items:center;gap:5px;font-size:13px;font-weight:700;color:var(--gold2);margin-top:3px">' + (window.DMIcon ? window.DMIcon('target', 13) : '') + '<span>' + escHtml(s.targetWord) + (s.targetPinyinHtml ? ' · <span style="font-weight:600">' + s.targetPinyinHtml + '</span>' : '') + '</span></div>' : '') + '<div style="font-size:16px;color:var(--text-2);margin-top:2px">' + s.revealHtml + '</div>' +
         '<div style="font-size:13px;margin-top:2px">' + s.pinyinHtml + '</div>' +
-        (s.hint ? '<div style="font-size:13px;color:#d6ded8;margin-top:3px">💡 ' + escHtml(s.hint) + '</div>' : '') +
+        (s.hint ? '<div style="display:flex;align-items:center;gap:5px;font-size:13px;color:var(--text-2);margin-top:3px">' + (window.DMIcon ? window.DMIcon('spark', 12) : '') + '<span>' + escHtml(s.hint) + '</span></div>' : '') +
         '<div class="row-gap" style="margin-top:6px">' +
-          '<button class="btn btn-ghost btn-sm" onclick="speakText(this.dataset.line)" data-line="' + escHtml(s.plain) + '">🔊</button>' +
+          '<button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Speak line" onclick="speakText(this.dataset.line)" data-line="' + escHtml(s.plain) + '">' + (window.DMIcon ? window.DMIcon('volume', 14) : '') + '</button>' +
           '<button class="btn btn-ghost btn-sm" onclick="startEditCardLine(' + idx + ',' + sIdx + ')">Edit line</button>' +
           (c.sentences.length > 1 ? '<button class="btn btn-danger btn-sm" onclick="deleteCardLine(' + idx + ',' + sIdx + ')">Delete line</button>' : '') +
         '</div>' +
@@ -1519,15 +1404,15 @@ function renderReview(cardIdOverride) {
 
     let infoHtml = '';
     if (editInfoCardIdx === idx) {
-      infoHtml = '<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(212,175,106,.2)">' +
+      infoHtml = '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)">' +
         '<input id="editMeaning_' + idx + '" type="text" placeholder="Meaning / context" value="' + escHtml(c.meaning || '') + '" style="margin-bottom:6px">' +
         '<input id="editHmm_' + idx + '" type="text" placeholder="HMM cue" value="' + escHtml(c.hmm || '') + '" style="margin-bottom:6px">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px"><label style="font-size:11px;color:var(--muted);display:inline-flex;align-items:center;gap:5px"><input type="checkbox" id="editSceneFh_' + idx + '"' + (c.sceneFrontHint ? ' checked' : '') + '> Meaning in [ ___ ]</label><select id="editCtxMode_' + idx + '" style="width:auto;font-size:11px;padding:3px 6px"><option value="off"' + ((c.contextMode||'off')==='off'?' selected':'') + '>Ctx: Off</option><option value="front"' + (c.contextMode==='front'?' selected':'') + '>Ctx: Front masked</option><option value="back"' + (c.contextMode==='back'?' selected':'') + '>Ctx: Back only</option></select></div>' +
         '<div class="row-gap"><button class="btn btn-ghost btn-sm" style="flex:1" onclick="cancelEditCardInfo()">Cancel</button><button class="btn btn-gold btn-sm" style="flex:1" onclick="saveEditCardInfo(' + idx + ')">Save info</button></div>' +
       '</div>';
     } else {
-      infoHtml = (c.meaning ? '<div style="font-size:14px;color:#d6ded8;margin-top:6px">💡 ' + escHtml(c.meaning) + '</div>' : '') +
-        (c.hmm ? '<div style="font-size:13px;color:var(--muted);font-style:italic;margin-top:3px">🎬 ' + escHtml(c.hmm) + '</div>' : '');
+      infoHtml = (c.meaning ? '<div style="display:flex;align-items:center;gap:5px;font-size:14px;color:var(--text-2);margin-top:6px">' + (window.DMIcon ? window.DMIcon('spark', 13) : '') + '<span>' + escHtml(c.meaning) + '</span></div>' : '') +
+        (c.hmm ? '<div style="display:flex;align-items:center;gap:5px;font-size:13px;color:var(--muted);font-style:italic;margin-top:3px">' + (window.DMIcon ? window.DMIcon('note', 13) : '') + '<span>' + escHtml(c.hmm) + '</span></div>' : '');
     }
 
     return '<div class="card">' +

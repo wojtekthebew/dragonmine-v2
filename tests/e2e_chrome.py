@@ -176,12 +176,16 @@ def run_suite(port, viewport):
         assert page.eval_on_selector('#nav-home', 'el => el.getAttribute("aria-current")') == 'page'
 
         if SCREENSHOT_DIR and viewport['width'] == 360:
+            page.wait_for_timeout(240)
             page.screenshot(path=os.path.join(SCREENSHOT_DIR, 'home_v2_m2.png'))
 
         # 5. Scenes filter pill widths & persistent search focus
         page.click('#nav-scenes')
         active_w = page.evaluate('document.querySelector(\'[data-scene-filter="all"]\').getBoundingClientRect().width')
         assert active_w < 120, f'Active filter pill stretched unexpectedly: {active_w}px'
+        if SCREENSHOT_DIR and viewport['width'] == 360:
+            page.wait_for_timeout(240)
+            page.screenshot(path=os.path.join(SCREENSHOT_DIR, 'scenes_v2_m2.png'))
         page.focus('#scenesSearchIn')
         page.keyboard.type('ch1')
         assert page.eval_on_selector('#scenesSearchIn', 'el => el.value') == 'ch1'
@@ -190,8 +194,10 @@ def run_suite(port, viewport):
 
         # 6. Scene Detail v1.18 parity + TTS with apostrophe + Shot Editor Btm strip (Cover & Blur)
         page.click('#tab-scenes [data-open-scene="dm_sc1"]')
-        page.wait_for_timeout(100)
+        page.wait_for_timeout(240)
         assert page.eval_on_selector('#fabQuickMine', 'el => getComputedStyle(el).display') == 'none', 'FAB should hide behind overlay'
+        if SCREENSHOT_DIR and viewport['width'] == 360:
+            page.screenshot(path=os.path.join(SCREENSHOT_DIR, 'scene_detail_v2_m2.png'))
         page.click('#sceneDetailOverlay [data-speak]')
         spoken = page.evaluate('window._lastSpoken')
         assert spoken == "先别'着急'！", f'TTS failed with apostrophe: {spoken!r}'
@@ -234,6 +240,7 @@ def run_suite(port, viewport):
         assert 'Duplicates (2)' in page.inner_text('#wordsFilterBar'), 'Duplicate badge missing'
 
         if SCREENSHOT_DIR and viewport['width'] == 360:
+            page.wait_for_timeout(240)
             page.screenshot(path=os.path.join(SCREENSHOT_DIR, 'words_tab_v2_m2.png'))
 
         page.click('#wordsSearchClear')
@@ -254,7 +261,7 @@ def run_suite(port, viewport):
         page.click('#wdSaveBtn')
         page.fill('#wdNewColIn', 'Tavern Lines')
         page.click('#wdAddColBtn')
-        page.wait_for_timeout(100)
+        page.wait_for_timeout(240)
 
         if SCREENSHOT_DIR and viewport['width'] == 360:
             page.screenshot(path=os.path.join(SCREENSHOT_DIR, 'word_detail_v2_m2.png'))

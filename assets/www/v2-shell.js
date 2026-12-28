@@ -23,6 +23,9 @@
   function escH(v) { return typeof global.escHtml === 'function' ? global.escHtml(v) : String(v || ''); }
   function escA(v) { return S().escAttr(v); }
   function toastMsg(m) { if (typeof global.toast === 'function') global.toast(m); }
+  function ico(name, size, cls) { return typeof global.DMIcon === 'function' ? global.DMIcon(name, size, cls) : ''; }
+  function sceneFallbackChar(sc) { const t = String((sc && sc._title) || '').trim(); const m = t.match(/[\u4e00-\u9fff]/); return m ? m[0] : '景'; }
+  function layoutBtnHtml(layout) { return ico(layout === 'grid' ? 'list' : 'grid', 15) + '<span>' + (layout === 'grid' ? 'List' : 'Grid') + '</span>'; }
 
   // ===== NAVIGATION & BACK STACK =====
   function saveCurrentTabScroll() {
@@ -243,79 +246,108 @@
     const recentWords = words.slice(0, 8);
     const recentSents = sents.slice(0, 4);
     const hasDraft = S().hasMineDraft();
+    const goal = Math.max(1, Number(settings.dailyGoal) || 1);
+    const pct = Math.min(100, Math.round((stats.todayCount / goal) * 100));
 
     el.innerHTML =
-      '<div class="card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:6px">' +
-          '<div class="lbl" style="margin:0">Learning Overview</div>' +
-          '<span class="mini">Streak ' + stats.streak + 'd • Today ' + stats.todayCount + '/' + settings.dailyGoal + '</span>' +
+      '<div class="card hero-card">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">' +
+          '<div class="lbl" style="margin:0;white-space:nowrap">Today&#39;s Harvest</div>' +
+          '<span class="mini" style="font-variant-numeric:tabular-nums;white-space:nowrap">' + stats.todayCount + ' / ' + settings.dailyGoal + ' today</span>' +
         '</div>' +
-        '<div class="stat-grid">' +
+        '<div class="progress-track" role="progressbar" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100" aria-label="Daily harvest progress" style="margin-bottom:12px">' +
+          '<div class="progress-fill" style="width:' + pct + '%"></div>' +
+        '</div>' +
+        '<div class="row-gap">' +
+          '<button type="button" class="btn btn-gold" style="flex:1;white-space:nowrap;font-size:13.5px" onclick="openQuickMine()">' + ico('mine', 16) + '<span>' + (hasDraft ? 'Resume Draft' : 'Capture') + '</span></button>' +
+          '<button type="button" class="btn btn-jade" style="flex:1;white-space:nowrap;font-size:13.5px" onclick="openExportSettings()">' + ico('export', 16) + '<span>Export (' + ready + ')</span></button>' +
+        '</div>' +
+        '<div class="stat-grid" style="margin-top:12px">' +
           '<div class="stat-box" onclick="switchTab(\'scenes\')"><div class="stat-num">' + scenes.length + '</div><div class="stat-lbl">Scenes</div></div>' +
           '<div class="stat-box" onclick="switchTab(\'words\')"><div class="stat-num">' + words.length + '</div><div class="stat-lbl">Words</div></div>' +
           '<div class="stat-box" onclick="switchTab(\'sentences\')"><div class="stat-num">' + sents.length + '</div><div class="stat-lbl">Sentences</div></div>' +
           '<div class="stat-box" onclick="openExportSettings()"><div class="stat-num" style="color:var(--gold2)">' + ready + '</div><div class="stat-lbl">Ready Anki</div></div>' +
         '</div>' +
-        '<div class="row-gap" style="margin-top:10px">' +
-          '<button type="button" class="btn btn-gold" style="flex:1" onclick="openQuickMine()">' + (hasDraft ? '⛏️ Resume Draft' : '⛏️ Quick Mine') + '</button>' +
-          '<button type="button" class="btn btn-jade" style="flex:1" onclick="openExportSettings()">📦 Export (' + ready + ')</button>' +
-        '</div>' +
       '</div>' +
 
       '<div class="card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
-          '<div class="lbl" style="margin:0">Recent Scenes</div>' +
-          '<button type="button" class="btn btn-ghost btn-xs" onclick="switchTab(\'scenes\')">All Scenes →</button>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">' +
+          '<div class="lbl" style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">Recent Scenes</div>' +
+          '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'scenes\')">All ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
         (recentScenes.length
-          ? '<div class="home-strip">' + recentScenes.map(sc =>
-              '<div class="home-scene-tile" data-open-scene="' + escA(sc.id) + '">' +
-                (sc.image ? '<img src="' + sc.image + '" alt="">' : '<div class="no-img">🖼️</div>') +
-                '<div class="tile-cap">' + escH(sc._title) + '</div>' +
-              '</div>').join('') + '</div>'
-          : '<div class="mini">No scenes yet. Tap Quick Mine to capture your first screenshot.</div>') +
+          ? '<div class="home-strip">' + recentScenes.map(sc => {
+              const firstPlain = sc.sentences && sc.sentences[0] && sc.sentences[0].plain ? sc.sentences[0].plain : '';
+              return '<div class="home-scene-tile" data-open-scene="' + escA(sc.id) + '">' +
+                '<div class="tile-badge">' + S().sceneBadgeHtml(sc) + '</div>' +
+                (sc.image ? '<img src="' + sc.image + '" alt="">' : '<div class="no-img" style="height:100%">' + escH(sceneFallbackChar(sc)) + '</div>') +
+                '<div class="tile-scrim">' +
+                  '<div class="tile-cap">' + escH(sc._title) + '</div>' +
+                  (firstPlain ? '<div class="tile-sub">' + escH(firstPlain) + '</div>' : '') +
+                '</div>' +
+              '</div>';
+            }).join('') + '</div>'
+          : '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
+              '<div class="mini">No scenes yet. Capture your first screenshot to begin mining.</div>' +
+              '<button type="button" class="btn btn-gold btn-xs" onclick="openQuickMine()">' + ico('mine', 13) + '<span>Capture</span></button>' +
+            '</div>') +
       '</div>' +
 
       '<div class="card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
-          '<div class="lbl" style="margin:0">Recently Added Words</div>' +
-          '<button type="button" class="btn btn-ghost btn-xs" onclick="switchTab(\'words\')">All Words →</button>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">' +
+          '<div class="lbl" style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">Recently Added Words</div>' +
+          '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'words\')">All ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
         (recentWords.length
-          ? '<div style="display:flex;flex-wrap:wrap;gap:6px">' + recentWords.map(w =>
-              '<button type="button" class="chip-link" data-open-word="' + escA(w.headword) + '"><b>' + escH(w.headword) + '</b> <span class="mini">×' + w.encounterCount + '</span></button>').join('') + '</div>'
+          ? '<div class="home-word-grid">' + recentWords.map(w =>
+              '<button type="button" class="home-word-card" data-open-word="' + escA(w.headword) + '">' +
+                '<div class="hw-top"><span class="hw-zi">' + escH(w.headword) + '</span><span class="hw-count">×' + w.encounterCount + '</span></div>' +
+                (w.pinyinHtml ? '<div class="hw-py">' + w.pinyinHtml + '</div>' : '') +
+                (w.meaning ? '<div class="hw-mean">' + escH(w.meaning) + '</div>' : '') +
+              '</button>').join('') + '</div>'
           : '<div class="mini">Words appear automatically from your mined cloze targets.</div>') +
       '</div>' +
 
       '<div class="card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
-          '<div class="lbl" style="margin:0">Recently Saved Sentences</div>' +
-          '<button type="button" class="btn btn-ghost btn-xs" onclick="switchTab(\'sentences\')">All Sentences →</button>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">' +
+          '<div class="lbl" style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">Recently Saved Sentences</div>' +
+          '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'sentences\')">All ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
         (recentSents.length
           ? recentSents.map(s =>
-              '<div class="sent-row" data-open-scene="' + escA(s.sceneId) + '">' +
-                '<div style="font-size:15px;font-weight:700">' + escH(s.plain) + '</div>' +
-                '<div class="mini">' + escH(s.sceneTitle) + (s.targetWords.length ? ' • ' + escH(s.targetWords.join(', ')) : '') + '</div>' +
+              '<div class="sent-row" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">' +
+                '<div style="flex:1;min-width:0;cursor:pointer" data-open-scene="' + escA(s.sceneId) + '">' +
+                  '<div style="font-family:var(--font-hanzi);font-size:15.5px;font-weight:650;color:var(--text);line-height:1.42">' + escH(s.plain) + '</div>' +
+                  (s.pinyinHtml ? '<div style="font-size:12px;margin-top:2px;line-height:1.35">' + s.pinyinHtml + '</div>' : '') +
+                  '<div class="mini" style="margin-top:3px">' + escH(s.sceneTitle) + (s.targetWords.length ? ' • ' + escH(s.targetWords.join(', ')) : '') + '</div>' +
+                '</div>' +
+                '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('play', 13) + '</button>' +
               '</div>').join('')
           : '<div class="mini">No sentences saved yet.</div>') +
       '</div>' +
 
       '<div class="card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
-          '<div class="lbl" style="margin:0">Collections &amp; Activity</div>' +
-          '<button type="button" class="btn btn-ghost btn-xs" onclick="switchTab(\'collections\')">Collections →</button>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">' +
+          '<div class="lbl" style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">Collections &amp; Activity</div>' +
+          '<button type="button" class="btn btn-subtle btn-xs" style="flex-shrink:0;white-space:nowrap" onclick="switchTab(\'collections\')">All ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
-        '<div class="row-gap" style="margin-bottom:8px;flex-wrap:wrap">' +
+        '<div class="row-gap" style="margin-top:0;margin-bottom:10px;flex-wrap:wrap">' +
           '<button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="openScenesWithFilter(\'new\')">Ready to Export</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="openScenesWithFilter(\'local\')">Local Scenes</button>' +
         '</div>' +
         (cols.length
-          ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">' + cols.slice(0, 4).map(c =>
+          ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">' + cols.slice(0, 4).map(c =>
               '<button type="button" class="chip-link" onclick="switchTab(\'collections\')">' + escH(c.name) + ' (' + c.items.length + ')</button>').join('') + '</div>'
           : '') +
         (meta.activity.length
-          ? meta.activity.slice(0, 4).map(a => '<div class="mini" style="padding:3px 0">• ' + escH(a.text) + ' (' + escH(S().fmtDate(a.ts)) + ')</div>').join('')
+          ? meta.activity.slice(0, 4).map(a =>
+              '<div class="timeline-row">' +
+                '<span class="tl-dot" aria-hidden="true"></span>' +
+                '<div style="flex:1;min-width:0">' +
+                  '<div style="font-size:12.5px;color:var(--text);line-height:1.35">' + escH(a.text) + '</div>' +
+                  '<div class="mini">' + escH(S().fmtDate(a.ts)) + '</div>' +
+                '</div>' +
+              '</div>').join('')
           : '<div class="mini">Activity log updates as you mine and edit scenes.</div>') +
       '</div>';
   }
@@ -359,7 +391,7 @@
       if (e.target.closest('#scenesLayoutBtn')) {
         tabState.scenes.layout = tabState.scenes.layout === 'grid' ? 'list' : 'grid';
         const btn = document.getElementById('scenesLayoutBtn');
-        if (btn) btn.textContent = tabState.scenes.layout === 'grid' ? '☰ List' : '⊞ Grid';
+        if (btn) btn.innerHTML = layoutBtnHtml(tabState.scenes.layout);
         renderScenesListOnly();
       }
     });
@@ -370,7 +402,7 @@
     if (!bar) return;
     const st = tabState.scenes;
     bar.innerHTML = [['all', 'Active'], ['new', 'New'], ['exported', 'Exported'], ['local', 'Local'], ['archived', 'Archived']].map(([k, lbl]) =>
-      '<button type="button" class="btn ' + (st.filter === k ? 'btn-gold' : 'btn-ghost') + ' btn-xs" data-scene-filter="' + k + '">' + lbl + '</button>'
+      '<button type="button" class="btn ' + (st.filter === k ? 'btn-gold' : 'btn-ghost') + ' btn-xs" style="flex:0 0 auto;white-space:nowrap" data-scene-filter="' + k + '">' + lbl + '</button>'
     ).join('');
   }
 
@@ -382,19 +414,22 @@
     const existingInput = document.getElementById('scenesSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="card" style="padding:10px 12px">' +
-          '<div style="display:flex;gap:6px;margin-bottom:8px;align-items:center">' +
-            '<input id="scenesSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search scenes, Hanzi, Pinyin, notes..." style="flex:1">' +
-            '<button type="button" id="scenesLayoutBtn" class="btn btn-ghost btn-sm">' + (st.layout === 'grid' ? '☰ List' : '⊞ Grid') + '</button>' +
+        '<div class="card" style="padding:12px">' +
+          '<div style="display:flex;gap:8px;margin-bottom:10px;align-items:center">' +
+            '<div class="search-field" style="flex:1;min-width:0">' +
+              '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
+              '<input id="scenesSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search scenes, Hanzi...">' +
+            '</div>' +
+            '<button type="button" id="scenesLayoutBtn" class="btn btn-ghost btn-sm" style="flex-shrink:0;white-space:nowrap">' + layoutBtnHtml(st.layout) + '</button>' +
           '</div>' +
-          '<div id="scenesFilterBar" style="display:flex;gap:5px;flex-wrap:wrap"></div>' +
+          '<div id="scenesFilterBar" class="filter-rail"></div>' +
         '</div>' +
         '<div id="scenesResultsBox"></div>';
     } else if (document.activeElement !== existingInput && existingInput.value !== (st.query || '')) {
       existingInput.value = st.query || '';
     }
     const layoutBtn = document.getElementById('scenesLayoutBtn');
-    if (layoutBtn) layoutBtn.textContent = st.layout === 'grid' ? '☰ List' : '⊞ Grid';
+    if (layoutBtn) layoutBtn.innerHTML = layoutBtnHtml(st.layout);
     renderScenesFilterBar();
     renderScenesListOnly();
   }
@@ -405,29 +440,31 @@
     const list = filterScenesList();
     const layout = tabState.scenes.layout;
     if (!list.length) {
-      box.innerHTML = '<div class="card"><div class="mini">No matching scenes. Tap ⛏️ Mine to capture one.</div></div>';
+      box.innerHTML = '<div class="card"><div class="mini">No matching scenes. Tap Capture Scene to add one.</div></div>';
       return;
     }
     if (layout === 'grid') {
       box.innerHTML = '<div class="scene-grid">' + list.map(sc =>
         '<div class="scene-tile" data-open-scene="' + escA(sc.id) + '">' +
-          (sc.image ? '<img src="' + sc.image + '" alt="">' : '<div class="no-img">🖼️</div>') +
+          '<div class="scene-media">' +
+            '<div class="tile-badge">' + S().sceneBadgeHtml(sc) + '</div>' +
+            (sc.image ? '<img src="' + sc.image + '" alt="">' : '<div class="no-img" style="height:100%">' + escH(sceneFallbackChar(sc)) + '</div>') +
+          '</div>' +
           '<div class="scene-tile-body">' +
             '<div class="scene-tile-title">' + escH(sc._title) + '</div>' +
-            '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;gap:4px">' +
-              '<span class="mini">' + (sc.sentences || []).length + ' line(s)</span>' +
-              S().sceneBadgeHtml(sc) +
-            '</div>' +
+            '<div class="mini" style="margin-top:3px">' + (sc.sentences || []).length + ' line(s)</div>' +
           '</div>' +
         '</div>').join('') + '</div>';
     } else {
       box.innerHTML = list.map(sc =>
-        '<div class="card-item" data-open-scene="' + escA(sc.id) + '" style="display:flex;gap:10px;align-items:center;cursor:pointer">' +
-          (sc.image ? '<img src="' + sc.image + '" style="width:88px;height:64px;object-fit:cover;border-radius:8px;margin:0;flex-shrink:0" alt="">' : '<div class="no-img" style="width:88px;height:64px;border-radius:8px;flex-shrink:0">🖼️</div>') +
+        '<div class="card-item" data-open-scene="' + escA(sc.id) + '" style="display:flex;gap:12px;align-items:center;cursor:pointer">' +
+          (sc.image
+            ? '<img src="' + sc.image + '" style="width:96px;height:60px;object-fit:cover;border-radius:10px;margin:0;flex-shrink:0;background:#080d0a" alt="">'
+            : '<div class="no-img" style="width:96px;height:60px;min-height:0;border-radius:10px;flex-shrink:0">' + escH(sceneFallbackChar(sc)) + '</div>') +
           '<div style="flex:1;min-width:0">' +
             '<div style="font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escH(sc._title) + '</div>' +
-            '<div class="mini">' + (sc.sentences || []).length + ' sentence(s) • ' + escH(S().fmtDate(sc.createdAt)) + '</div>' +
-            '<div style="margin-top:4px">' + S().sceneBadgeHtml(sc) + '</div>' +
+            '<div class="mini" style="margin-top:2px">' + (sc.sentences || []).length + ' sentence(s) • ' + escH(S().fmtDate(sc.createdAt)) + '</div>' +
+            '<div style="margin-top:5px">' + S().sceneBadgeHtml(sc) + '</div>' +
           '</div>' +
         '</div>').join('');
     }
@@ -737,8 +774,8 @@
 
     ov.innerHTML =
       '<div class="overlay-head">' +
-        '<button type="button" class="btn btn-ghost btn-sm" onclick="window._handleAndroidBack()">← Back</button>' +
-        '<strong style="color:var(--gold2);font-size:15px">Scene Detail</strong>' +
+        '<button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0" onclick="window._handleAndroidBack()">' + ico('back', 15) + '<span>Back</span></button>' +
+        '<strong style="color:var(--gold2);font-size:15px;flex:1;min-width:0;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escH(sc._title || 'Scene Detail') + '</strong>' +
         S().sceneBadgeHtml(sc) +
       '</div>' +
       '<div class="wrap" style="padding-top:10px;padding-bottom:36px">' +
@@ -749,7 +786,7 @@
               ? '<button type="button" class="btn ' + (sceneImgMode === 'masked' ? 'btn-gold' : 'btn-ghost') + ' btn-xs" onclick="toggleSceneImgMode(\'masked\')">Masked</button>' +
                 '<button type="button" class="btn ' + (sceneImgMode === 'original' ? 'btn-gold' : 'btn-ghost') + ' btn-xs" onclick="toggleSceneImgMode(\'original\')">Original</button>'
               : '') +
-            (sc.image ? '<button type="button" class="btn btn-jade btn-xs" onclick="editSceneImage(\'' + escA(sc.id) + '\')">✏️ Edit Image</button>' : '') +
+            (sc.image ? '<button type="button" class="btn btn-jade btn-xs" onclick="editSceneImage(\'' + escA(sc.id) + '\')">' + ico('edit', 14) + '<span>Edit Image</span></button>' : '') +
           '</div>' +
         '</div>' +
 
@@ -779,13 +816,13 @@
 
         '<div class="card">' +
           '<div class="lbl">OCR / Scene Text</div>' +
-          '<pre style="white-space:pre-wrap;font-family:inherit;font-size:14px;margin:0;color:var(--text)">' + escH(ocrText || 'No text recorded') + '</pre>' +
+          '<pre style="white-space:pre-wrap;font-family:var(--font-hanzi);font-size:14.5px;line-height:1.5;margin:0;color:var(--text)">' + escH(ocrText || 'No text recorded') + '</pre>' +
         '</div>' +
 
         '<div class="card">' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">' +
             '<div class="lbl" style="margin:0">Associated Sentences (' + (sc.sentences || []).length + ')</div>' +
-            '<button type="button" class="btn btn-ghost btn-xs" data-sd-add="' + escA(sc.id) + '">+ Add Sentence</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" style="flex-shrink:0" data-sd-add="' + escA(sc.id) + '">+ Add Sentence</button>' +
           '</div>' +
           (sc.sentences || []).map((s, idx) => {
             const sid = s.id || (sc.id + '_s' + idx);
@@ -794,14 +831,14 @@
             }
             const tWords = S().extractSentenceWords(s);
             return '<div class="sent-row" style="cursor:default">' +
-              '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
+              '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">' +
                 '<div style="flex:1;min-width:0;cursor:pointer" data-go-sentence="' + escA(sid) + '">' +
-                  '<div style="font-size:16px;font-weight:700;line-height:1.4">' + (s.maskedHtml || escH(s.plain)) + '</div>' +
-                  '<div style="font-size:14px;color:#d6ded8;margin-top:2px">' + (s.revealHtml || escH(s.plain)) + '</div>' +
+                  '<div style="font-family:var(--font-hanzi);font-size:16px;font-weight:700;line-height:1.42">' + (s.maskedHtml || escH(s.plain)) + '</div>' +
+                  '<div style="font-family:var(--font-hanzi);font-size:14px;color:#d6ded8;margin-top:2px">' + (s.revealHtml || escH(s.plain)) + '</div>' +
                   (s.pinyinHtml ? '<div style="font-size:12px;margin-top:2px">' + s.pinyinHtml + '</div>' : '') +
                   '<div class="mini" style="margin-top:2px">' + (tWords.length ? 'Target: <b>' + escH(tWords.join(', ')) + '</b>' : 'No cloze yet') + (s.hint ? ' • Hint: ' + escH(s.hint) : '') + '</div>' +
                 '</div>' +
-                '<button type="button" class="btn btn-ghost btn-xs" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">▶</button>' +
+                '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('play', 14) + '</button>' +
               '</div>' +
               '<div class="row-gap" style="margin-top:6px">' +
                 '<button type="button" class="btn btn-ghost btn-xs" data-sd-edit="' + escA(sid) + '">Edit</button>' +
@@ -862,9 +899,12 @@
     const existingInput = document.getElementById('sentsSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="card" style="padding:10px 12px">' +
+        '<div class="card" style="padding:12px">' +
           '<div class="lbl">Sentences <span id="sentsCountLbl">0</span></div>' +
-          '<input id="sentsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Filter Hanzi, Pinyin, word, scene...">' +
+          '<div class="search-field">' +
+            '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
+            '<input id="sentsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Filter Hanzi, Pinyin, word, scene...">' +
+          '</div>' +
         '</div>' +
         '<div id="sentsResultsBox"></div>';
     } else if (document.activeElement !== existingInput && existingInput.value !== (st.query || '')) {
@@ -893,16 +933,16 @@
     }
     box.innerHTML = all.map(s =>
       '<div class="card-item" style="' + (st.focusSentenceId === s.sentenceId ? 'border-color:var(--gold);' : '') + '">' +
-        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
+        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">' +
           '<div style="flex:1;min-width:0">' +
-            '<div style="font-size:16px;font-weight:700;line-height:1.4">' + escH(s.plain) + '</div>' +
+            '<div style="font-family:var(--font-hanzi);font-size:16px;font-weight:700;line-height:1.42">' + escH(s.plain) + '</div>' +
             (s.pinyinHtml ? '<div style="font-size:12px;margin-top:2px">' + s.pinyinHtml + '</div>' : '') +
-            (s.hint ? '<div class="mini" style="color:#d6ded8;margin-top:2px">💡 ' + escH(s.hint) + '</div>' : '') +
+            (s.hint ? '<div class="mini" style="display:flex;align-items:center;gap:5px;color:#d6ded8;margin-top:3px">' + ico('spark', 12) + '<span>' + escH(s.hint) + '</span></div>' : '') +
           '</div>' +
-          '<button type="button" class="btn btn-ghost btn-xs" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">▶</button>' +
+          '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('play', 13) + '</button>' +
         '</div>' +
-        '<div class="mini" style="margin-top:4px">' + escH(s.sceneTitle) + (s.targetWords.length ? ' • ' + s.targetWords.map(w => '<button type="button" class="chip-link" style="padding:1px 7px;font-size:11px" data-open-word="' + escA(S().resolveHeadword(w)) + '">' + escH(w) + '</button>').join(' ') : '') + '</div>' +
-        '<div style="margin-top:6px"><button type="button" class="btn btn-ghost btn-xs" data-open-scene="' + escA(s.sceneId) + '">Open Scene →</button></div>' +
+        '<div class="mini" style="margin-top:5px">' + escH(s.sceneTitle) + (s.targetWords.length ? ' • ' + s.targetWords.map(w => '<button type="button" class="chip-link" style="padding:1px 7px;font-size:11px" data-open-word="' + escA(S().resolveHeadword(w)) + '">' + escH(w) + '</button>').join(' ') : '') + '</div>' +
+        '<div style="margin-top:6px"><button type="button" class="btn btn-subtle btn-xs" data-open-scene="' + escA(s.sceneId) + '">Open Scene ' + ico('arrowRight', 13) + '</button></div>' +
       '</div>').join('');
   }
 
@@ -933,7 +973,7 @@
       '</div>' +
       '<div class="card">' +
         '<div class="lbl">Anki &amp; Backup Tools</div>' +
-        '<button type="button" class="btn btn-gold" onclick="openExportSettings()">Open Export &amp; Backup</button>' +
+        '<button type="button" class="btn btn-gold" onclick="openExportSettings()">' + ico('export', 16) + '<span>Open Export &amp; Backup</span></button>' +
       '</div>';
   }
 
@@ -942,8 +982,11 @@
     if (document.getElementById('globalSearchIn')) return;
     ov.innerHTML =
       '<div class="overlay-head">' +
-        '<button type="button" class="btn btn-ghost btn-sm" onclick="closeGlobalSearch()">← Close</button>' +
-        '<input id="globalSearchIn" type="search" placeholder="Search scenes, words, Pinyin, notes..." style="flex:1">' +
+        '<button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0" onclick="closeGlobalSearch()">' + ico('back', 15) + '<span>Close</span></button>' +
+        '<div class="search-field" style="flex:1;min-width:0">' +
+          '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
+          '<input id="globalSearchIn" type="search" placeholder="Search scenes, words, Pinyin, notes...">' +
+        '</div>' +
       '</div>' +
       '<div class="wrap" id="globalSearchResultsBox" style="padding-top:10px;padding-bottom:32px"></div>';
     const inp = document.getElementById('globalSearchIn');

@@ -15,7 +15,7 @@ const AAPT2 = path.join(SDK, 'build-tools', '35.0.0', 'aapt2');
 const D8 = path.join(SDK, 'cmdline-tools', 'latest', 'bin', 'd8');
 const ANDROID_JAR = path.join(SDK, 'platforms', 'android-34', 'android.jar');
 
-const JS_FILES = ['v2-store.js', 'v2-words.js', 'v2-shell.js', 'shot-editor.js', 'ocr-helper.js', 'pinyin_dict.js'];
+const JS_FILES = ['dm-icons.js', 'v2-store.js', 'v2-words.js', 'v2-shell.js', 'shot-editor.js', 'ocr-helper.js', 'pinyin_dict.js'];
 const JAVA_FILES = [
   'ApkgBuilder.java',
   'ApkgFileProvider.java',
@@ -187,6 +187,12 @@ test('index.html asset refs exist, no speakLine/blurBox bugs, static HTML IDs un
     if (/^https?:|^data:/i.test(src)) continue;
     assert(fs.existsSync(path.join(WWW, src)), `missing asset referenced by index.html: ${src}`);
   }
+  const linkHrefs = [...html.matchAll(/<link[^>]+href="([^"]+)"/gi)].map(m => m[1]);
+  assert(linkHrefs.includes('dm-theme.css'), 'index.html must load dm-theme.css');
+  for (const href of linkHrefs) {
+    if (/^https?:|^data:/i.test(href)) continue;
+    assert(fs.existsSync(path.join(WWW, href)), `missing stylesheet referenced by index.html: ${href}`);
+  }
 
   const shotJs = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
   assert(!shotJs.includes('blurBox('), 'shot-editor.js must not call undefined blurBox()');
@@ -205,6 +211,18 @@ test('index.html asset refs exist, no speakLine/blurBox bugs, static HTML IDs un
     seen.add(id);
   }
   assert.strictEqual(dups.length, 0, 'duplicate HTML IDs in index.html: ' + dups.join(', '));
+});
+
+test('UI files contain zero cartoon emoji slop', () => {
+  const uiFiles = ['index.html', 'dm-theme.css', 'dm-icons.js', 'v2-shell.js', 'v2-words.js', 'shot-editor.js'];
+  const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]|&#x1F[0-9A-Fa-f]+;/gu;
+  const hits = [];
+  for (const f of uiFiles) {
+    const src = fs.readFileSync(path.join(WWW, f), 'utf8');
+    const found = src.match(emojiRe);
+    if (found) hits.push(`${f}: ${[...new Set(found)].join(' ')}`);
+  }
+  assert.strictEqual(hits.length, 0, 'emoji characters/entities found in UI files -> ' + hits.join('; '));
 });
 
 test('ocr-helper.js registers window.runDragonOcr in Node VM', () => {

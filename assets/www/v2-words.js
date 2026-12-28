@@ -10,6 +10,12 @@
   function escH(v) { return typeof global.escHtml === 'function' ? global.escHtml(v) : String(v || ''); }
   function escA(v) { return S().escAttr(v); }
   function toastMsg(m) { if (typeof global.toast === 'function') global.toast(m); }
+  function ico(name, size, cls) { return typeof global.DMIcon === 'function' ? global.DMIcon(name, size, cls) : ''; }
+  function sceneFallbackChar(sc) {
+    const t = String((sc && sc._title) || '').trim();
+    const m = t.match(/[\u4e00-\u9fff]/);
+    return m ? m[0] : '景';
+  }
 
   function statusBadgeHtml(status) {
     const label = S().WORD_STATUS_LABELS[status] || 'New';
@@ -112,7 +118,7 @@
       pills.push(['duplicates', 'Duplicates (' + dupInfo.byWord.size + ')']);
     }
     bar.innerHTML = pills.map(([k, lbl]) =>
-      '<button type="button" class="btn ' + (st.filter === k ? 'btn-gold' : 'btn-ghost') + ' btn-xs" data-words-filter="' + k + '">' + escH(lbl) + '</button>'
+      '<button type="button" class="btn ' + (st.filter === k ? 'btn-gold' : 'btn-ghost') + ' btn-xs" data-words-filter="' + k + '" style="flex-shrink:0;white-space:nowrap">' + escH(lbl) + '</button>'
     ).join('');
   }
 
@@ -124,16 +130,17 @@
     const existingInput = document.getElementById('wordsSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="card" style="padding:10px 12px">' +
-          '<div class="lbl" style="margin-bottom:6px">Words <span id="wordsCountLbl">0</span></div>' +
-          '<div style="display:flex;gap:6px;margin-bottom:8px;align-items:center">' +
-            '<input id="wordsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search Hanzi, Pinyin, meaning, notes..." style="flex:1">' +
-            '<button type="button" id="wordsSearchClear" class="btn btn-ghost btn-xs" aria-label="Clear search">✕</button>' +
+        '<div class="card" style="padding:12px 14px">' +
+          '<div class="lbl" style="margin-bottom:8px">Words <span id="wordsCountLbl" style="font-variant-numeric:tabular-nums">0</span></div>' +
+          '<div class="search-field" style="margin-bottom:10px">' +
+            '<span class="search-ico">' + ico('search', 15) + '</span>' +
+            '<input id="wordsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search Hanzi, Pinyin, meaning, notes...">' +
+            '<button type="button" id="wordsSearchClear" class="search-clear" aria-label="Clear search">' + ico('close', 13) + '</button>' +
           '</div>' +
-          '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px" id="wordsFilterBar"></div>' +
+          '<div id="wordsFilterBar" class="filter-rail" style="margin-bottom:8px"></div>' +
           '<div style="display:flex;justify-content:flex-end;align-items:center;gap:6px">' +
-            '<label for="wordsSortSel" class="mini">Sort:</label>' +
-            '<select id="wordsSortSel" style="width:auto;font-size:12px;padding:4px 8px">' +
+            '<label for="wordsSortSel" class="mini" style="font-size:11px;letter-spacing:0.3px;opacity:0.8">Sort</label>' +
+            '<select id="wordsSortSel" style="width:auto;font-size:12px;padding:4px 10px">' +
               '<option value="recent"' + (st.sort === 'recent' ? ' selected' : '') + '>Recent</option>' +
               '<option value="count"' + (st.sort === 'count' ? ' selected' : '') + '>Most Seen</option>' +
               '<option value="first"' + (st.sort === 'first' ? ' selected' : '') + '>First Added</option>' +
@@ -175,23 +182,24 @@
       const dupBadge = dups.length ? '<span class="tag tag-warn">Possible dup</span>' : '';
       const colBadge = w.collectionIds.length ? '<span class="tag">' + w.collectionIds.length + ' col</span>' : '';
       const preview = w.meaning || w.samplePlain || '';
-      return '<div class="card-item word-row" data-open-word="' + escA(w.headword) + '" style="cursor:pointer;' + (focused ? 'border-color:var(--gold);' : '') + '">' +
-        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
+      const sceneLabel = w.relatedScenes.length === 1 ? 'scene' : 'scenes';
+      return '<div class="card-item word-row" data-open-word="' + escA(w.headword) + '" style="cursor:pointer;padding:12px 14px;' + (focused ? 'border-color:var(--gold);' : '') + '">' +
+        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">' +
           '<div style="min-width:0;flex:1">' +
-            '<div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">' +
-              '<strong style="font-size:19px;color:var(--gold2)">' + escH(w.headword) + '</strong>' +
-              (w.pinyinHtml ? '<span style="font-size:13px">' + w.pinyinHtml + '</span>' : '') +
+            '<div style="display:flex;align-items:baseline;gap:9px;flex-wrap:wrap">' +
+              '<strong style="font-family:var(--font-hanzi);font-size:21px;font-weight:750;color:var(--gold2);line-height:1.2;letter-spacing:0.01em">' + escH(w.headword) + '</strong>' +
+              (w.pinyinHtml ? '<span style="font-size:13.5px;line-height:1.25">' + w.pinyinHtml + '</span>' : '') +
             '</div>' +
-            (preview ? '<div class="mini" style="margin-top:3px">' + escH(preview) + '</div>' : '') +
-            (w.notes ? '<div class="mini" style="margin-top:2px;color:var(--jade);font-style:italic">' + escH(w.notes.slice(0, 90)) + '</div>' : '') +
+            (preview ? '<div class="mini" style="margin-top:4px;font-size:13px;line-height:1.38;color:var(--text);opacity:0.86">' + escH(preview) + '</div>' : '') +
+            (w.notes ? '<div class="mini" style="margin-top:3px;color:var(--jade);font-style:italic;line-height:1.35">' + escH(w.notes.slice(0, 90)) + '</div>' : '') +
           '</div>' +
-          '<div style="text-align:right;flex-shrink:0">' +
+          '<div style="text-align:right;flex-shrink:0;display:flex;flex-direction:column;align-items:flex-end;gap:5px;padding-top:1px">' +
             statusBadgeHtml(w.status) +
-            '<div class="mini" style="margin-top:4px">' + w.encounterCount + '× • ' + w.relatedScenes.length + ' scene(s)</div>' +
+            '<div class="mini" style="font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap">' + w.encounterCount + '× · ' + w.relatedScenes.length + ' ' + sceneLabel + '</div>' +
           '</div>' +
         '</div>' +
         ((aliasBadge || dupBadge || colBadge)
-          ? '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">' + aliasBadge + dupBadge + colBadge + '</div>'
+          ? '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,0.06)">' + aliasBadge + dupBadge + colBadge + '</div>'
           : '') +
       '</div>';
     }).join('');
@@ -374,24 +382,24 @@
 
     ov.innerHTML =
       '<div class="overlay-head">' +
-        '<button type="button" class="btn btn-ghost btn-sm" onclick="window._handleAndroidBack()">← Back</button>' +
-        '<strong style="color:var(--gold2);font-size:17px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escH(w.headword) + '</strong>' +
-        '<div style="display:flex;gap:5px;flex-shrink:0">' +
-          '<button type="button" class="btn btn-ghost btn-xs" data-speak="' + escA(w.headword) + '" aria-label="Speak word">🔊</button>' +
-          '<button type="button" id="wdCopyBtn" class="btn btn-ghost btn-xs" aria-label="Copy word">📋</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" onclick="window._handleAndroidBack()">' + ico('back', 15) + '<span>Back</span></button>' +
+        '<strong style="font-family:var(--font-hanzi);color:var(--gold2);font-size:17px;font-weight:750;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escH(w.headword) + '</strong>' +
+        '<div style="display:flex;gap:6px;flex-shrink:0;align-items:center">' +
+          '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-speak="' + escA(w.headword) + '" aria-label="Speak word">' + ico('volume', 16) + '</button>' +
+          '<button type="button" id="wdCopyBtn" class="btn btn-ghost btn-icon btn-sm" aria-label="Copy word">' + ico('copy', 15) + '</button>' +
         '</div>' +
       '</div>' +
-      '<div class="wrap" style="padding-top:10px;padding-bottom:36px">' +
+      '<div class="wrap" style="padding-top:12px;padding-bottom:36px">' +
 
-        '<div class="card">' +
-          '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px">' +
-            '<div>' +
-              '<div style="font-size:28px;font-weight:800;color:var(--gold2);line-height:1.15">' + escH(w.headword) + '</div>' +
-              '<div style="font-size:16px;margin-top:4px">' + (w.pinyinHtml || '<span class="mini">No Pinyin</span>') + '</div>' +
+        '<div class="card hero-card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px">' +
+            '<div style="min-width:0;flex:1">' +
+              '<div style="font-family:var(--font-hanzi);font-size:34px;font-weight:750;letter-spacing:0.02em;color:var(--gold2);line-height:1.15;word-break:break-word">' + escH(w.headword) + '</div>' +
+              '<div style="font-size:16.5px;margin-top:5px;line-height:1.3">' + (w.pinyinHtml || '<span class="mini">No Pinyin</span>') + '</div>' +
             '</div>' +
-            '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">' +
+            '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:7px;flex-shrink:0;padding-top:2px">' +
               statusBadgeHtml(w.status) +
-              '<a class="chip-link" href="' + escA(plecoUrl) + '" style="text-decoration:none;font-size:11px;padding:3px 9px">Pleco ↗</a>' +
+              '<a class="chip-link" href="' + escA(plecoUrl) + '" style="display:inline-flex;align-items:center;gap:4px;text-decoration:none;font-size:11px;font-weight:700;padding:4px 9px;white-space:nowrap"><span>Pleco</span>' + ico('ext', 11) + '</a>' +
             '</div>' +
           '</div>' +
           '<div class="lbl" style="margin-bottom:6px">Familiarity Status</div>' +
@@ -400,26 +408,26 @@
               '<button type="button" class="btn ' + (w.status === stKey ? 'btn-gold' : 'btn-ghost') + ' btn-xs" data-wd-status="' + stKey + '">' + escH(S().WORD_STATUS_LABELS[stKey]) + '</button>'
             ).join('') +
           '</div>' +
-          '<div class="stat-grid" style="margin-top:10px">' +
-            '<div class="stat-box"><div class="stat-num">' + w.encounterCount + '</div><div class="stat-lbl">Encounters</div></div>' +
-            '<div class="stat-box"><div class="stat-num">' + w.relatedScenes.length + '</div><div class="stat-lbl">Scenes</div></div>' +
-            '<div class="stat-box"><div class="stat-num" style="font-size:12px">' + escH(S().fmtDate(w.firstSeen)) + '</div><div class="stat-lbl">First Seen</div></div>' +
-            '<div class="stat-box"><div class="stat-num" style="font-size:12px">' + escH(S().fmtDate(w.lastSeen)) + '</div><div class="stat-lbl">Last Seen</div></div>' +
+          '<div class="stat-grid" style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(212,175,106,0.16);gap:4px">' +
+            '<div class="stat-box" style="border:none;background:transparent;box-shadow:none;padding:4px 2px;cursor:default"><div class="stat-num" style="font-variant-numeric:tabular-nums">' + w.encounterCount + '</div><div class="stat-lbl">Encounters</div></div>' +
+            '<div class="stat-box" style="border:none;background:transparent;box-shadow:none;padding:4px 2px;cursor:default"><div class="stat-num" style="font-variant-numeric:tabular-nums">' + w.relatedScenes.length + '</div><div class="stat-lbl">Scenes</div></div>' +
+            '<div class="stat-box" style="border:none;background:transparent;box-shadow:none;padding:4px 2px;cursor:default"><div class="stat-num" style="font-size:12px;font-weight:650;color:var(--text);opacity:0.86;line-height:1.4;min-height:22px;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums">' + escH(S().fmtDate(w.firstSeen)) + '</div><div class="stat-lbl">First Seen</div></div>' +
+            '<div class="stat-box" style="border:none;background:transparent;box-shadow:none;padding:4px 2px;cursor:default"><div class="stat-num" style="font-size:12px;font-weight:650;color:var(--text);opacity:0.86;line-height:1.4;min-height:22px;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums">' + escH(S().fmtDate(w.lastSeen)) + '</div><div class="stat-lbl">Last Seen</div></div>' +
           '</div>' +
-          (w.archivedEncounterCount ? '<div class="mini" style="margin-top:6px">+' + w.archivedEncounterCount + ' encounter(s) in archived scenes.</div>' : '') +
+          (w.archivedEncounterCount ? '<div class="mini" style="margin-top:8px;font-variant-numeric:tabular-nums">+' + w.archivedEncounterCount + ' encounter(s) in archived scenes.</div>' : '') +
         '</div>' +
 
         '<div class="card">' +
           '<div class="lbl">Edit Word &amp; Personal Notes</div>' +
-          '<label for="wdPinyinIn" class="mini" style="display:block;margin-bottom:3px">Pinyin</label>' +
-          '<div style="display:flex;gap:6px;margin-bottom:8px">' +
+          '<label for="wdPinyinIn" class="mini" style="display:block;margin-bottom:4px;font-size:11px">Pinyin</label>' +
+          '<div style="display:flex;gap:6px;margin-bottom:10px">' +
             '<input id="wdPinyinIn" type="text" value="' + escA(w.customPinyin || w.pinyin || '') + '" placeholder="e.g. zháo jí" style="flex:1">' +
             '<button type="button" id="wdAutoPyBtn" class="btn btn-ghost btn-sm">Auto</button>' +
           '</div>' +
-          '<label for="wdMeaningIn" class="mini" style="display:block;margin-bottom:3px">Meaning</label>' +
-          '<input id="wdMeaningIn" type="text" value="' + escA(w.customMeaning || '') + '" placeholder="' + escA(w.sampleMeaning || 'Custom meaning / gloss...') + '" style="margin-bottom:8px">' +
-          '<label for="wdNotesIn" class="mini" style="display:block;margin-bottom:3px">Personal Notes</label>' +
-          '<textarea id="wdNotesIn" rows="3" placeholder="Usage nuances, collocations, mnemonic..." style="margin-bottom:8px">' + escH(w.notes || '') + '</textarea>' +
+          '<label for="wdMeaningIn" class="mini" style="display:block;margin-bottom:4px;font-size:11px">Meaning</label>' +
+          '<input id="wdMeaningIn" type="text" value="' + escA(w.customMeaning || '') + '" placeholder="' + escA(w.sampleMeaning || 'Custom meaning / gloss...') + '" style="margin-bottom:10px">' +
+          '<label for="wdNotesIn" class="mini" style="display:block;margin-bottom:4px;font-size:11px">Personal Notes</label>' +
+          '<textarea id="wdNotesIn" rows="3" placeholder="Usage nuances, collocations, mnemonic..." style="margin-bottom:10px">' + escH(w.notes || '') + '</textarea>' +
           '<div class="row-gap" style="margin-top:0">' +
             '<button type="button" id="wdSaveBtn" class="btn btn-gold btn-sm" style="flex:1">Save Word</button>' +
             (w.encounterCount === 0 && w.hasUserMeta ? '<button type="button" id="wdDeleteMetaBtn" class="btn btn-danger btn-sm">Remove Entry</button>' : '') +
@@ -427,31 +435,31 @@
         '</div>' +
 
         '<div class="card">' +
-          '<div class="lbl">Collections <span>' + w.collectionIds.length + ' assigned</span></div>' +
+          '<div class="lbl">Collections <span style="font-variant-numeric:tabular-nums">' + w.collectionIds.length + ' assigned</span></div>' +
           (cols.length
-            ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">' + cols.map(c =>
-                '<button type="button" class="btn ' + (colSet.has(c.id) ? 'btn-jade' : 'btn-ghost') + ' btn-xs" data-toggle-col="' + escA(c.id) + '">' + (colSet.has(c.id) ? '✓ ' : '+ ') + escH(c.name) + '</button>'
+            ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">' + cols.map(c =>
+                '<button type="button" class="btn ' + (colSet.has(c.id) ? 'btn-jade' : 'btn-ghost') + ' btn-xs" data-toggle-col="' + escA(c.id) + '" style="gap:4px">' + (colSet.has(c.id) ? ico('check', 12) : ico('plus', 12)) + '<span>' + escH(c.name) + '</span></button>'
               ).join('') + '</div>'
-            : '<div class="mini" style="margin-bottom:8px">No custom collections yet. Create one below.</div>') +
+            : '<div class="mini" style="margin-bottom:10px">No custom collections yet. Create one below.</div>') +
           '<div style="display:flex;gap:6px">' +
             '<input id="wdNewColIn" type="text" placeholder="New collection name..." style="flex:1">' +
-            '<button type="button" id="wdAddColBtn" class="btn btn-ghost btn-sm">+ Add</button>' +
+            '<button type="button" id="wdAddColBtn" class="btn btn-ghost btn-sm">' + ico('plus', 13) + '<span>Add</span></button>' +
           '</div>' +
         '</div>' +
 
         '<div class="card">' +
-          '<div class="lbl">Duplicates &amp; Merge <span>' + w.aliases.length + ' merged</span></div>' +
+          '<div class="lbl">Duplicates &amp; Merge <span style="font-variant-numeric:tabular-nums">' + w.aliases.length + ' merged</span></div>' +
           (w.aliases.length
-            ? '<div style="margin-bottom:10px"><div class="mini" style="margin-bottom:4px">Merged variants (tap Unmerge to restore):</div><div style="display:flex;flex-wrap:wrap;gap:6px">' +
+            ? '<div style="margin-bottom:10px"><div class="mini" style="margin-bottom:5px">Merged variants (tap Unmerge to restore):</div><div style="display:flex;flex-wrap:wrap;gap:6px">' +
               w.aliases.map(a =>
-                '<span class="alias-pill"><b>' + escH(a) + '</b> <button type="button" class="btn btn-ghost btn-xs" data-unmerge-alias="' + escA(a) + '">Unmerge</button></span>'
+                '<span class="alias-pill"><b style="font-family:var(--font-hanzi)">' + escH(a) + '</b> <button type="button" class="btn btn-ghost btn-xs" data-unmerge-alias="' + escA(a) + '">Unmerge</button></span>'
               ).join('') + '</div></div>'
             : '') +
           (dupCandidates.length
             ? '<div style="margin-bottom:10px"><div class="mini" style="margin-bottom:4px">Suggested duplicates:</div>' +
               dupCandidates.map(d =>
                 '<div class="sent-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:default">' +
-                  '<div><b>' + escH(d.word) + '</b> <span class="mini">• ' + escH(d.reason) + '</span></div>' +
+                  '<div><b style="font-family:var(--font-hanzi)">' + escH(d.word) + '</b> <span class="mini">· ' + escH(d.reason) + '</span></div>' +
                   '<button type="button" class="btn btn-jade btn-xs" data-merge-source="' + escA(d.word) + '">Merge</button>' +
                 '</div>'
               ).join('') + '</div>'
@@ -468,19 +476,19 @@
         '</div>' +
 
         '<div class="card">' +
-          '<div class="lbl">Related Sentences <span>' + w.relatedSentences.length + '</span></div>' +
+          '<div class="lbl">Related Sentences <span style="font-variant-numeric:tabular-nums">' + w.relatedSentences.length + '</span></div>' +
           (w.relatedSentences.length
             ? w.relatedSentences.map(s =>
                 '<div class="sent-row" style="cursor:default">' +
-                  '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
+                  '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">' +
                     '<div style="flex:1;min-width:0;cursor:pointer" data-open-scene="' + escA(s.sceneId) + '">' +
-                      '<div style="font-size:16px;font-weight:700;line-height:1.4">' + s.revealHtml + '</div>' +
-                      (s.pinyinHtml ? '<div style="font-size:12px;margin-top:2px">' + s.pinyinHtml + '</div>' : '') +
-                      '<div class="mini" style="margin-top:3px">' + escH(s.sceneTitle) + (s.matchedForm !== w.headword ? ' • matched "' + escH(s.matchedForm) + '"' : '') + (s.hint ? ' • ' + escH(s.hint) : '') + '</div>' +
+                      '<div style="font-family:var(--font-hanzi);font-size:16.5px;font-weight:700;line-height:1.45">' + s.revealHtml + '</div>' +
+                      (s.pinyinHtml ? '<div style="font-size:12.5px;margin-top:3px">' + s.pinyinHtml + '</div>' : '') +
+                      '<div class="mini" style="margin-top:4px">' + escH(s.sceneTitle) + (s.matchedForm !== w.headword ? ' · matched "' + escH(s.matchedForm) + '"' : '') + (s.hint ? ' · ' + escH(s.hint) : '') + '</div>' +
                     '</div>' +
-                    '<div style="display:flex;gap:4px;flex-shrink:0">' +
-                      '<button type="button" class="btn btn-ghost btn-xs" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">▶</button>' +
-                      '<button type="button" class="btn btn-ghost btn-xs" data-go-sentence="' + escA(s.sentenceId) + '" aria-label="Open sentence">↗</button>' +
+                    '<div style="display:flex;gap:5px;flex-shrink:0;align-items:center">' +
+                      '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('play', 13) + '</button>' +
+                      '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-go-sentence="' + escA(s.sentenceId) + '" aria-label="Open sentence">' + ico('ext', 13) + '</button>' +
                     '</div>' +
                   '</div>' +
                 '</div>'
@@ -489,11 +497,14 @@
         '</div>' +
 
         '<div class="card">' +
-          '<div class="lbl">Related Scenes <span>' + w.relatedScenes.length + '</span></div>' +
+          '<div class="lbl">Related Scenes <span style="font-variant-numeric:tabular-nums">' + w.relatedScenes.length + '</span></div>' +
           (w.relatedScenes.length
             ? '<div class="home-strip">' + w.relatedScenes.map(sc =>
-                '<div class="home-scene-tile" data-open-scene="' + escA(sc.id) + '">' +
-                  (sc.image ? '<img src="' + sc.image + '" alt="">' : '<div class="no-img">🖼️</div>') +
+                '<div class="home-scene-tile" data-open-scene="' + escA(sc.id) + '" style="position:relative">' +
+                  (sc.image
+                    ? '<img src="' + sc.image + '" alt="">'
+                    : '<div class="no-img" style="font-family:var(--font-hanzi);font-size:30px;font-weight:700;color:var(--gold2);opacity:0.72">' + escH(sceneFallbackChar(sc)) + '</div>') +
+                  '<div class="tile-scrim"></div>' +
                   '<div class="tile-cap">' + escH(sc._title) + '</div>' +
                 '</div>'
               ).join('') + '</div>'
