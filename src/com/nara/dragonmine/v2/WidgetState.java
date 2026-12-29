@@ -10,8 +10,10 @@ import android.content.SharedPreferences;
 import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
+import java.util.TimeZone;
 
 public class WidgetState {
     private static final String PREFS = "dragonmine_state";
@@ -22,6 +24,12 @@ public class WidgetState {
 
     public static String todayStr() {
         return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+    }
+
+    public static String yesterdayStr() {
+        Calendar cal = Calendar.getInstance();
+        cal.add(Calendar.DAY_OF_YEAR, -1);
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.getTime());
     }
 
     public static void updateFromJson(Context ctx, String jsonStr) {
@@ -62,7 +70,11 @@ public class WidgetState {
     }
 
     public static int getStreak(Context ctx) {
-        return prefs(ctx).getInt("streak", 0);
+        SharedPreferences p = prefs(ctx);
+        String last = p.getString("lastDate", "");
+        if (last == null || last.isEmpty()) return 0;
+        if (!todayStr().equals(last) && !yesterdayStr().equals(last)) return 0;
+        return Math.max(0, p.getInt("streak", 0));
     }
 
     public static int getQueuedCount(Context ctx) {
@@ -84,7 +96,12 @@ public class WidgetState {
         if (!en) return "Reminder: Off";
         int h = p.getInt("remHour", 20);
         int m = p.getInt("remMinute", 0);
-        return String.format(Locale.US, "Reminder: %02d:%02d WIB", h, m);
+        TimeZone tzObj = TimeZone.getDefault();
+        String tz = tzObj.getDisplayName(tzObj.inDaylightTime(new Date()), TimeZone.SHORT, Locale.US);
+        if (tz != null && !tz.isEmpty()) {
+            return String.format(Locale.US, "Reminder: %02d:%02d %s", h, m, tz);
+        }
+        return String.format(Locale.US, "Reminder: %02d:%02d", h, m);
     }
 
     public static PendingIntent actionIntent(Context ctx, String tab, int reqCode, String cardId) {

@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.IOException;
 
 public class ApkgFileProvider extends ContentProvider {
     public static final String AUTHORITY = "com.nara.dragonmine.v2.files";
@@ -25,6 +26,15 @@ public class ApkgFileProvider extends ContentProvider {
         }
         File exportsDir = new File(getContext().getFilesDir(), "exports");
         File file = new File(exportsDir, name);
+        try {
+            String dirCanon = exportsDir.getCanonicalPath();
+            String fileCanon = file.getCanonicalPath();
+            if (!fileCanon.startsWith(dirCanon + File.separator)) {
+                throw new FileNotFoundException("Invalid export path");
+            }
+        } catch (IOException e) {
+            throw new FileNotFoundException("Invalid export path");
+        }
         if (!file.isFile()) {
             throw new FileNotFoundException("Export not found");
         }
@@ -50,10 +60,23 @@ public class ApkgFileProvider extends ContentProvider {
 
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
-        MatrixCursor cursor = new MatrixCursor(new String[]{"_display_name", "_size"});
+        String[] cols = (projection != null && projection.length > 0)
+            ? projection
+            : new String[]{"_display_name", "_size"};
+        MatrixCursor cursor = new MatrixCursor(cols);
         try {
             File file = exportFile(uri);
-            cursor.addRow(new Object[]{file.getName(), file.length()});
+            Object[] row = new Object[cols.length];
+            for (int i = 0; i < cols.length; i++) {
+                if ("_display_name".equals(cols[i])) {
+                    row[i] = file.getName();
+                } else if ("_size".equals(cols[i])) {
+                    row[i] = file.length();
+                } else {
+                    row[i] = null;
+                }
+            }
+            cursor.addRow(row);
         } catch (FileNotFoundException ignored) {
         }
         return cursor;

@@ -19,6 +19,7 @@ public class ReminderReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (intent == null) return;
         if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
             SharedPreferences p = WidgetState.prefs(context);
             schedule(context, p.getInt("remHour", 20), p.getInt("remMinute", 0), p.getBoolean("remEnabled", true));
@@ -34,6 +35,7 @@ public class ReminderReceiver extends BroadcastReceiver {
 
     public static void schedule(Context ctx, int hour, int minute, boolean enabled) {
         WidgetState.saveReminder(ctx, hour, minute, enabled);
+        ensureChannel(ctx);
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
 
@@ -54,20 +56,25 @@ public class ReminderReceiver extends BroadcastReceiver {
         am.setInexactRepeating(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), AlarmManager.INTERVAL_DAY, pi);
     }
 
+    private static void ensureChannel(Context ctx) {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        try {
+            Class<?> chClass = Class.forName("android.app.NotificationChannel");
+            Constructor<?> ctor = chClass.getConstructor(String.class, CharSequence.class, int.class);
+            Object ch = ctor.newInstance(CHANNEL_ID, "DragonMine Daily Reminder", 3);
+            Method createCh = nm.getClass().getMethod("createNotificationChannel", chClass);
+            createCh.invoke(nm, ch);
+        } catch (Exception ignored) {
+        }
+    }
+
     private static void showNotification(Context ctx, int today, int goal) {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
-        if (Build.VERSION.SDK_INT >= 26) {
-            try {
-                Class<?> chClass = Class.forName("android.app.NotificationChannel");
-                Constructor<?> ctor = chClass.getConstructor(String.class, CharSequence.class, int.class);
-                Object ch = ctor.newInstance(CHANNEL_ID, "DragonMine Daily Reminder", 3);
-                Method createCh = nm.getClass().getMethod("createNotificationChannel", chClass);
-                createCh.invoke(nm, ch);
-            } catch (Exception ignored) {
-            }
-        }
+        ensureChannel(ctx);
 
         PendingIntent pi = WidgetState.actionIntent(ctx, "mine", 302, null);
         Notification.Builder b = new Notification.Builder(ctx)

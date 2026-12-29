@@ -9,6 +9,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -16,6 +17,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -32,6 +36,17 @@ public class ApkgBuilder {
     private static final long MODEL_DYN_ID = 1734620003001L;
     private static final String SEP = "\u001f";
     private static final Pattern SAFE_TAG = Pattern.compile("<span class=\"(?:blank|t[0-4](?: py-cloze)?|py-cloze(?: t[0-4])?)\">|<span style=\"color:#e2c685;text-decoration:underline\">|</span>|<br\\s*/?>");
+    private static final Pattern CLOZE_PATTERN = Pattern.compile("\\{\\{c([1-9][0-9]{0,2})::([^:}][^}]*)\\}\\}");
+    private static final Pattern EDGE_PUNCT_PATTERN = Pattern.compile("^[\\p{P}\\s]+|[\\p{P}\\s]+$");
+    private static final Object MEDIA_LOCK = new Object();
+    private static final Pattern MEDIA_REF_PATTERN = Pattern.compile("^media:([0-9a-f]{64}\\.(jpg|png|webp|gif))$");
+    private static final Pattern MEDIA_FILE_PATTERN = Pattern.compile("^dm_([0-9a-f]{64}\\.(jpg|png|webp|gif))$");
+    private static final Pattern MEDIA_TMP_PATTERN = Pattern.compile("^dm_med_[0-9A-Za-z_-]+\\.tmp$");
+    private static final long MEDIA_PRUNE_GRACE_MS = 60_000L;
+    private static final long MEDIA_TMP_PRUNE_MS = 3_600_000L;
+    private static final int MAX_MEDIA_DATA_URL_LEN = 11_000_000;
+    private static final long MAX_MEDIA_BYTES = 10_000_000L;
+    private static final long MAX_MEDIA_PIXELS = 32_000_000L;
 
     public static File build(Context ctx, String payloadJson) throws Exception {
         if (payloadJson == null || payloadJson.length() > 33554432) {
@@ -73,12 +88,12 @@ public class ApkgBuilder {
             for (int i = 0; i < cards.length(); i++) {
                 JSONObject card = cards.getJSONObject(i);
                 String cardId = card.getString("id");
-                String imgDataUrl = card.optString("image", "");
-                String imgTag = addImage(imgDataUrl, workDir, mediaMap, mediaFiles);
-                String backImgDataUrl = card.optString("backImage", "");
+                String imgDataUrl = card.isNull("image") ? "" : card.optString("image", "");
+                String imgTag = addImage(ctx, imgDataUrl, workDir, mediaMap, mediaFiles);
+                String backImgDataUrl = card.isNull("backImage") ? "" : card.optString("backImage", "");
                 String backImgTag = (backImgDataUrl.isEmpty() || backImgDataUrl.equals(imgDataUrl))
                     ? imgTag
-                    : addImage(backImgDataUrl, workDir, mediaMap, mediaFiles);
+                    : addImage(ctx, backImgDataUrl, workDir, mediaMap, mediaFiles);
 
                 String meaning = escHtml(card.optString("meaning", ""));
                 String hmm = escHtml(card.optString("hmm", ""));
@@ -102,10 +117,15 @@ public class ApkgBuilder {
                 } else {
                     for (int s = 0; s < sentences.length(); s++) {
                         JSONObject sent = sentences.getJSONObject(s);
-                        String clozeText = escHtml(sent.optString("ankiCloze", ""));
-                        String plain = sent.optString("plain", "");
-                        String targetWord = sent.optString("targetWord", "");
-                        String contextMode = card.optString("contextMode", storyContext ? "front" : "off");
+                        String rawAnkiCloze = sent.optString("ankiCloze", "");
+                        String clozeText = escHtml(rawAnkiCloze);
+                        TreeSet<Integer> ords = clozeOrdinals(clozeText);
+                        String plain = sent.optString("plain", "").trim();
+                        String targetWord = sent.optString("targetWord", "").trim();
+                        String rawCtx = card.isNull("contextMode") ? "" : card.optString("contextMode", "").trim();
+                        String contextMode = ("off".equals(rawCtx) || "front".equals(rawCtx) || "back".equals(rawCtx))
+                            ? rawCtx
+                            : (storyContext ? "front" : "off");
                         String backContext = "";
 
                         if (!"off".equals(contextMode) && sentences.length() > 1) {
@@ -117,19 +137,18 @@ public class ApkgBuilder {
                                 }
                             }
                             if (!others.isEmpty()) {
+                                Pattern maskPattern = "front".equals(contextMode)
+                                    ? buildMaskPattern(targetWord, rawAnkiCloze)
+                                    : null;
                                 StringBuilder ctxSb = new StringBuilder("<div style='font-size:15px;color:#8fa699;margin-top:8px;line-height:1.45'>");
                                 int idx = 0;
                                 for (String other : others) {
                                     if (idx++ > 0) ctxSb.append("<br>");
                                     String line = other;
-                                    if ("front".equals(contextMode) && !targetWord.isEmpty()) {
-                                        for (String tok : targetWord.split("\\s+")) {
-                                            if (!tok.isEmpty()) {
-                                                line = line.replace(tok, "[...]");
-                                            }
-                                        }
+                                    if (maskPattern != null) {
+                                        line = maskPattern.matcher(line).replaceAll(Matcher.quoteReplacement("[...]"));
                                     }
-                                    ctxSb.append(escHtml(line));
+                                    ctxSb.append(escHtml(line).replace("{", "&#123;").replace("}", "&#125;"));
                                 }
                                 ctxSb.append("</div>");
                                 if ("back".equals(contextMode)) {
@@ -157,11 +176,11 @@ public class ApkgBuilder {
                             + backContext;
 
                         long nid = nowMs + noteSeq++;
-                        if (clozeOrdinals(clozeText).isEmpty()) {
+                        if (ords.isEmpty()) {
                             throw new IllegalArgumentException("A sentence is missing its cloze: " + plain);
                         }
                         insertNote(db, nid, guid("cloze", cardId, sent.getString("id")), MODEL_CLOZE_ID, nowSec, flds, plain);
-                        for (int ord : clozeOrdinals(clozeText)) {
+                        for (int ord : ords) {
                             insertCard(db, nowMs + cardSeq++, nid, DECK_ID, ord, nowSec, dueCounter++);
                         }
                     }
@@ -201,32 +220,276 @@ public class ApkgBuilder {
         }
     }
 
-    private static String addImage(String dataUrl, File workDir, JSONObject mediaMap, List<File> mediaFiles) throws Exception {
-        if (dataUrl.isEmpty()) return "";
+    static File getMediaDir(Context ctx) {
+        return new File(ctx.getFilesDir(), "media");
+    }
+
+    static File resolveMediaFile(Context ctx, String refOrName) {
+        if (ctx == null || refOrName == null) return null;
+        String diskName;
+        Matcher rm = MEDIA_REF_PATTERN.matcher(refOrName);
+        if (rm.matches()) {
+            diskName = "dm_" + rm.group(1);
+        } else if (MEDIA_FILE_PATTERN.matcher(refOrName).matches()) {
+            diskName = refOrName;
+        } else {
+            return null;
+        }
+        try {
+            File dir = getMediaDir(ctx);
+            String dirCanon = dir.getCanonicalPath();
+            File target = new File(dir, diskName);
+            String targetCanon = target.getCanonicalPath();
+            if (!targetCanon.startsWith(dirCanon + File.separator)) {
+                return null;
+            }
+            return target;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    static String mimeForMediaExt(String name) {
+        if (name == null) return null;
+        if (name.endsWith(".jpg")) return "image/jpeg";
+        if (name.endsWith(".png")) return "image/png";
+        if (name.endsWith(".webp")) return "image/webp";
+        if (name.endsWith(".gif")) return "image/gif";
+        return null;
+    }
+
+    static FileInputStream openMediaInputStream(Context ctx, String refOrName) {
+        synchronized (MEDIA_LOCK) {
+            File f = resolveMediaFile(ctx, refOrName);
+            if (f == null || !f.isFile() || f.length() <= 0) {
+                return null;
+            }
+            try {
+                return new FileInputStream(f);
+            } catch (IOException e) {
+                return null;
+            }
+        }
+    }
+
+    static String[] saveMediaFromDataUrl(Context ctx, String dataUrl) throws Exception {
+        if (ctx == null) {
+            throw new IllegalArgumentException("Missing context");
+        }
+        if (dataUrl == null || dataUrl.isEmpty()) {
+            throw new IllegalArgumentException("Empty image data");
+        }
         int comma = dataUrl.indexOf(',');
-        if (comma < 0 || comma > 40 || dataUrl.length() > 11000000) {
-            throw new IllegalArgumentException("Image exceeds export limits or has an invalid header");
+        if (comma < 0 || comma > 40 || dataUrl.length() > MAX_MEDIA_DATA_URL_LEN) {
+            throw new IllegalArgumentException("Image exceeds limits or has an invalid header");
         }
         String header = dataUrl.substring(0, comma).replace("image/jpg;", "image/jpeg;");
         if (!header.matches("data:image/(jpeg|png|webp|gif);base64")) {
             throw new IllegalArgumentException("Unsupported image format");
         }
+        String expectedMime = header.substring(5, header.length() - 7);
         byte[] bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT);
+        if (bytes.length == 0 || bytes.length > MAX_MEDIA_BYTES) {
+            throw new IllegalArgumentException("Invalid image size");
+        }
+        String ext = validateImageBytes(bytes, expectedMime);
+        String name = sha256Hex(bytes) + "." + ext;
+        String ref = "media:" + name;
+        String diskName = "dm_" + name;
+
+        synchronized (MEDIA_LOCK) {
+            File dir = getMediaDir(ctx);
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                throw new IOException("Cannot create media directory");
+            }
+            File target = resolveMediaFile(ctx, diskName);
+            if (target == null) {
+                throw new IOException("Invalid media target path");
+            }
+            if (target.isFile() && target.length() > 0) {
+                target.setLastModified(System.currentTimeMillis());
+                return new String[]{ ref, String.valueOf(target.length()) };
+            }
+            File tmp = File.createTempFile("dm_med_", ".tmp", dir);
+            boolean renamed = false;
+            try {
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                if (target.exists() && target.length() == 0) {
+                    target.delete();
+                }
+                if (tmp.renameTo(target)) {
+                    renamed = true;
+                } else if (target.isFile() && target.length() > 0) {
+                    target.setLastModified(System.currentTimeMillis());
+                    return new String[]{ ref, String.valueOf(target.length()) };
+                } else {
+                    throw new IOException("Cannot finalize media file");
+                }
+            } finally {
+                if (!renamed) {
+                    tmp.delete();
+                }
+            }
+            return new String[]{ ref, String.valueOf(bytes.length) };
+        }
+    }
+
+    static int pruneUnusedMedia(Context ctx, String keepJsonArray) {
+        if (ctx == null || keepJsonArray == null || keepJsonArray.isEmpty() || keepJsonArray.length() > 16_000_000) {
+            return 0;
+        }
+        HashSet<String> keepDiskNames = new HashSet<>();
+        try {
+            JSONArray arr = new JSONArray(keepJsonArray);
+            for (int i = 0; i < arr.length(); i++) {
+                if (arr.isNull(i)) continue;
+                Object item = arr.opt(i);
+                if (!(item instanceof String)) continue;
+                String val = (String) item;
+                Matcher rm = MEDIA_REF_PATTERN.matcher(val);
+                if (rm.matches()) {
+                    keepDiskNames.add("dm_" + rm.group(1));
+                } else if (MEDIA_FILE_PATTERN.matcher(val).matches()) {
+                    keepDiskNames.add(val);
+                }
+            }
+        } catch (Exception e) {
+            return 0;
+        }
+        int deleted = 0;
+        long now = System.currentTimeMillis();
+        synchronized (MEDIA_LOCK) {
+            File dir = getMediaDir(ctx);
+            if (!dir.isDirectory()) return 0;
+            File[] files = dir.listFiles();
+            if (files == null) return 0;
+            String dirCanon;
+            try {
+                dirCanon = dir.getCanonicalPath() + File.separator;
+            } catch (IOException e) {
+                return 0;
+            }
+            for (File f : files) {
+                if (!f.isFile()) continue;
+                String fname = f.getName();
+                if (MEDIA_TMP_PATTERN.matcher(fname).matches()) {
+                    if (now - f.lastModified() <= MEDIA_TMP_PRUNE_MS) continue;
+                    try {
+                        if (!f.getCanonicalPath().startsWith(dirCanon)) continue;
+                    } catch (IOException e) {
+                        continue;
+                    }
+                    if (f.delete()) {
+                        deleted++;
+                    }
+                    continue;
+                }
+                if (!MEDIA_FILE_PATTERN.matcher(fname).matches()) continue;
+                if (keepDiskNames.contains(fname)) continue;
+                if (now - f.lastModified() <= MEDIA_PRUNE_GRACE_MS) continue;
+                try {
+                    if (!f.getCanonicalPath().startsWith(dirCanon)) continue;
+                } catch (IOException e) {
+                    continue;
+                }
+                if (f.delete()) {
+                    deleted++;
+                }
+            }
+        }
+        return deleted;
+    }
+
+    static long getMediaSize(Context ctx, String refOrName) {
+        synchronized (MEDIA_LOCK) {
+            File f = resolveMediaFile(ctx, refOrName);
+            return (f != null && f.isFile()) ? f.length() : 0L;
+        }
+    }
+
+    private static String validateImageBytes(byte[] bytes, String expectedMime) {
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
         if (opts.outWidth < 1 || opts.outHeight < 1
-            || (long) opts.outWidth * opts.outHeight > 32000000L
-            || !header.equals("data:" + opts.outMimeType + ";base64")) {
+            || (long) opts.outWidth * opts.outHeight > MAX_MEDIA_PIXELS
+            || opts.outMimeType == null
+            || !expectedMime.equals(opts.outMimeType)) {
             throw new IllegalArgumentException("Invalid image dimensions or type");
         }
-        String ext = opts.outMimeType.substring(6).replace("jpeg", "jpg");
-        StringBuilder hex = new StringBuilder();
+        return opts.outMimeType.substring(6).replace("jpeg", "jpg");
+    }
+
+    private static String sha256Hex(byte[] bytes) throws Exception {
+        StringBuilder hex = new StringBuilder(64);
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
         for (byte b : digest) {
             hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
         }
-        String fname = "dm_" + hex + "." + ext;
+        return hex.toString();
+    }
+
+    private static byte[] readAllBytesBounded(File file, long maxBytes) throws IOException {
+        long initLen = Math.min(file.length(), maxBytes);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(initLen > 0 && initLen <= Integer.MAX_VALUE ? (int) initLen : 8192);
+        byte[] buf = new byte[8192];
+        long total = 0;
+        try (BufferedInputStream bis = new BufferedInputStream(new FileInputStream(file))) {
+            int n;
+            while ((n = bis.read(buf)) > 0) {
+                total += n;
+                if (total > maxBytes) {
+                    throw new IllegalArgumentException("Media file exceeds export limits");
+                }
+                bos.write(buf, 0, n);
+            }
+        }
+        return bos.toByteArray();
+    }
+
+    private static String addImage(Context ctx, String imgRef, File workDir, JSONObject mediaMap, List<File> mediaFiles) throws Exception {
+        if (imgRef == null || imgRef.isEmpty()) return "";
+        byte[] bytes;
+        String expectedMime;
+        if (imgRef.startsWith("media:")) {
+            synchronized (MEDIA_LOCK) {
+                File f = resolveMediaFile(ctx, imgRef);
+                if (f == null || !f.isFile()) {
+                    throw new IllegalArgumentException("Referenced media file not found");
+                }
+                long len = f.length();
+                if (len <= 0 || len > MAX_MEDIA_BYTES) {
+                    throw new IllegalArgumentException("Media file exceeds export limits or is empty");
+                }
+                expectedMime = mimeForMediaExt(f.getName());
+                if (expectedMime == null) {
+                    throw new IllegalArgumentException("Unsupported image format");
+                }
+                bytes = readAllBytesBounded(f, MAX_MEDIA_BYTES);
+            }
+            if (bytes.length == 0) {
+                throw new IllegalArgumentException("Media file is empty");
+            }
+        } else {
+            int comma = imgRef.indexOf(',');
+            if (comma < 0 || comma > 40 || imgRef.length() > MAX_MEDIA_DATA_URL_LEN) {
+                throw new IllegalArgumentException("Image exceeds export limits or has an invalid header");
+            }
+            String header = imgRef.substring(0, comma).replace("image/jpg;", "image/jpeg;");
+            if (!header.matches("data:image/(jpeg|png|webp|gif);base64")) {
+                throw new IllegalArgumentException("Unsupported image format");
+            }
+            expectedMime = header.substring(5, header.length() - 7);
+            bytes = Base64.decode(imgRef.substring(comma + 1), Base64.DEFAULT);
+            if (bytes.length == 0 || bytes.length > MAX_MEDIA_BYTES) {
+                throw new IllegalArgumentException("Invalid image size");
+            }
+        }
+        String ext = validateImageBytes(bytes, expectedMime);
+        String fname = "dm_" + sha256Hex(bytes) + "." + ext;
         int count = mediaFiles.size();
         for (int i = 0; i < count; i++) {
             if (fname.equals(mediaMap.optString(String.valueOf(i)))) {
@@ -244,11 +507,67 @@ public class ApkgBuilder {
 
     static TreeSet<Integer> clozeOrdinals(String text) {
         TreeSet<Integer> ords = new TreeSet<>();
-        Matcher m = Pattern.compile("\\{\\{c([1-9][0-9]{0,2})::(?=.)[^}]*\\}\\}").matcher(text);
+        if (text == null || text.isEmpty()) return ords;
+        Matcher m = CLOZE_PATTERN.matcher(text);
         while (m.find()) {
             ords.add(Integer.parseInt(m.group(1)) - 1);
         }
         return ords;
+    }
+
+    static List<String> buildMaskTokens(String targetWord, String ankiCloze) {
+        LinkedHashSet<String> seenLower = new LinkedHashSet<>();
+        List<String> tokens = new ArrayList<>();
+        if (targetWord != null && !targetWord.trim().isEmpty()) {
+            for (String raw : targetWord.trim().split("\\s+")) {
+                addCleanMaskToken(raw, seenLower, tokens);
+            }
+        }
+        if (tokens.isEmpty() && ankiCloze != null && !ankiCloze.isEmpty()) {
+            Matcher m = CLOZE_PATTERN.matcher(ankiCloze);
+            while (m.find()) {
+                String body = m.group(2);
+                int sep = body.indexOf("::");
+                String ans = sep >= 0 ? body.substring(0, sep) : body;
+                addCleanMaskToken(ans, seenLower, tokens);
+            }
+        }
+        Collections.sort(tokens, new Comparator<String>() {
+            @Override
+            public int compare(String a, String b) {
+                return Integer.compare(b.length(), a.length());
+            }
+        });
+        return tokens;
+    }
+
+    private static void addCleanMaskToken(String raw, LinkedHashSet<String> seenLower, List<String> tokens) {
+        if (raw == null) return;
+        String cleaned = EDGE_PUNCT_PATTERN.matcher(raw).replaceAll("");
+        if (cleaned.isEmpty()) return;
+        String key = cleaned.toLowerCase(Locale.ROOT);
+        if (seenLower.add(key)) {
+            tokens.add(cleaned);
+        }
+    }
+
+    private static Pattern buildMaskPattern(String targetWord, String ankiCloze) {
+        List<String> tokens = buildMaskTokens(targetWord, ankiCloze);
+        if (tokens.isEmpty()) return null;
+        StringBuilder rx = new StringBuilder("(?:");
+        for (int i = 0; i < tokens.size(); i++) {
+            if (i > 0) rx.append('|');
+            rx.append(Pattern.quote(tokens.get(i)));
+        }
+        rx.append(')');
+        return Pattern.compile(rx.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    }
+
+    static String maskContextLine(String line, String targetWord, String ankiCloze) {
+        if (line == null || line.isEmpty()) return "";
+        Pattern p = buildMaskPattern(targetWord, ankiCloze);
+        if (p == null) return line;
+        return p.matcher(line).replaceAll(Matcher.quoteReplacement("[...]"));
     }
 
     static String guid(String mode, String cardId, String sentId) {
@@ -258,27 +577,69 @@ public class ApkgBuilder {
         return UUID.nameUUIDFromBytes(("com.nara.dragonmine/" + mode + "/" + cardId + "/" + sentId).getBytes(StandardCharsets.UTF_8)).toString();
     }
 
-    private static void pruneExports(File exportsDir) {
+    static void pruneExports(File exportsDir) {
         File[] files = exportsDir.listFiles();
         if (files == null) return;
         long cutoff = System.currentTimeMillis() - 1209600000L;
         for (File f : files) {
-            if (f.isFile() && f.lastModified() < cutoff && f.getName().matches("(?:DragonMine_[A-Za-z0-9_-]+\\.apkg|dm_[0-9]+\\.partial)")) {
+            if (f.isFile() && f.lastModified() < cutoff && f.getName().matches("(?:DragonMine_[A-Za-z0-9_-]+\\.apkg|DragonMine_backup_[A-Za-z0-9_-]+\\.json|dm_[0-9A-Za-z_-]+\\.partial|dm_bak_[0-9A-Za-z_-]+\\.tmp)")) {
                 f.delete();
             }
         }
     }
 
-    private static String safeMarkup(String s) {
+    private static String normalizeMarkupTag(String tok) {
+        if ("<span class=\"cloze-mark\">".equals(tok)
+                || "<span class=\"cloze-reveal\">".equals(tok)
+                || "<span class=\"target-ul\">".equals(tok)) {
+            return "<span style=\"color:#e2c685;text-decoration:underline\">";
+        }
+        if ("<span class=\"t5\">".equals(tok)) {
+            return "<span class=\"t0\">";
+        }
+        if ("<span class=\"t5 py-cloze\">".equals(tok)) {
+            return "<span class=\"t0 py-cloze\">";
+        }
+        if ("<span class=\"py-cloze t5\">".equals(tok)) {
+            return "<span class=\"py-cloze t0\">";
+        }
+        return tok;
+    }
+
+    static String safeMarkup(String s) {
+        if (s == null) return "";
         Pattern p = Pattern.compile("<[^>]*>|<");
         Matcher m = p.matcher(s.replace(SEP, " "));
         StringBuffer sb = new StringBuffer();
+        int openSpans = 0;
         while (m.find()) {
             String tok = m.group();
-            String rep = SAFE_TAG.matcher(tok).matches() ? tok : escHtml(tok);
+            String norm = normalizeMarkupTag(tok);
+            String rep;
+            if (SAFE_TAG.matcher(norm).matches()) {
+                if ("</span>".equals(norm)) {
+                    if (openSpans > 0) {
+                        openSpans--;
+                        rep = norm;
+                    } else {
+                        rep = escHtml(tok);
+                    }
+                } else if (norm.startsWith("<span")) {
+                    openSpans++;
+                    rep = norm;
+                } else {
+                    rep = norm;
+                }
+            } else {
+                rep = escHtml(tok);
+            }
             m.appendReplacement(sb, Matcher.quoteReplacement(rep));
         }
         m.appendTail(sb);
+        while (openSpans > 0) {
+            sb.append("</span>");
+            openSpans--;
+        }
         return sb.toString();
     }
 
@@ -344,7 +705,7 @@ public class ApkgBuilder {
         cTmpl.put("afmt", "<div class='sentence'>{{cloze:Text}}</div><hr id='answer'>{{#TargetWord}}<div class='spotlight'>{{TargetWord}} <a class='pleco' href='plecoapi://x-callback-url/s?q={{text:TargetWord}}'>&#x1F50D; Pleco</a></div>{{/TargetWord}}<div class='pinyin'>{{Pinyin}}</div><div id='dm-mean' class='meaning'>{{Meaning}}</div>{{#HMM}}<div class='hmm'>&#x1F3AC; {{HMM}}</div>{{/HMM}}<div class='scene-img'>{{BackImage}}</div>{{#BackContext}}{{BackContext}}{{/BackContext}}{{#WordTTS}}<div class='tts-word'>Word: {{tts zh_CN:WordTTS}}</div>{{/WordTTS}}{{#TTS}}<div class='tts'>Line: {{tts zh_CN:TTS}}</div>{{/TTS}}");
         cTmpl.put("bqfmt", "");
         cTmpl.put("bafmt", "");
-        cTmpl.put("did", "");
+        cTmpl.put("did", JSONObject.NULL);
         clozeModel.put("tmpls", new JSONArray().put(cTmpl));
 
         JSONObject dynModel = new JSONObject();
@@ -369,7 +730,7 @@ public class ApkgBuilder {
         dTmpl.put("afmt", "<div id='dm-raw' style='display:none'>{{SentencesJson}}</div><div id='dm-a' class='sentence'></div><div id='dm-spot' class='spotlight'></div><div id='dm-py' class='pinyin'></div><hr id='answer'><div id='dm-mean' class='meaning'>{{Meaning}}</div>{{#HMM}}<div class='hmm'>&#x1F3AC; {{HMM}}</div>{{/HMM}}<div class='scene-img'>{{BackImage}}</div>{{#TargetWord}}<div class='tts-word'>Word: {{tts zh_CN:TargetWord}}</div>{{/TargetWord}}{{#TTS}}<div class='tts'>Line: {{tts zh_CN:TTS}}</div>{{/TTS}}<script>(function(){try{var arr=JSON.parse(document.getElementById('dm-raw').textContent);var idx=parseInt(sessionStorage.getItem('dm_idx')||'0',10)%arr.length;document.getElementById('dm-a').innerHTML=arr[idx].revealHtml;document.getElementById('dm-py').innerHTML=arr[idx].pinyinHtml||'';if(arr[idx].hint){document.getElementById('dm-mean').textContent=arr[idx].hint;}var tw=arr[idx].targetWord||'';if(tw){var el=document.getElementById('dm-spot'),a=document.createElement('a');el.textContent=tw+' ';a.className='pleco';a.href='plecoapi://x-callback-url/s?q='+encodeURIComponent(tw.split(' ')[0]);a.textContent='🔍 Pleco';el.appendChild(a);}}catch(e){}})();</script>");
         dTmpl.put("bqfmt", "");
         dTmpl.put("bafmt", "");
-        dTmpl.put("did", "");
+        dTmpl.put("did", JSONObject.NULL);
         dynModel.put("tmpls", new JSONArray().put(dTmpl));
 
         JSONObject models = new JSONObject();

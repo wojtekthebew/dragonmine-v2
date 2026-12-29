@@ -15,7 +15,7 @@ const AAPT2 = path.join(SDK, 'build-tools', '35.0.0', 'aapt2');
 const D8 = path.join(SDK, 'cmdline-tools', 'latest', 'bin', 'd8');
 const ANDROID_JAR = path.join(SDK, 'platforms', 'android-34', 'android.jar');
 
-const JS_FILES = ['dm-icons.js', 'v2-store.js', 'v2-words.js', 'v2-shell.js', 'shot-editor.js', 'ocr-helper.js', 'pinyin_dict.js'];
+const JS_FILES = ['dm-icons.js', 'dm-media.js', 'v2-store.js', 'v2-words.js', 'v2-shell.js', 'shot-editor.js', 'ocr-helper.js', 'pinyin_dict.js'];
 const JAVA_FILES = [
   'ApkgBuilder.java',
   'ApkgFileProvider.java',
@@ -27,9 +27,23 @@ const JAVA_FILES = [
 ];
 
 let passed = 0;
+const asyncPending = [];
 function test(name, fn) {
   try {
-    fn();
+    const res = fn();
+    if (res && typeof res.then === 'function') {
+      asyncPending.push(
+        res.then(() => {
+          passed++;
+          console.log('  PASS:', name);
+        }, err => {
+          console.error('  FAIL:', name);
+          console.error('   ', err && err.stack ? err.stack : err);
+          process.exitCode = 1;
+        })
+      );
+      return;
+    }
     passed++;
     console.log('  PASS:', name);
   } catch (err) {
@@ -225,7 +239,7 @@ test('index.html asset refs exist, no speakLine/blurBox bugs, static HTML IDs un
 });
 
 test('UI files contain zero cartoon emoji slop', () => {
-  const uiFiles = ['index.html', 'dm-theme.css', 'dm-icons.js', 'v2-shell.js', 'v2-words.js', 'shot-editor.js'];
+  const uiFiles = ['index.html', 'dm-theme.css', 'dm-icons.js', 'dm-media.js', 'v2-shell.js', 'v2-words.js', 'shot-editor.js'];
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]|&#x1F[0-9A-Fa-f]+;/gu;
   const hits = [];
   for (const f of uiFiles) {
@@ -396,4 +410,5693 @@ test('index.html parseBackupPayload validates v1 and v2 (including localOnly un-
   assert.throws(() => sandbox.parseBackupPayload({ version: 1, cards: v2Payload.cards }), 'v1 backup must reject empty cloze');
 });
 
-console.log(`\nSummary: ${passed} passed, ${process.exitCode ? 'with failures' : '0 failed'}`);
+test('dm-media.js unit tests: bare VM safety, ref regex, resolveUrl, normalizeDataUrl, native bridge', async () => {
+  const mediaSrc = fs.readFileSync(path.join(WWW, 'dm-media.js'), 'utf8');
+  const bareSandbox = { console, Map, Set, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error };
+  vm.runInNewContext(mediaSrc, bareSandbox, { filename: 'dm-media.js' });
+  const M = bareSandbox.DM_MEDIA;
+  assert(M && typeof M.isMediaRef === 'function', 'DM_MEDIA must register in bare Node VM without window/indexedDB');
+  assert.strictEqual(M.hasNative(), false, 'hasNative must be false without AndroidBridge');
+
+  const shaA = 'a'.repeat(64);
+  const shaB = '0123456789abcdef'.repeat(4);
+  const validJpg = `media:${shaA}.jpg`;
+  const validPng = `media:${shaB}.png`;
+  const validWebp = `media:${shaA}.webp`;
+  const validGif = `media:${shaA}.gif`;
+  assert(M.isMediaRef(validJpg), 'valid jpg ref rejected');
+  assert(M.isMediaRef(validPng), 'valid png ref rejected');
+  assert(M.isMediaRef(validWebp), 'valid webp ref rejected');
+  assert(M.isMediaRef(validGif), 'valid gif ref rejected');
+  assert(!M.isMediaRef(`media:${'A'.repeat(64)}.jpg`), 'uppercase hex must be rejected');
+  assert(!M.isMediaRef(`media:${shaA}.svg`), 'svg extension must be rejected');
+  assert(!M.isMediaRef(`media:../${shaA}.jpg`), 'path traversal must be rejected');
+  assert(!M.isMediaRef(`media:${shaA}.jpg\n`), 'trailing newline must be rejected');
+  assert(!M.isMediaRef(`dm_${shaA}.jpg`), 'disk filename prefix must not pass isMediaRef');
+  assert(!M.isMediaRef(''), 'empty string must be rejected');
+  assert(!M.isMediaRef(null), 'null must be rejected');
+
+  // resolveUrl & resolveDataUrl passthrough & reject malformed/uppercase media: refs
+  assert.strictEqual(M.resolveUrl(''), '');
+  assert.strictEqual(M.resolveUrl('data:image/png;base64,AA=='), 'data:image/png;base64,AA==');
+  assert.strictEqual(M.resolveUrl('blob:http://127.0.0.1/abc'), 'blob:http://127.0.0.1/abc');
+  assert.strictEqual(M.resolveUrl('/__fixture__/scene.png'), '/__fixture__/scene.png');
+  assert.strictEqual(M.resolveUrl('https://example.com/a.png'), 'https://example.com/a.png');
+  assert.strictEqual(M.resolveUrl(validJpg), '', 'uncached media: ref must return empty string in browser mode');
+  assert.strictEqual(M.resolveUrl('media:../evil.jpg'), '', 'malformed media: ref must return empty string from resolveUrl');
+  assert.strictEqual(M.resolveUrl(`MEDIA:${shaA}.jpg`), '', 'uppercase MEDIA: ref must return empty string from resolveUrl');
+  assert.strictEqual(await M.resolveDataUrl('media:../evil.jpg'), '', 'malformed media: ref must return empty string from resolveDataUrl');
+  assert.strictEqual(await M.resolveDataUrl(`MEDIA:${shaA}.jpg`), '', 'uppercase MEDIA: ref must return empty string from resolveDataUrl');
+  assert.strictEqual(await M.resolveDataUrl('data:image/png;base64,AA=='), 'data:image/png;base64,AA==');
+
+  // normalizeDataUrl lowercases header, maps image/jpg -> image/jpeg, and enforces strict base64 length/padding
+  assert.strictEqual(M.normalizeDataUrl('DATA:IMAGE/JPG;BASE64,AA=='), 'data:image/jpeg;base64,AA==');
+  assert.strictEqual(M.normalizeDataUrl('Data:Image/PNG;Base64,QUJD'), 'data:image/png;base64,QUJD');
+  assert.strictEqual(M.normalizeDataUrl('data:image/svg+xml;base64,AA=='), '', 'SVG data URL must be rejected');
+  assert.strictEqual(M.normalizeDataUrl('data:image/png;base64,not valid!'), '', 'invalid base64 must be rejected');
+  assert.strictEqual(M.normalizeDataUrl('data:image/png;base64,A'), '', 'len % 4 === 1 base64 must be rejected');
+  assert.strictEqual(M.normalizeDataUrl('data:image/png;base64,AAAAA'), '', 'len % 4 === 1 base64 must be rejected');
+  assert.strictEqual(M.normalizeDataUrl('data:image/png;base64,AAA'), '', 'non-multiple-of-4 base64 must be rejected');
+  assert.strictEqual(M.normalizeDataUrl('data:image/png;base64,A='), '', 'bad padding base64 must be rejected');
+  assert.strictEqual(M.normalizeDataUrl('data:image/png;base64,A=AA'), '', 'misplaced padding base64 must be rejected');
+  assert.strictEqual(M.normalizeDataUrl('data:image/png;base64,AA==='), '', 'excess padding base64 must be rejected');
+
+  // gc(undefined) fails closed without deleting anything
+  assert.strictEqual(await M.gc(undefined), 0, 'gc(undefined) must return 0 without opening DB');
+
+  // Native bridge backend
+  let lastSavedDataUrl = '';
+  let lastPruneJson = '';
+  let pruneCalls = 0;
+  let failSave = false;
+  let mockSaveSize = 4096;
+  let mockGetSize = 4096;
+  let getSizeCalls = 0;
+  const mockLsMap = new Map();
+  let throwDraftSet = false;
+  const mockLs = {
+    getItem: k => mockLsMap.has(k) ? mockLsMap.get(k) : null,
+    setItem: (k, v) => {
+      if (throwDraftSet && k === 'dragonmine_draft_v2') throw new Error('QuotaExceededError');
+      mockLsMap.set(k, String(v));
+    }
+  };
+  const nativeSandbox = { console, Map, Set, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error, window: null, localStorage: mockLs };
+  nativeSandbox.window = nativeSandbox;
+  nativeSandbox.AndroidBridge = {
+    saveMedia: d => {
+      lastSavedDataUrl = d;
+      if (failSave) return JSON.stringify({ error: 'Disk full' });
+      return JSON.stringify({ ref: validJpg, sizeBytes: mockSaveSize });
+    },
+    getMediaSize: ref => { getSizeCalls++; return ref === validJpg ? mockGetSize : 0; },
+    pruneUnusedMedia: json => { pruneCalls++; lastPruneJson = json; return 2; }
+  };
+  vm.runInNewContext(mediaSrc, nativeSandbox, { filename: 'dm-media.js' });
+  const NM = nativeSandbox.DM_MEDIA;
+  assert.strictEqual(NM.hasNative(), true);
+  assert.strictEqual(NM.resolveUrl(validJpg), `https://appassets.local/media/dm_${shaA}.jpg`);
+  assert.strictEqual(await NM.gc(undefined), 0, 'native gc(undefined) must return 0');
+  assert.strictEqual(pruneCalls, 0, 'native gc(undefined) must not invoke pruneUnusedMedia');
+
+  // Sanitize Infinity, NaN, and negative sizeBytes in putDataUrl & getSizeBytes
+  for (const badSz of [Infinity, NaN, -42]) {
+    mockSaveSize = badSz;
+    mockGetSize = badSz;
+    const badSaved = await NM.putDataUrl('data:image/png;base64,AA==');
+    assert.strictEqual(badSaved.sizeBytes, 0, `putDataUrl must sanitize ${String(badSz)} to 0`);
+    assert.strictEqual(NM.getSizeBytes(validJpg), 0, `getSizeBytes must sanitize ${String(badSz)} to 0`);
+  }
+  mockSaveSize = 4096;
+  mockGetSize = 4096;
+
+  const saved = await NM.putDataUrl('DATA:IMAGE/JPG;BASE64,AA==');
+  assert.strictEqual(lastSavedDataUrl, 'data:image/jpeg;base64,AA==', 'native saveMedia must receive normalized lowercase jpeg header');
+  assert.strictEqual(saved.ref, validJpg);
+  assert.strictEqual(saved.url, `https://appassets.local/media/dm_${shaA}.jpg`);
+  assert.strictEqual(saved.sizeBytes, 4096);
+  const callsBeforeCache = getSizeCalls;
+  assert.strictEqual(NM.getSizeBytes(validJpg), 4096);
+  assert.strictEqual(getSizeCalls, callsBeforeCache, 'valid sizeBytes should be cached');
+  failSave = true;
+  await assert.rejects(() => NM.putDataUrl('data:image/png;base64,AA=='), /Disk full/);
+  failSave = false;
+
+  // migrateLocalStorage: writeCards returning false reports migratedCount===0 & failedCount>0
+  const dataPng = 'data:image/png;base64,AA==';
+  const cardsForMig = [{ id: 'mig_1', image: dataPng, backImage: '', sentences: [] }];
+  const failWriteRes = await NM.migrateLocalStorage(() => JSON.parse(JSON.stringify(cardsForMig)), () => false);
+  assert.strictEqual(failWriteRes.migratedCount, 0, 'failed writeCards must report migratedCount === 0');
+  assert.strictEqual(failWriteRes.failedCount, 1, 'failed writeCards must increment failedCount');
+  assert.strictEqual(failWriteRes.draftReplacement, null);
+
+  // migrateLocalStorage: draft migration returns draftReplacement; failing draft setItem increments failedCount
+  mockLsMap.set('dragonmine_draft_v2', JSON.stringify({ image: dataPng, backImage: '', meaning: 'hi' }));
+  throwDraftSet = true;
+  const failDraftRes = await NM.migrateLocalStorage(() => [], () => true);
+  assert.strictEqual(failDraftRes.migratedCount, 0, 'failed draft setItem must report migratedCount === 0');
+  assert.strictEqual(failDraftRes.failedCount, 1, 'failed draft setItem must increment failedCount');
+  assert.strictEqual(failDraftRes.draftReplacement, null);
+  throwDraftSet = false;
+  const okDraftRes = await NM.migrateLocalStorage(() => [], () => true);
+  assert.strictEqual(okDraftRes.migratedCount, 1);
+  assert.strictEqual(okDraftRes.failedCount, 0);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(okDraftRes.draftReplacement)), {
+    origImg: dataPng,
+    origBack: '',
+    nextImg: validJpg,
+    nextBack: ''
+  });
+  assert.strictEqual(JSON.parse(mockLsMap.get('dragonmine_draft_v2')).image, validJpg);
+
+  const deleted = await NM.gc(new Set([validPng, 'invalid']));
+  assert.strictEqual(deleted, 2);
+  assert.deepStrictEqual(JSON.parse(lastPruneJson), [validPng]);
+  const callsAfterGc = getSizeCalls;
+  mockGetSize = 0;
+  assert.strictEqual(NM.getSizeBytes(validJpg), 0, 'native gc must evict pruned ref from _sizeCache');
+  assert.strictEqual(getSizeCalls, callsAfterGc + 1);
+});
+
+test('v2-store.js Collections CRUD & restoreMineDraft (media: refs + default contextMode)', () => {
+  const storeSrc = fs.readFileSync(path.join(WWW, 'v2-store.js'), 'utf8');
+  const mem = new Map();
+  const ls = {
+    getItem: k => mem.has(k) ? mem.get(k) : null,
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: k => mem.delete(k)
+  };
+  const cardsData = [
+    {
+      id: 'sc_1',
+      createdAt: 1730000000000,
+      exported: false,
+      meaning: 'Test scene',
+      sentences: [{ id: 's_1', plain: '你好', pinyin: 'nǐ hǎo', targetWord: '你好', ankiCloze: '{{c1::你好}}' }]
+    }
+  ];
+  ls.setItem('dragonmine_cards_v1', JSON.stringify(cardsData));
+
+  const els = {
+    meaningInput: { value: '' },
+    hmmInput: { value: '' },
+    sceneContextSelect: { value: 'default' },
+    sceneFrontHintChk: { checked: false },
+    mineLocalOnlyChk: { checked: false }
+  };
+  let draftState = { currentImageData: '', currentBackImageData: '', sentenceSlots: [] };
+  const sandbox = {
+    window: null,
+    localStorage: ls,
+    document: { getElementById: id => els[id] || null },
+    console,
+    Date,
+    loadCards: () => JSON.parse(ls.getItem('dragonmine_cards_v1') || '[]'),
+    saveCards: c => { ls.setItem('dragonmine_cards_v1', JSON.stringify(c)); return true; },
+    autoPinyin: () => '',
+    colorPinyinHtml: p => p,
+    escHtml: s => String(s || ''),
+    toast: () => {},
+    freshId: () => 'id_' + Math.random().toString(36).slice(2, 8),
+    _getMineDraftVars: () => draftState,
+    _setMineDraftVars: d => {
+      if (d.currentImageData !== undefined) draftState.currentImageData = d.currentImageData;
+      if (d.currentBackImageData !== undefined) draftState.currentBackImageData = d.currentBackImageData;
+      if (Array.isArray(d.sentenceSlots)) draftState.sentenceSlots = d.sentenceSlots;
+    },
+    updateImagePreview: () => {},
+    renderSentences: () => {}
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(storeSrc, sandbox, { filename: 'v2-store.js' });
+  const DM2 = sandbox.DM2;
+  assert.strictEqual(DM2.SCHEMA_VERSION, 3, 'SCHEMA_VERSION must remain 3');
+
+  const c1 = DM2.createCollection('Chapter One');
+  const c2 = DM2.createCollection('Chapter Two');
+  assert.strictEqual(DM2.getCollectionById(c1.id).name, 'Chapter One');
+  assert.strictEqual(DM2.getCollectionById('missing_id'), null);
+
+  // createCollection caps names at 120 chars cleanly
+  const cCap = DM2.createCollection('Z'.repeat(150));
+  assert.strictEqual(cCap.name.length, 120, 'createCollection must cap name at 120 chars');
+
+  // renameCollection validations, non-string rejection, case-only rename, and >120-char self-no-op
+  assert.strictEqual(DM2.renameCollection(c1.id, '   ').ok, false);
+  assert.strictEqual(DM2.renameCollection(c1.id, 'chapter two').ok, false);
+  assert.strictEqual(DM2.renameCollection(c1.id, 123).ok, false, 'renameCollection must reject non-string newName');
+  assert.strictEqual(DM2.renameCollection([c1.id], 'Valid').ok, false, 'renameCollection must reject non-string colId');
+  assert.strictEqual(DM2.renameCollection(null, 'Valid').ok, false, 'renameCollection must reject null colId');
+  assert.strictEqual(DM2.renameCollection(c1.id, 'X'.repeat(121)).ok, false, 'renameCollection must reject >120-char new name');
+  assert.strictEqual(DM2.renameCollection(c1.id, 'Chapter One').ok, true);
+  assert.strictEqual(DM2.renameCollection(c1.id, 'chapter one').ok, true);
+  assert.strictEqual(DM2.getCollectionById(c1.id).name, 'chapter one');
+  assert.strictEqual(DM2.renameCollection(c1.id, '  Chapter 1  ').ok, true);
+  assert.strictEqual(DM2.getCollectionById(c1.id).name, 'Chapter 1');
+
+  const legacyLongName = 'L'.repeat(140);
+  const rawMeta = JSON.parse(ls.getItem('dragonmine_meta_v2'));
+  rawMeta.collections.push({ id: 'col_long', name: legacyLongName, description: '', tags: [], favorite: false, items: [], createdAt: 1, updatedAt: 1 });
+  ls.setItem('dragonmine_meta_v2', JSON.stringify(rawMeta));
+  assert.strictEqual(DM2.renameCollection('col_long', legacyLongName).ok, true, 'existing >120-char collection must allow self-no-op rename');
+
+  // removeCollectionItem explicit + idempotent + alias resolution
+  DM2.setWordMeta('你好', { notes: 'Greeting note', status: 'familiar' });
+  DM2.toggleCollectionItem(c1.id, 'word', '你好');
+  DM2.toggleCollectionItem(c1.id, 'scene', 'sc_1');
+  assert.strictEqual(DM2.removeCollectionItem(c1.id, 'bogus', '你好').ok, false);
+  const rm1 = DM2.removeCollectionItem(c1.id, 'word', '你好');
+  assert.strictEqual(rm1.ok, true);
+  assert.strictEqual(rm1.removed, true);
+  const rm2 = DM2.removeCollectionItem(c1.id, 'word', '你好');
+  assert.strictEqual(rm2.ok, true);
+  assert.strictEqual(rm2.removed, false);
+  assert.strictEqual(DM2.getCollectionById(c1.id).items.length, 1);
+
+  // removeCollectionItem resolves merged alias to canonical headword
+  DM2.setWordMeta('你好', { aliases: ['妳好'] });
+  DM2.toggleCollectionItem(c1.id, 'word', '你好');
+  const rmAlias = DM2.removeCollectionItem(c1.id, 'word', '妳好');
+  assert.strictEqual(rmAlias.ok, true);
+  assert.strictEqual(rmAlias.removed, true);
+  assert.strictEqual(DM2.getCollectionById(c1.id).items.length, 1);
+
+  // removeCollectionItem removes imported unnormalized raw alias entries
+  const metaWithRawAlias = JSON.parse(ls.getItem('dragonmine_meta_v2'));
+  const c1Entry = metaWithRawAlias.collections.find(c => c.id === c1.id);
+  c1Entry.items.push({ type: 'word', id: '妳好', addedAt: 1 });
+  ls.setItem('dragonmine_meta_v2', JSON.stringify(metaWithRawAlias));
+  const rmRawAlias = DM2.removeCollectionItem(c1.id, 'word', '你好');
+  assert.strictEqual(rmRawAlias.ok, true);
+  assert.strictEqual(rmRawAlias.removed, true, 'removeCollectionItem must remove imported raw alias matching resolved headword');
+  assert.strictEqual(DM2.getCollectionById(c1.id).items.length, 1);
+
+  // deleteCollection preserves words and scenes
+  const delRes = DM2.deleteCollection(c1.id);
+  assert.strictEqual(delRes.ok, true);
+  assert.strictEqual(delRes.removedName, 'Chapter 1');
+  assert.strictEqual(delRes.itemCount, 1);
+  assert.strictEqual(DM2.getCollectionById(c1.id), null);
+  assert.strictEqual(DM2.deleteCollection(c1.id).ok, false);
+  assert.strictEqual(DM2.getWordMeta('你好').notes, 'Greeting note', 'deleting collection must preserve wordMeta');
+  assert.strictEqual(sandbox.loadCards().length, 1, 'deleting collection must preserve scenes');
+  assert.strictEqual(DM2.getCollectionById(c2.id).name, 'Chapter Two', 'other collections must stay intact');
+
+  // restoreMineDraft accepts valid media: refs & defaults contextMode to 'default'
+  const refFront = `media:${'b'.repeat(64)}.jpg`;
+  const refBack = `media:${'c'.repeat(64)}.png`;
+  ls.setItem('dragonmine_draft_v2', JSON.stringify({
+    image: refFront,
+    backImage: refBack,
+    meaning: 'Draft test',
+    contextMode: 'bogus',
+    slots: [{ text: '你好' }]
+  }));
+  assert.strictEqual(DM2.restoreMineDraft(), true);
+  assert.strictEqual(draftState.currentImageData, refFront);
+  assert.strictEqual(draftState.currentBackImageData, refBack);
+  assert.strictEqual(els.sceneContextSelect.value, 'default');
+
+  // Invalid media ref and SVG data URL are dropped cleanly; valid explicit contextMode restored
+  draftState = { currentImageData: '', currentBackImageData: '', sentenceSlots: [] };
+  ls.setItem('dragonmine_draft_v2', JSON.stringify({
+    image: 'media:../evil.jpg',
+    meaning: 'Bad img',
+    contextMode: 'back',
+    slots: [{ text: '你好' }]
+  }));
+  assert.strictEqual(DM2.restoreMineDraft(), true);
+  assert.strictEqual(draftState.currentImageData, '');
+  assert.strictEqual(els.sceneContextSelect.value, 'back');
+
+  draftState = { currentImageData: '', currentBackImageData: '', sentenceSlots: [] };
+  ls.setItem('dragonmine_draft_v2', JSON.stringify({
+    image: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    meaning: 'SVG img',
+    contextMode: 'default',
+    slots: [{ text: '你好' }]
+  }));
+  assert.strictEqual(DM2.restoreMineDraft(), true);
+  assert.strictEqual(draftState.currentImageData, '', 'restoreMineDraft must reject data:image/svg+xml;base64,...');
+});
+
+test('dm-media.js M2-i3 regressions', async () => {
+  const mediaSrc = fs.readFileSync(path.join(WWW, 'dm-media.js'), 'utf8');
+  const shaA = 'a'.repeat(64);
+  const shaB = '0123456789abcdef'.repeat(4);
+  const validJpg = `media:${shaA}.jpg`;
+  const validPng = `media:${shaB}.png`;
+  const dataPng = 'data:image/png;base64,AA==';
+
+  const bareSandbox = { console, Map, Set, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error, window: null };
+  bareSandbox.window = bareSandbox;
+  vm.runInNewContext(mediaSrc, bareSandbox, { filename: 'dm-media.js' });
+  const M = bareSandbox.DM_MEDIA;
+  for (const bad of ['  media:abc.jpg', `\tMEDIA:${shaA}.jpg`, `\nMEDIA:${shaA}.jpg`]) {
+    assert.strictEqual(M.resolveUrl(bad), '', `resolveUrl must return '' for ${JSON.stringify(bad)}`);
+    assert.strictEqual(await M.resolveDataUrl(bad), '', `resolveDataUrl must return '' for ${JSON.stringify(bad)}`);
+  }
+
+  let pruneCalls = 0;
+  let mockPruneReturn = 0;
+  const lsMap = new Map();
+  const ls = {
+    getItem: k => lsMap.has(k) ? lsMap.get(k) : null,
+    setItem: (k, v) => lsMap.set(k, String(v))
+  };
+  const nativeSandbox = { console, Map, Set, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error, window: null, localStorage: ls };
+  nativeSandbox.window = nativeSandbox;
+  nativeSandbox.AndroidBridge = {
+    saveMedia: () => JSON.stringify({ ref: validJpg, sizeBytes: 1024 }),
+    getMediaSize: () => 1024,
+    pruneUnusedMedia: () => { pruneCalls++; return mockPruneReturn; }
+  };
+  vm.runInNewContext(mediaSrc, nativeSandbox, { filename: 'dm-media.js' });
+  const NM = nativeSandbox.DM_MEDIA;
+
+  assert.strictEqual(await NM.gc(`media:${shaA}.jpg`), 0, 'gc must reject bare string iterable');
+  assert.strictEqual(await NM.gc(new Map([['a', validPng]])), 0, 'gc must reject Map iterable');
+  assert.strictEqual(await NM.gc({}), 0, 'gc must reject plain object');
+  assert.strictEqual(pruneCalls, 0, 'rejected gc inputs must not invoke pruneUnusedMedia');
+
+  mockPruneReturn = -5;
+  assert.strictEqual(await NM.gc([validPng]), 0, 'gc must clamp negative native return to 0');
+  assert.strictEqual(pruneCalls, 1);
+  mockPruneReturn = NaN;
+  assert.strictEqual(await NM.gc([validPng]), 0, 'gc must clamp NaN native return to 0');
+  mockPruneReturn = Infinity;
+  assert.strictEqual(await NM.gc([validPng]), 0, 'gc must clamp Infinity native return to 0');
+
+  let readCount = 0;
+  let saveCalled = false;
+  const nonArrRes = await NM.migrateLocalStorage(
+    () => (++readCount === 1 ? [{ id: 'c1', image: dataPng, backImage: '', sentences: [] }] : null),
+    () => { saveCalled = true; return true; }
+  );
+  assert.strictEqual(nonArrRes.migratedCount, 0);
+  assert.strictEqual(saveCalled, false, 'non-array re-read must not call saveCards');
+
+  lsMap.set('dragonmine_draft_v2', JSON.stringify({ image: dataPng, meaning: 'draft' }));
+  let draftSetCount = 0;
+  const origGet = ls.getItem;
+  ls.getItem = k => {
+    if (k === 'dragonmine_draft_v2' && ++draftSetCount >= 2) {
+      return JSON.stringify({ image: dataPng, backImage: '', meaning: 'draft edited' });
+    }
+    return origGet(k);
+  };
+  const draftRes = await NM.migrateLocalStorage(() => [], () => true);
+  ls.getItem = origGet;
+  assert.strictEqual(draftRes.migratedCount, 1, 'draft with undefined vs empty-string backImage must migrate');
+  assert.strictEqual(JSON.parse(lsMap.get('dragonmine_draft_v2')).image, validJpg);
+  assert.strictEqual(JSON.parse(lsMap.get('dragonmine_draft_v2')).backImage, '');
+
+  let unhandled = null;
+  const onUnhandled = err => { unhandled = err; };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await assert.rejects(() => NM.migrateLocalStorage(() => { throw new Error('boom'); }, () => true), /boom/);
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(unhandled, null, 'rejected migrateLocalStorage must not emit unhandledRejection');
+    const afterRes = await NM.migrateLocalStorage(() => [], () => true);
+    assert.strictEqual(afterRes.migratedCount, 0, '_migratingPromise must clear after rejection');
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled);
+  }
+});
+
+test('v2-store.js M2-i3 regressions', () => {
+  const storeSrc = fs.readFileSync(path.join(WWW, 'v2-store.js'), 'utf8');
+  const mem = new Map();
+  const ls = {
+    getItem: k => mem.has(k) ? mem.get(k) : null,
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: k => mem.delete(k)
+  };
+  const els = {
+    meaningInput: { value: '' },
+    hmmInput: { value: '' },
+    sceneContextSelect: { value: 'default' },
+    sceneFrontHintChk: { checked: false },
+    mineLocalOnlyChk: { checked: false }
+  };
+  let draftState = { currentImageData: '', currentBackImageData: '', sentenceSlots: [] };
+  const sandbox = {
+    window: null,
+    localStorage: ls,
+    document: { getElementById: id => els[id] || null },
+    console,
+    Date,
+    loadCards: () => [],
+    saveCards: () => true,
+    autoPinyin: () => '',
+    colorPinyinHtml: p => p,
+    escHtml: s => String(s || ''),
+    toast: () => {},
+    freshId: () => 'id_' + Math.random().toString(36).slice(2, 8),
+    _getMineDraftVars: () => draftState,
+    _setMineDraftVars: d => {
+      if (d.currentImageData !== undefined) draftState.currentImageData = d.currentImageData;
+      if (d.currentBackImageData !== undefined) draftState.currentBackImageData = d.currentBackImageData;
+      if (Array.isArray(d.sentenceSlots)) draftState.sentenceSlots = d.sentenceSlots;
+    },
+    updateImagePreview: () => {},
+    renderSentences: () => {}
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(storeSrc, sandbox, { filename: 'v2-store.js' });
+  const DM2 = sandbox.DM2;
+
+  const surCol = DM2.createCollection('𠮷'.repeat(125));
+  assert(surCol, 'surrogate collection must be created');
+  assert.strictEqual(Array.from(surCol.name).length, 120, 'createCollection must cap by codepoints (120)');
+  assert(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(surCol.name), 'no lone surrogate allowed');
+  assert.strictEqual(DM2.renameCollection(surCol.id, '𠮷'.repeat(120)).ok, true);
+  assert.strictEqual(DM2.renameCollection(surCol.id, '𠮷'.repeat(121)).ok, false);
+
+  assert.strictEqual(DM2.getCollectionById([surCol.id]), null);
+  assert.strictEqual(DM2.getCollectionById({ toString: () => surCol.id }), null);
+  assert.strictEqual(DM2.deleteCollection([surCol.id]).ok, false);
+  assert.strictEqual(DM2.deleteCollection({ toString: () => surCol.id }).ok, false);
+  assert(DM2.getCollectionById(surCol.id), 'collection must survive non-string deleteCollection calls');
+
+  const badImgs = [
+    'data:image/png;base64,',
+    'data:image/png;base64,AAA',
+    'data:image/png;base64,A=AA',
+    'data:image/png;base64,AA===',
+    'data:image/png;base64,not!valid',
+    '  media:' + 'a'.repeat(64) + '.jpg'
+  ];
+  for (const bad of badImgs) {
+    draftState = { currentImageData: '', currentBackImageData: '', sentenceSlots: [] };
+    ls.setItem('dragonmine_draft_v2', JSON.stringify({ image: bad, meaning: 'x', slots: [{ text: '你好' }] }));
+    assert.strictEqual(DM2.restoreMineDraft(), true);
+    assert.strictEqual(draftState.currentImageData, '', `restoreMineDraft must reject ${bad}`);
+  }
+  draftState = { currentImageData: '', currentBackImageData: '', sentenceSlots: [] };
+  ls.setItem('dragonmine_draft_v2', JSON.stringify({ image: 'data:image/png;base64,AA==', meaning: 'ok', slots: [{ text: '你好' }] }));
+  assert.strictEqual(DM2.restoreMineDraft(), true);
+  assert.strictEqual(draftState.currentImageData, 'data:image/png;base64,AA==');
+});
+
+test('shot-editor.js M2-i3 Oscillation Guard', async () => {
+  const shotSrc = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  const makeCtx = canvasEl => ({
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    imageSmoothingEnabled: true,
+    imageSmoothingQuality: 'high',
+    drawImage(src) {
+      if (src && src._tag) canvasEl._tag = src._tag;
+      else if (src && src.dataTag) canvasEl._tag = src.dataTag;
+      if (src && src.naturalWidth) { canvasEl.width = src.naturalWidth; canvasEl.height = src.naturalHeight; }
+    },
+    fillRect() { canvasEl._masked = true; },
+    strokeRect() {},
+    setLineDash() {},
+    beginPath() {},
+    arc() {},
+    fill() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    save() {},
+    restore() {},
+    clearRect() {},
+    getImageData(_x, _y, w, h) { return { width: w, height: h, dataTag: canvasEl._tag, masked: !!canvasEl._masked }; },
+    putImageData(imgData) { canvasEl.width = imgData.width; canvasEl.height = imgData.height; canvasEl._tag = imgData.dataTag; canvasEl._masked = !!imgData.masked; }
+  });
+  const makeEl = (id, tag) => {
+    const listeners = {};
+    const attrs = {};
+    const el = {
+      id,
+      tagName: tag || 'BUTTON',
+      hidden: false,
+      disabled: false,
+      value: '18',
+      textContent: '',
+      innerHTML: id === 'shotNoteOcr' ? '<svg></svg><span>OCR</span>' : '',
+      dataset: {},
+      style: {},
+      parentElement: { clientWidth: 360 },
+      width: 0,
+      height: 0,
+      _tag: '',
+      _masked: false,
+      focus() {},
+      setAttribute(k, v) { attrs[k] = v; },
+      getAttribute(k) { return attrs[k]; },
+      setPointerCapture() {},
+      getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 50 }; },
+      addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+      dispatch(ev, arg) { (listeners[ev] || []).forEach(fn => fn(arg)); },
+      toDataURL() { return 'data:image/jpeg;base64,' + Buffer.from(el._tag + (el._masked ? ':m' : ':c')).toString('base64'); }
+    };
+    if (tag === 'CANVAS') {
+      const c = makeCtx(el);
+      el.getContext = () => c;
+    }
+    return el;
+  };
+  const toolEls = ['crop', 'cover', 'blur', 'draw'].map(t => {
+    const b = makeEl('tool_' + t, 'BUTTON');
+    b.dataset.tool = t;
+    return b;
+  });
+  const els = {
+    shotDialog: Object.assign(makeEl('shotDialog', 'SECTION'), {
+      hidden: true,
+      querySelectorAll: sel => sel === '[data-tool]' ? toolEls : []
+    }),
+    shotCanvas: makeEl('shotCanvas', 'CANVAS'),
+    shotCancel: makeEl('shotCancel', 'BUTTON'),
+    shotHint: makeEl('shotHint', 'P'),
+    shotWidth: makeEl('shotWidth', 'INPUT'),
+    shotUndo: makeEl('shotUndo', 'BUTTON'),
+    shotBtmStrip: makeEl('shotBtmStrip', 'BUTTON'),
+    shotCrop: makeEl('shotCrop', 'BUTTON'),
+    shotUse: makeEl('shotUse', 'BUTTON'),
+    shotNoteOcr: makeEl('shotNoteOcr', 'BUTTON'),
+    shotNoteClear: makeEl('shotNoteClear', 'BUTTON'),
+    shotNoteSend: makeEl('shotNoteSend', 'BUTTON'),
+    shotNote: makeEl('shotNote', 'TEXTAREA'),
+    editShot: makeEl('editShot', 'BUTTON'),
+    quickMineOverlay: Object.assign(makeEl('quickMineOverlay', 'DIV'), { hidden: false })
+  };
+  const createdImages = [];
+  const docListeners = {};
+  const toasts = [];
+  let ocrCalls = 0;
+  function MockImage() {
+    const img = { naturalWidth: 100, naturalHeight: 50, onload: null, onerror: null, _tag: '', _src: '' };
+    Object.defineProperty(img, 'src', {
+      get() { return img._src; },
+      set(v) { img._src = v; img._tag = v.includes('back') ? 'bi' : 'img'; }
+    });
+    createdImages.push(img);
+    return img;
+  }
+  const sandbox = {
+    window: null,
+    document: {
+      getElementById: id => els[id] || null,
+      createElement: t => makeEl('tmp', t.toUpperCase()),
+      body: { classList: { add() {}, remove() {} } },
+      addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); }
+    },
+    Image: MockImage,
+    currentImageData: 'data:image/png;base64,ZnJvbnQ=',
+    currentBackImageData: 'data:image/png;base64,YmFjaw==',
+    sentenceSlots: [{ text: '' }],
+    autoPinyin: () => '',
+    renderSentences: () => {},
+    updateImagePreview: () => {},
+    loadCards: () => [{ id: 'c1', image: 'front', backImage: 'back', sentences: [] }],
+    saveCards: () => true,
+    refreshUI: () => {},
+    toast: m => toasts.push(m),
+    runDragonOcr: async () => { ocrCalls++; return '中文'; },
+    DM_MEDIA: { resolveUrl: v => v, putDataUrl: async d => ({ ref: 'media:' + 'a'.repeat(64) + '.jpg', url: d, sizeBytes: 10 }) },
+    innerHeight: 800,
+    console, Array, Math, Number, String, JSON, Buffer, Promise
+  };
+  sandbox.window = sandbox;
+  sandbox.addEventListener = () => {};
+  vm.runInNewContext(shotSrc, sandbox, { filename: 'shot-editor.js' });
+
+  const mutators = [...toolEls, els.shotWidth, els.shotUndo, els.shotBtmStrip, els.shotCrop, els.shotUse, els.shotNoteOcr, els.shotNoteClear, els.shotNoteSend, els.shotNote];
+  assert.strictEqual(sandbox.window._closeShotIfOpen(), false, 'idle _closeShotIfOpen must return false');
+
+  // 1. needsBack = true -> all 13 mutators locked while loading
+  els.editShot.onclick();
+  const frontImg = createdImages.pop();
+  frontImg.naturalWidth = 100; frontImg.naturalHeight = 50; frontImg._tag = 'img';
+  frontImg.onload();
+  assert.strictEqual(els.shotDialog.hidden, false);
+  for (const m of mutators) assert.strictEqual(m.disabled, true, `${m.id} must be disabled while backImage loads`);
+  assert.strictEqual(els.shotCancel.disabled, false, 'shotCancel must remain enabled while loading');
+  assert.strictEqual(els.shotHint.textContent, 'Loading original image...');
+  assert.strictEqual(els.shotCanvas.style.pointerEvents, 'none');
+
+  // Invoking mutator handlers while locked produces zero mutations
+  els.shotBtmStrip.onclick();
+  els.shotUndo.onclick();
+  els.shotCrop.onclick();
+  els.shotNoteClear.onclick();
+  els.shotNoteSend.onclick();
+  await els.shotNoteOcr.onclick();
+  toolEls[0].onclick();
+  els.shotCanvas.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 10, clientY: 10, preventDefault() {} });
+  els.shotCanvas.dispatch('pointermove', { pointerId: 1, clientX: 20, clientY: 20 });
+  els.shotCanvas.dispatch('pointerup', { pointerId: 1, clientX: 20, clientY: 20 });
+  assert.strictEqual(ocrCalls, 0);
+
+  // 2. Matching bi.onload unlocks mutators, resets history (undo disabled), preserves clean tag
+  const backImg = createdImages.pop();
+  backImg.naturalWidth = 100; backImg.naturalHeight = 50; backImg._tag = 'bi';
+  backImg.onload();
+  assert.strictEqual(els.shotUse.disabled, false);
+  assert.strictEqual(els.shotBtmStrip.disabled, false);
+  assert.strictEqual(els.shotUndo.disabled, true, 'history must reset on bi.onload');
+  assert.strictEqual(els.shotHint.textContent, 'Drag a box over the subtitles to hide them completely.');
+  els.shotBtmStrip.onclick();
+  assert.strictEqual(els.shotUndo.disabled, false);
+  els.shotUndo.onclick();
+  assert.strictEqual(els.shotUndo.disabled, true);
+  let capturedPuts = [];
+  sandbox.DM_MEDIA.putDataUrl = async d => { capturedPuts.push(d); return { ref: 'media:' + (capturedPuts.length === 1 ? 'a' : 'b').repeat(64) + '.jpg' }; };
+  // Use image after masking should send clean 'bi' (not 'img') as back
+  els.shotBtmStrip.onclick();
+  await els.shotUse.onclick();
+  assert.strictEqual(capturedPuts.length, 2, 'front and unmasked back must both be uploaded');
+  assert(Buffer.from(capturedPuts[1].split(',')[1], 'base64').toString().startsWith('bi:'), 'back image must come from bi, not masked front');
+
+  // 3. Mismatched bi.onload keeps mutators disabled with exact message
+  sandbox.currentImageData = 'data:image/png;base64,ZnJvbnQy';
+  sandbox.currentBackImageData = 'data:image/png;base64,YmFjazI=';
+  toasts.length = 0;
+  els.editShot.onclick();
+  const f2 = createdImages.pop();
+  f2.naturalWidth = 100; f2.naturalHeight = 50; f2._tag = 'img';
+  f2.onload();
+  const b2 = createdImages.pop();
+  b2.naturalWidth = 80; b2.naturalHeight = 50; b2._tag = 'bi';
+  b2.onload();
+  for (const m of mutators) assert.strictEqual(m.disabled, true, `${m.id} must stay disabled on mismatch`);
+  assert.strictEqual(els.shotCancel.disabled, false);
+  assert.strictEqual(els.shotHint.textContent, 'Original image size does not match front image');
+  assert(toasts.includes('Original image size does not match front image'));
+
+  // 4. Close and reopen with !needsBack unlocks cleanly
+  els.shotCancel.onclick();
+  sandbox.currentImageData = 'data:image/png;base64,c2FtZQ==';
+  sandbox.currentBackImageData = '';
+  els.editShot.onclick();
+  const f3 = createdImages.pop();
+  f3.naturalWidth = 100; f3.naturalHeight = 50; f3._tag = 'img';
+  f3.onload();
+  assert.strictEqual(els.shotUse.disabled, false);
+  assert.strictEqual(els.shotBtmStrip.disabled, false);
+  els.shotCancel.onclick();
+
+  // 5. Stale src !== currentImageData in card-edit mode calls close() and restores draft
+  sandbox.window._shotDraft = ['draftFront', 'draftBack', [], 'draftFront'];
+  sandbox.window._editingCardImgId = 'c1';
+  sandbox.currentImageData = 'cardFront';
+  sandbox.currentBackImageData = '';
+  els.editShot.onclick();
+  const f4 = createdImages.pop();
+  sandbox.currentImageData = 'changedFront';
+  f4.onload();
+  assert.strictEqual(sandbox.window._editingCardImgId, '');
+  assert.strictEqual(sandbox.currentImageData, 'draftFront');
+  assert.strictEqual(els.shotDialog.hidden, true);
+
+  // 6. Escape during pending img.onload cancels draft open
+  sandbox.currentImageData = 'draftFront';
+  sandbox.currentBackImageData = '';
+  els.editShot.onclick();
+  const f5 = createdImages.pop();
+  assert.strictEqual(els.shotDialog.hidden, true);
+  (docListeners.keydown || []).forEach(fn => fn({ key: 'Escape' }));
+  f5.onload();
+  assert.strictEqual(els.shotDialog.hidden, true, 'canceled pending load must not open dialog');
+  assert.strictEqual(sandbox.window._closeShotIfOpen(), false);
+});
+
+test('index.html + v2-shell.js M2-i3 regressions', async () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+
+  // runPendingMigration: reservedIds, blank ID, 32-char ts cap, concurrent collision re-suffix, zero _-prefixed leaked keys
+  const migMatch = html.match(/async function runPendingMigration\(\)[\s\S]*?\n\}/);
+  assert(migMatch, 'runPendingMigration must exist in index.html');
+  const lsMem = new Map([['dragonmine_cards_v1', '[]']]);
+  let injected = false;
+  const migSandbox = {
+    window: null,
+    localStorage: {
+      getItem: k => lsMem.has(k) ? lsMem.get(k) : null,
+      setItem: (k, v) => lsMem.set(k, String(v))
+    },
+    ensureSentenceIds: arr => arr,
+    toast: () => {},
+    JSON, Set, WeakMap, Map, Array, String, Math, Object, console
+  };
+  migSandbox.window = migSandbox;
+  migSandbox.AndroidBridge = {
+    consumeMigrationJson: () => JSON.stringify({
+      cards: JSON.stringify([
+        { createdAt: 100, sentences: [] },
+        { id: 'dm_mig_0_100', createdAt: 100, sentences: [] },
+        { id: '   ', createdAt: 'x'.repeat(200), sentences: [] }
+      ])
+    })
+  };
+  migSandbox.DM_MEDIA = {
+    ingestCardImages: async c => {
+      if (!injected) {
+        injected = true;
+        lsMem.set('dragonmine_cards_v1', JSON.stringify([{ id: c.id, createdAt: 999, sentences: [] }]));
+      }
+      return { changed: false, failed: 0 };
+    }
+  };
+  vm.runInNewContext(migMatch[0], migSandbox);
+  await migSandbox.runPendingMigration();
+  const savedCards = JSON.parse(lsMem.get('dragonmine_cards_v1'));
+  assert.strictEqual(savedCards.length, 4, 'all 4 cards (3 migrated + 1 concurrent) must survive');
+  const seenIds = new Set();
+  for (const c of savedCards) {
+    assert(/^[A-Za-z0-9_-]{1,100}$/.test(c.id), `invalid card id: ${c.id}`);
+    assert(!seenIds.has(c.id), `duplicate card id: ${c.id}`);
+    seenIds.add(c.id);
+    for (const k of Object.keys(c)) {
+      assert(!k.startsWith('_'), `leaked temp property: ${k}`);
+    }
+  }
+
+  // updateImagePreview: malformed media:, non-finite getSizeBytes, valid 2048 bytes
+  const prevMatch = html.match(/function updateImagePreview\(\)[\s\S]*?\n\}/);
+  assert(prevMatch, 'updateImagePreview must exist in index.html');
+  const prevEls = {
+    imgPreview: { style: {}, removeAttribute() {}, src: '' },
+    imgEmpty: { style: {} },
+    imgClearRow: { style: {} },
+    imgInfo: { textContent: '' }
+  };
+  let mockSize = 0;
+  const sha = 'a'.repeat(64);
+  const prevSandbox = {
+    window: null,
+    document: { getElementById: id => prevEls[id] || null },
+    mediaUrl: () => '',
+    currentImageData: '  media:bad',
+    Math, Number
+  };
+  prevSandbox.window = prevSandbox;
+  prevSandbox.DM_MEDIA = {
+    isMediaRef: s => new RegExp('^media:[0-9a-f]{64}\\.(?:jpg|png|webp|gif)$').test(s),
+    getSizeBytes: () => mockSize
+  };
+  vm.runInNewContext(prevMatch[0], prevSandbox);
+  prevSandbox.updateImagePreview();
+  assert.strictEqual(prevEls.imgInfo.textContent, 'Saved image');
+  prevSandbox.currentImageData = `media:${sha}.jpg`;
+  for (const badSz of [Infinity, NaN, -1]) {
+    mockSize = badSz;
+    prevSandbox.updateImagePreview();
+    assert.strictEqual(prevEls.imgInfo.textContent, 'Saved image', `must sanitize ${String(badSz)}`);
+  }
+  mockSize = 2048;
+  prevSandbox.updateImagePreview();
+  assert.strictEqual(prevEls.imgInfo.textContent, '~2 KB JPEG');
+
+  // exportBackupJson: malformed media: refs warned & cleared even with or without DM_MEDIA
+  const expMatch = html.match(/async function exportBackupJson\(\)[\s\S]*?\n\}/);
+  assert(expMatch, 'exportBackupJson must exist in index.html');
+  let confirmMsg = '';
+  let exportedJson = '';
+  const expCards = [{ id: 'e1', image: '  media:../evil.jpg', backImage: 'MEDIA:abc.jpg', sentences: [] }];
+  const expSandbox = {
+    window: null,
+    _exportingBackup: false,
+    loadCards: () => expCards,
+    loadStats: () => ({}),
+    loadSettings: () => ({}),
+    toast: () => {},
+    confirm: m => { confirmMsg = m; return true; },
+    navigator: {},
+    Blob: class MockBlob { constructor(parts) { exportedJson = parts.join(''); } },
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+    document: { createElement: () => ({ click() {} }) },
+    setTimeout: () => {},
+    Date, Map, JSON, Object, RegExp, console
+  };
+  expSandbox.window = expSandbox;
+  vm.runInNewContext(expMatch[0], expSandbox);
+  await expSandbox.exportBackupJson();
+  assert(confirmMsg.includes('2 screenshot(s)'), `expected 2 screenshot(s) warning, got: ${confirmMsg}`);
+  const parsedExp = JSON.parse(exportedJson);
+  assert.strictEqual(parsedExp.cards[0].image, '');
+  assert.strictEqual(parsedExp.cards[0].backImage, '');
+
+  // closeQuickMine guard in v2-shell.js
+  const cqmMatch = shellSrc.match(/function closeQuickMine\(\)[\s\S]*?\n  \}/);
+  assert(cqmMatch, 'closeQuickMine must exist in v2-shell.js');
+  const ov = { hidden: false };
+  let draftSaved = false;
+  const cqmSandbox = {
+    global: { _savingScene: true },
+    document: { getElementById: id => id === 'quickMineOverlay' ? ov : null },
+    S: () => ({ saveMineDraftNow: () => { draftSaved = true; } }),
+    syncBodyLock: () => {},
+    syncDraftDot: () => {},
+    activeTab: 'scenes',
+    renderHome: () => {}
+  };
+  vm.runInNewContext(cqmMatch[0], cqmSandbox);
+  assert.strictEqual(cqmSandbox.closeQuickMine(), true, 'closeQuickMine must return true when open & saving');
+  assert.strictEqual(ov.hidden, false, 'quickMineOverlay must remain open while saving');
+  assert.strictEqual(draftSaved, false);
+
+  // index.html source checks for save-lock invariants
+  assert(html.includes('window._savingScene = false;') && html.includes('window._savingScene = true;'), 'must sync window._savingScene');
+  assert(html.includes('#quickMineOverlay .overlay-head button'), 'must lock Quick Mine overlay header buttons during save');
+  assert(html.includes('saveBtnWasDisabled'), 'must preserve pre-disabled saveSceneBtn state');
+  assert(html.includes('if (!window._editingCardImgId)'), 'commitSavedSceneCard must skip clearImage during card image edit');
+  for (const fn of ['toggleChip', 'setSlotActiveGroup', 'toggleSlotCharMode', 'removeSentenceSlot', 'onSentenceInput']) {
+    const m = html.match(new RegExp(`function ${fn}\\([^)]*\\)\\s*\\{\\s*if \\(_savingScene\\) return;`));
+    assert(m, `${fn} must guard with if (_savingScene) return;`);
+  }
+});
+
+test('M2-i4 regressions: unified media scheme guard, strict base64, gc/migrate hardening, save-race guards', async () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const mediaSrc = fs.readFileSync(path.join(WWW, 'dm-media.js'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const wordsSrc = fs.readFileSync(path.join(WWW, 'v2-words.js'), 'utf8');
+  const shotSrc = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  const shaA = 'a'.repeat(64);
+  const validJpg = `media:${shaA}.jpg`;
+  const validPng = `media:${'b'.repeat(64)}.png`;
+  const dataPng = 'data:image/png;base64,AA==';
+
+  // 1. Unified media: scheme guard rejects all C0 (0x00..0x1f), MVS, ZWSP/ZWNJ/ZWJ, BOM, and ASCII whitespace
+  const badPrefixes = ['  ', '\u180e', '\u200b', '\u200c', '\u200d', '\ufeff'];
+  for (let cp = 0x00; cp <= 0x1f; cp++) badPrefixes.push(String.fromCharCode(cp));
+  const badRefs = badPrefixes.map(p => `${p}media:${shaA}.jpg`).concat([`\u0001MEDIA:../evil.jpg`]);
+
+  const bareMediaSb = { console, Map, Set, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error, window: null };
+  bareMediaSb.window = bareMediaSb;
+  vm.runInNewContext(mediaSrc, bareMediaSb, { filename: 'dm-media.js' });
+  const BM = bareMediaSb.DM_MEDIA;
+  for (const bad of badRefs) {
+    assert.strictEqual(BM.resolveUrl(bad), '', `dm-media resolveUrl must reject ${JSON.stringify(bad)}`);
+    assert.strictEqual(await BM.resolveDataUrl(bad), '', `dm-media resolveDataUrl must reject ${JSON.stringify(bad)}`);
+  }
+
+  // index.html mediaUrl fallback (DM_MEDIA absent)
+  const idxMediaMatch = html.match(/function mediaUrl\(x\)[\s\S]*?\n\}/);
+  assert(idxMediaMatch, 'index.html mediaUrl must exist');
+  const idxMediaSb = { window: {} };
+  vm.runInNewContext(idxMediaMatch[0], idxMediaSb);
+  for (const bad of badRefs) {
+    assert.strictEqual(idxMediaSb.mediaUrl(bad), '', `index.html mediaUrl must reject ${JSON.stringify(bad)}`);
+  }
+
+  // v2-shell.js and v2-words.js fallback mediaUrl (DM_MEDIA absent)
+  for (const [label, src] of [['v2-shell.js', shellSrc], ['v2-words.js', wordsSrc]]) {
+    const mm = src.match(/function mediaUrl\(x\)[\s\S]*?\n  \}/);
+    assert(mm, `${label} mediaUrl must exist`);
+    const sb = { global: {} };
+    vm.runInNewContext(mm[0], sb);
+    for (const bad of badRefs) {
+      assert.strictEqual(sb.mediaUrl(bad), '', `${label} mediaUrl must reject ${JSON.stringify(bad)}`);
+    }
+    assert.strictEqual(sb.mediaUrl(dataPng), dataPng, `${label} mediaUrl must pass through data:image`);
+  }
+
+  // index.html updateImagePreview treats C0/ZWSP/BOM media: as malformed ('Saved image', 0 bytes)
+  const prevMatch = html.match(/function updateImagePreview\(\)[\s\S]*?\n\}/);
+  assert(prevMatch, 'updateImagePreview must exist');
+  const prevEls = {
+    imgPreview: { style: {}, removeAttribute() {}, src: '' },
+    imgEmpty: { style: {} },
+    imgClearRow: { style: {} },
+    imgInfo: { textContent: '' }
+  };
+  const prevSb = {
+    window: {},
+    document: { getElementById: id => prevEls[id] || null },
+    mediaUrl: () => '',
+    currentImageData: '',
+    Math, Number
+  };
+  vm.runInNewContext(prevMatch[0], prevSb);
+  for (const bad of ['\u0001media:../evil.jpg', '\u200bmedia:abc.jpg', '\ufeffMEDIA:abc.jpg']) {
+    prevSb.currentImageData = bad;
+    prevSb.updateImagePreview();
+    assert.strictEqual(prevEls.imgInfo.textContent, 'Saved image', `updateImagePreview must reject ${JSON.stringify(bad)}`);
+  }
+
+  // index.html exportBackupJson warns & strips C0/ZWSP/BOM media: refs
+  const expMatch = html.match(/async function exportBackupJson\(\)[\s\S]*?\n\}/);
+  assert(expMatch, 'exportBackupJson must exist');
+  let confirmMsg = '';
+  let exportedJson = '';
+  const expSb = {
+    window: {},
+    _exportingBackup: false,
+    loadCards: () => [{ id: 'c1', image: `\u0001media:${shaA}.jpg`, backImage: `\u200bmedia:${shaA}.jpg`, sentences: [] }],
+    loadStats: () => ({}),
+    loadSettings: () => ({}),
+    toast: () => {},
+    confirm: m => { confirmMsg = m; return true; },
+    navigator: {},
+    Blob: class MockBlob { constructor(parts) { exportedJson = parts.join(''); } },
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+    document: { createElement: () => ({ click() {} }) },
+    setTimeout: () => {},
+    Date, Map, JSON, Object, RegExp, console
+  };
+  vm.runInNewContext(expMatch[0], expSb);
+  await expSb.exportBackupJson();
+  assert(confirmMsg.includes('2 screenshot(s)'), `expected 2 screenshot(s) warning, got: ${confirmMsg}`);
+  const parsedExp = JSON.parse(exportedJson);
+  assert.strictEqual(parsedExp.cards[0].image, '');
+  assert.strictEqual(parsedExp.cards[0].backImage, '');
+
+  // shot-editor.js fallback media: regex unified
+  assert(
+    shotSrc.includes('/^[\\s\\u0000-\\u001f\\u180e\\u200b-\\u200d\\ufeff]*m[\\t\\n\\r]*e[\\t\\n\\r]*d[\\t\\n\\r]*i[\\t\\n\\r]*a[\\t\\n\\r]*:/i'),
+    'shot-editor.js must use unified media: scheme regex'
+  );
+
+  // 2. parseBackupPayload strict base64 mod-4 and padding validation (pure { escHtml } VM)
+  const m = html.match(/function ensureSentenceIds[\s\S]*?function freshId/);
+  const m2 = html.match(/function cleanCardMarkup[\s\S]*?function importBackupJson/);
+  assert(m && m2, 'parseBackupPayload extraction boundaries must stay intact');
+  const parseSb = { escHtml: s => String(s || '') };
+  vm.runInNewContext(
+    m[0].replace(/function freshId$/, '') + '\n' +
+    m2[0].replace(/function importBackupJson$/, ''),
+    parseSb
+  );
+  const makeBackup = img => ({
+    version: 2,
+    cards: [{ id: 'b1', createdAt: 1, exported: false, image: img, sentences: [{ id: 's1', plain: '你好', ankiCloze: '{{c1::你好}}' }] }]
+  });
+  for (const badB64 of ['A', 'AA', 'AAA', 'A=', 'AAAAA=', 'AA===', 'A=AA']) {
+    assert.throws(
+      () => parseSb.parseBackupPayload(makeBackup(`data:image/png;base64,${badB64}`)),
+      /Invalid image/,
+      `parseBackupPayload must reject base64 ${JSON.stringify(badB64)}`
+    );
+  }
+  for (const goodB64 of ['AA==', 'AAA=', 'AAAA']) {
+    const ok = parseSb.parseBackupPayload(makeBackup(`data:image/png;base64,${goodB64}`));
+    assert.strictEqual(ok.cards.length, 1, `parseBackupPayload must accept base64 ${JSON.stringify(goodB64)}`);
+  }
+  assert(html.includes('some images could not be migrated'), 'importBackupJson must warn when ingestCardImages reports failures');
+
+  // 3. dm-media.js gc() rejects spoofed non-iterable Set, avoids Number() coercion, and migrateLocalStorage counts non-array re-read failures
+  let pruneCalls = 0;
+  let mockPruneRet = 0;
+  let getSizeCalls = 0;
+  let mockSize = 2048;
+  const nativeSb = {
+    console, Map, Set, Symbol, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error,
+    window: null,
+    localStorage: { getItem: () => null, setItem: () => {} }
+  };
+  nativeSb.window = nativeSb;
+  nativeSb.AndroidBridge = {
+    saveMedia: () => JSON.stringify({ ref: validJpg, sizeBytes: 2048 }),
+    getMediaSize: () => { getSizeCalls++; return mockSize; },
+    pruneUnusedMedia: () => { pruneCalls++; return mockPruneRet; }
+  };
+  vm.runInNewContext(mediaSrc, nativeSb, { filename: 'dm-media.js' });
+  const NM = nativeSb.DM_MEDIA;
+  await NM.putDataUrl(dataPng);
+  const callsCached = getSizeCalls;
+  assert.strictEqual(NM.getSizeBytes(validJpg), 2048);
+  assert.strictEqual(getSizeCalls, callsCached, 'sizeBytes should be cached before gc');
+
+  const fakeSet = { [Symbol.toStringTag]: 'Set' };
+  assert.strictEqual(await BM.gc(fakeSet), 0, 'browser gc must reject non-iterable fake Set without throwing');
+  assert.strictEqual(await NM.gc(fakeSet), 0, 'native gc must reject non-iterable fake Set without throwing');
+  assert.strictEqual(pruneCalls, 0, 'fake Set must not invoke pruneUnusedMedia');
+
+  mockSize = 0;
+  for (const badRet of ['3.9', true, [5], -5, NaN, Infinity]) {
+    mockPruneRet = badRet;
+    assert.strictEqual(await NM.gc([validPng]), 0, `native gc must return 0 for ${JSON.stringify(badRet)}`);
+    assert.strictEqual(NM.getSizeBytes(validJpg), 2048, `native gc must NOT evict _sizeCache for ${JSON.stringify(badRet)}`);
+    assert.strictEqual(getSizeCalls, callsCached, 'cache must remain intact after ignored return');
+  }
+  mockPruneRet = 2;
+  assert.strictEqual(await NM.gc([validPng]), 2, 'native gc must return positive finite number');
+  assert.strictEqual(NM.getSizeBytes(validJpg), 0, 'native gc must evict _sizeCache on real positive deletion count');
+  assert.strictEqual(getSizeCalls, callsCached + 1);
+
+  for (const badRead2 of [null, {}]) {
+    let rc = 0;
+    let saveCalled = false;
+    const res = await NM.migrateLocalStorage(
+      () => (++rc === 1 ? [
+        { id: 'm1', image: dataPng, backImage: '', sentences: [] },
+        { id: 'm2', image: 'data:image/png;base64,AAA=', backImage: '', sentences: [] }
+      ] : badRead2),
+      () => { saveCalled = true; return true; }
+    );
+    assert.strictEqual(saveCalled, false, `must not writeCards when re-read returns ${JSON.stringify(badRead2)}`);
+    assert.strictEqual(res.migratedCount, 0);
+    assert.strictEqual(res.failedCount, 2, `failedCount must equal replacements.size (2) for re-read ${JSON.stringify(badRead2)}`);
+  }
+
+  // 4. Static & VM assertions for save-race guards
+  const carMatch = html.match(/function carApplyLines\(\)[\s\S]*?\n\}/);
+  assert(carMatch, 'carApplyLines must exist');
+  assert(/function carApplyLines\(\)\s*\{\s*if \(_savingScene\) return;/.test(carMatch[0]), 'carApplyLines must guard entry with _savingScene');
+  assert(carMatch[0].includes('pickToken !== _imagePickGen || window._editingCardImgId || _savingScene'), 'carApplyLines post-await must guard _savingScene');
+
+  const ocrMatch = html.match(/async function runMineOcr\(\)[\s\S]*?\n\}/);
+  assert(ocrMatch, 'runMineOcr must exist');
+  assert(ocrMatch[0].includes('_unlockOcrBtnAfterSave = btn'), 'runMineOcr finally must defer unlock via _unlockOcrBtnAfterSave during save');
+  let resolveOcr;
+  const ocrBtn = { disabled: false, innerHTML: '<span>OCR</span>', textContent: '' };
+  let ocrSlots = [{ text: '' }];
+  let ocrRendered = false;
+  const ocrToasts = [];
+  const ocrSb = {
+    _savingScene: false,
+    _unlockOcrBtnAfterSave: null,
+    currentBackImageData: '',
+    currentImageData: dataPng,
+    sentenceSlots: ocrSlots,
+    mediaUrl: x => x,
+    document: { getElementById: id => id === 'ocrShotBtn' ? ocrBtn : null },
+    window: { runDragonOcr: () => new Promise(r => { resolveOcr = r; }) },
+    onSentenceInput: (i, t) => { ocrSlots[i].text = t; },
+    addSentenceSlot: t => ocrSlots.push({ text: t }),
+    renderSentences: () => { ocrRendered = true; },
+    toast: msg => ocrToasts.push(msg),
+    String, Math
+  };
+  vm.runInNewContext(ocrMatch[0], ocrSb);
+  const ocrPromise = ocrSb.runMineOcr();
+  assert.strictEqual(ocrBtn.disabled, true);
+  ocrSb._savingScene = true;
+  resolveOcr('晚到的字幕');
+  await ocrPromise;
+  assert.strictEqual(ocrSlots.length, 1, 'late OCR resolving mid-save must not add sentence slots');
+  assert.strictEqual(ocrSlots[0].text, '', 'late OCR resolving mid-save must not overwrite sentence text');
+  assert.strictEqual(ocrRendered, false, 'late OCR resolving mid-save must not re-render sentences');
+  assert.strictEqual(ocrToasts.length, 0, 'late OCR resolving mid-save must not toast');
+  assert.strictEqual(ocrBtn.disabled, true, 'late OCR resolving mid-save must keep button disabled');
+  assert.strictEqual(ocrBtn.innerHTML, '<span>OCR</span>', 'late OCR resolving mid-save must restore button label');
+  assert.strictEqual(ocrSb._unlockOcrBtnAfterSave, ocrBtn, 'late OCR must hand button unlock to saveSceneCard');
+
+  const saveMatch = html.match(/function saveSceneCard\(\)[\s\S]*?\n\}/);
+  assert(saveMatch, 'saveSceneCard must exist');
+  assert(/catch\s*\(\s*e\s*\)\s*\{[\s\S]*?Could not save scene:/.test(saveMatch[0]), 'saveSceneCard async IIFE must catch errors and toast');
+  assert(saveMatch[0].includes('if (_unlockOcrBtnAfterSave)'), 'saveSceneCard finally must release _unlockOcrBtnAfterSave');
+
+  assert(/shotUse'\)\.onclick=async\(\)=>\{\s*if\(drag\|\|crop\|\|_shotSaving\|\|!backReady\|\|window\._savingScene\)return;/.test(shotSrc), 'shotUse.onclick must guard window._savingScene');
+  assert(/editShot'\)\.onclick=\(\)=>\{\s*if\(window\._savingScene\)return;/.test(shotSrc), 'editShot.onclick must guard window._savingScene');
+  assert(/img\.onload=\(\)=>\{\s*if\(n!==generation\)return;\s*if\(window\._savingScene\)\{close\(\);return;\}/.test(shotSrc), 'shot-editor img.onload must close & return when window._savingScene');
+});
+
+test('M2-i5 regressions: gc real Set brand check, WHATWG media scheme guard, save/OCR/carousel/onerror races', async () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const mediaSrc = fs.readFileSync(path.join(WWW, 'dm-media.js'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const wordsSrc = fs.readFileSync(path.join(WWW, 'v2-words.js'), 'utf8');
+  const shotSrc = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  const shaA = 'a'.repeat(64);
+  const validJpg = `media:${shaA}.jpg`;
+  const dataPng = 'data:image/png;base64,AA==';
+
+  // 1. gc() real Set internal-slot brand check & safe iteration (native + browser + cross-realm)
+  let pruneCalls = 0;
+  let lastPruneArg = null;
+  let idbOpenCalls = 0;
+  const nativeSb = {
+    console, Map, Set, Symbol, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error,
+    window: null,
+    localStorage: { getItem: () => null, setItem: () => {} }
+  };
+  nativeSb.window = nativeSb;
+  nativeSb.AndroidBridge = {
+    saveMedia: () => JSON.stringify({ ref: validJpg, sizeBytes: 1024 }),
+    getMediaSize: () => 1024,
+    pruneUnusedMedia: arg => { pruneCalls++; lastPruneArg = JSON.parse(arg); return 1; }
+  };
+  vm.runInNewContext(mediaSrc, nativeSb, { filename: 'dm-media.js' });
+  const NM = nativeSb.DM_MEDIA;
+
+  const browserSb = {
+    console, Map, Set, Symbol, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error,
+    window: null,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    indexedDB: { open: () => { idbOpenCalls++; throw new Error('IDB should not open'); } }
+  };
+  browserSb.window = browserSb;
+  vm.runInNewContext(mediaSrc, browserSb, { filename: 'dm-media.js' });
+  const BM = browserSb.DM_MEDIA;
+
+  const spoofIterSet = { [Symbol.toStringTag]: 'Set', *[Symbol.iterator]() {} };
+  const throwingTagObj = {};
+  Object.defineProperty(throwingTagObj, Symbol.toStringTag, { get() { throw new Error('tag boom'); } });
+  const throwingIterFake = { [Symbol.toStringTag]: 'Set' };
+  Object.defineProperty(throwingIterFake, Symbol.iterator, { get() { throw new Error('iter getter exploded'); } });
+  const realSetThrowingIter = new Set([validJpg]);
+  Object.defineProperty(realSetThrowingIter, Symbol.iterator, { get() { throw new Error('real set iter throw'); } });
+
+  for (const [label, bad] of [
+    ['spoof iterable Set', spoofIterSet],
+    ['throwing Symbol.toStringTag getter', throwingTagObj],
+    ['throwing fake Symbol.iterator getter', throwingIterFake],
+    ['real Set with throwing Symbol.iterator', realSetThrowingIter]
+  ]) {
+    assert.strictEqual(await NM.gc(bad), 0, `native gc must return 0 for ${label}`);
+    assert.strictEqual(await BM.gc(bad), 0, `browser gc must return 0 for ${label}`);
+  }
+  assert.strictEqual(pruneCalls, 0, 'invalid/throwing Set inputs must never invoke pruneUnusedMedia');
+  assert.strictEqual(idbOpenCalls, 0, 'invalid/throwing Set inputs must never touch IndexedDB');
+
+  const crossRealmSet = vm.runInNewContext('new Set([ref])', { ref: validJpg });
+  assert.strictEqual(await NM.gc(crossRealmSet), 1, 'native gc must accept cross-realm real Set');
+  assert.strictEqual(pruneCalls, 1);
+  assert.deepStrictEqual(lastPruneArg, [validJpg]);
+
+  // 2. All 7 media scheme regex literals are byte-for-byte identical and block WHATWG tab/LF/CR bypasses
+  const expectedLiteral = '/^[\\s\\u0000-\\u001f\\u180e\\u200b-\\u200d\\ufeff]*m[\\t\\n\\r]*e[\\t\\n\\r]*d[\\t\\n\\r]*i[\\t\\n\\r]*a[\\t\\n\\r]*:/i';
+  const rePattern = /\/\^\[\\s\\u0000-\\u001f\\u180e\\u200b-\\u200d\\ufeff\]\*m\[\\t\\n\\r\]\*e\[\\t\\n\\r\]\*d\[\\t\\n\\r\]\*i\[\\t\\n\\r\]\*a\[\\t\\n\\r\]\*:\/i/g;
+  const counts = {
+    'dm-media.js': (mediaSrc.match(rePattern) || []).length,
+    'index.html': (html.match(rePattern) || []).length,
+    'shot-editor.js': (shotSrc.match(rePattern) || []).length,
+    'v2-shell.js': (shellSrc.match(rePattern) || []).length,
+    'v2-words.js': (wordsSrc.match(rePattern) || []).length
+  };
+  assert.deepStrictEqual(counts, {
+    'dm-media.js': 1,
+    'index.html': 3,
+    'shot-editor.js': 1,
+    'v2-shell.js': 1,
+    'v2-words.js': 1
+  }, `expected 7 exact WHATWG media regex literals across 5 files, got ${JSON.stringify(counts)}`);
+  for (const [name, src] of [['dm-media.js', mediaSrc], ['index.html', html], ['shot-editor.js', shotSrc], ['v2-shell.js', shellSrc], ['v2-words.js', wordsSrc]]) {
+    assert(!src.includes('*media:/i'), `${name} must not retain old prefix-only *media:/i regex`);
+    assert(src.includes(expectedLiteral), `${name} must contain exact WHATWG media regex literal`);
+  }
+
+  const whatwgBad = [
+    'm\tedia:x.jpg',
+    'me\ndia:x.jpg',
+    'me\rdia:x.jpg',
+    'm\ne\rd\ti\na:x.jpg',
+    'media\t:x.jpg',
+    '  Me\tDiA:x.jpg',
+    '\u0001media:x.jpg',
+    '\u200bMEDIA:x.jpg'
+  ];
+  const fnSb = { window: {}, global: {}, console, String, RegExp };
+  vm.runInNewContext(html.match(/function mediaUrl\(x\)[\s\S]*?\n\}/)[0], fnSb);
+  const shellMu = shellSrc.match(/function mediaUrl\(x\)[\s\S]*?\n  \}/)[0];
+  vm.runInNewContext(shellMu + '\nthis.shellMediaUrl = mediaUrl;', fnSb);
+  const wordsMu = wordsSrc.match(/function mediaUrl\(x\)[\s\S]*?\n  \}/)[0];
+  vm.runInNewContext(wordsMu + '\nthis.wordsMediaUrl = mediaUrl;', fnSb);
+  const shotResolveLine = shotSrc.match(/const resolve=v=>[^;]+;/)[0];
+  vm.runInNewContext(shotResolveLine + '\nthis.shotResolve = resolve;', fnSb);
+
+  const prevSb = {
+    currentImageData: '',
+    mediaUrl: () => '',
+    window: { DM_MEDIA: { isMediaRef: () => false, getSizeBytes: () => 0 } },
+    document: { getElementById: id => prevEls[id] },
+    Math, Number
+  };
+  const prevEls = {
+    imgPreview: { src: '', style: {}, removeAttribute() { this.src = ''; } },
+    imgEmpty: { style: {} },
+    imgClearRow: { style: {} },
+    imgInfo: { textContent: '' }
+  };
+  vm.runInNewContext(html.match(/function updateImagePreview\(\)[\s\S]*?\n\}/)[0], prevSb);
+
+  for (const bad of whatwgBad) {
+    assert.strictEqual(NM.resolveUrl(bad), '', `DM_MEDIA.resolveUrl must reject ${JSON.stringify(bad)}`);
+    assert.strictEqual(await NM.resolveDataUrl(bad), '', `DM_MEDIA.resolveDataUrl must reject ${JSON.stringify(bad)}`);
+    assert.strictEqual(fnSb.mediaUrl(bad), '', `index.html mediaUrl must reject ${JSON.stringify(bad)}`);
+    assert.strictEqual(fnSb.shellMediaUrl(bad), '', `v2-shell mediaUrl must reject ${JSON.stringify(bad)}`);
+    assert.strictEqual(fnSb.wordsMediaUrl(bad), '', `v2-words mediaUrl must reject ${JSON.stringify(bad)}`);
+    assert.strictEqual(fnSb.shotResolve(bad), '', `shot-editor fallback resolve must reject ${JSON.stringify(bad)}`);
+    prevSb.currentImageData = bad;
+    prevSb.updateImagePreview();
+    assert.strictEqual(prevEls.imgInfo.textContent, 'Saved image', `updateImagePreview must treat ${JSON.stringify(bad)} as malformed`);
+  }
+  assert.strictEqual(fnSb.shotResolve({ toString: () => 'media:x.jpg' }), '', 'shot-editor fallback resolve must guard non-string values');
+
+  const expMatch = html.match(/async function exportBackupJson\(\)[\s\S]*?\n\}/);
+  let expMsg = '';
+  let expJson = '';
+  const expSb = {
+    _exportingBackup: false,
+    window: {},
+    loadCards: () => whatwgBad.map((bad, i) => ({ id: 'w' + i, image: bad, backImage: '', sentences: [] })),
+    loadMeta: () => ({}),
+    loadStats: () => ({}),
+    loadSettings: () => ({}),
+    toast: () => {},
+    confirm: m => { expMsg = m; return true; },
+    Blob: class MockBlob { constructor(parts) { expJson = parts.join(''); } },
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+    document: { createElement: () => ({ click() {} }) },
+    setTimeout: () => {},
+    Date, Map, JSON, Object, RegExp, console
+  };
+  vm.runInNewContext(expMatch[0], expSb);
+  await expSb.exportBackupJson();
+  assert(expMsg.includes(`${whatwgBad.length} screenshot(s)`), `exportBackupJson must warn for all ${whatwgBad.length} WHATWG bypasses, got: ${expMsg}`);
+  const expCards = JSON.parse(expJson).cards;
+  for (let i = 0; i < whatwgBad.length; i++) {
+    assert.strictEqual(expCards[i].image, '', `exportBackupJson must strip ${JSON.stringify(whatwgBad[i])}`);
+  }
+
+  // 3. runMineOcr() ignores stale completion/rejection/status after _imagePickGen++ (post-save cleared form)
+  const ocrMatch = html.match(/async function runMineOcr\(\)[\s\S]*?\n\}/);
+  let resolveLateOcr, rejectLateOcr, statusCb;
+  const ocrBtn = { disabled: false, innerHTML: '<span>OCR</span>', textContent: '' };
+  const ocrSlots = [{ text: '' }];
+  let ocrRendered = false;
+  const ocrToasts = [];
+  const ocrSb = {
+    _savingScene: false,
+    _imagePickGen: 1,
+    _unlockOcrBtnAfterSave: null,
+    currentBackImageData: '',
+    currentImageData: dataPng,
+    sentenceSlots: ocrSlots,
+    mediaUrl: x => x,
+    document: { getElementById: id => id === 'ocrShotBtn' ? ocrBtn : null },
+    window: { runDragonOcr: (_src, onSt) => { statusCb = onSt; return new Promise((r, j) => { resolveLateOcr = r; rejectLateOcr = j; }); } },
+    onSentenceInput: (i, t) => { ocrSlots[i].text = t; },
+    addSentenceSlot: t => ocrSlots.push({ text: t }),
+    renderSentences: () => { ocrRendered = true; },
+    toast: msg => ocrToasts.push(msg),
+    String, Math
+  };
+  vm.runInNewContext(ocrMatch[0], ocrSb);
+  const ocrP1 = ocrSb.runMineOcr();
+  ocrSb._imagePickGen = 2;
+  ocrSb.currentImageData = '';
+  statusCb('50%');
+  assert.strictEqual(ocrBtn.textContent, 'OCR...', 'status callback must skip updates after _imagePickGen changes');
+  resolveLateOcr('幽灵句子');
+  await ocrP1;
+  assert.strictEqual(ocrSlots[0].text, '', 'stale OCR completion after post-save form clear must leave slots[0] empty');
+  assert.strictEqual(ocrRendered, false);
+  assert.strictEqual(ocrToasts.length, 0, 'stale OCR completion must not toast');
+  assert.strictEqual(ocrBtn.disabled, false, 'stale OCR completion after save ended must unlock button');
+  assert.strictEqual(ocrBtn.innerHTML, '<span>OCR</span>');
+
+  ocrSb.currentImageData = dataPng;
+  const ocrP2 = ocrSb.runMineOcr();
+  ocrSb._imagePickGen = 3;
+  ocrSb.currentImageData = '';
+  rejectLateOcr(new Error('stale fail'));
+  await ocrP2;
+  assert.strictEqual(ocrToasts.length, 0, 'stale OCR rejection after _imagePickGen++ must not toast');
+  assert.strictEqual(ocrBtn.disabled, false);
+
+  // 4. saveSceneCard() guards window._editingCardImgId and catches sync commitSavedSceneCard throw
+  const saveMatch = html.match(/function saveSceneCard\(\)[\s\S]*?\n\}/);
+  let commitCalls = 0;
+  const saveToasts = [];
+  const saveSb = {
+    _savingScene: false,
+    _unlockOcrBtnAfterSave: null,
+    window: { _editingCardImgId: 'card_1', _savingScene: false },
+    sentenceSlots: [{ text: '你好', clozeGroups: { 0: 1 } }],
+    currentImageData: validJpg,
+    currentBackImageData: '',
+    document: { getElementById: id => ({ value: id === 'sceneContextSelect' ? 'default' : 'hello', checked: false }), querySelectorAll: () => [] },
+    buildSentenceRecords: () => [{ text: '你好' }],
+    freshId: () => 'id1',
+    commitSavedSceneCard: () => { commitCalls++; throw new Error('SYNC_BOOM'); },
+    toast: msg => saveToasts.push(msg),
+    Date, Object, RegExp
+  };
+  vm.runInNewContext(saveMatch[0], saveSb);
+  saveSb.saveSceneCard();
+  assert.strictEqual(commitCalls, 0, 'saveSceneCard must bail out while window._editingCardImgId is set');
+  saveSb.window._editingCardImgId = '';
+  saveSb.saveSceneCard();
+  assert.strictEqual(commitCalls, 1, 'saveSceneCard must run commitSavedSceneCard when not editing card image');
+  assert.strictEqual(saveToasts[0], 'Could not save scene: SYNC_BOOM', 'sync commitSavedSceneCard throw must be caught and toasted');
+
+  // 5. carApplyLines() checks _savingScene before calling persistMediaDataUrl
+  const carMatch = html.match(/function carApplyLines\(\)[\s\S]*?\n\}/);
+  let persistCalls = 0;
+  let mockCarImg = null;
+  const carSb = {
+    _savingScene: false,
+    _imagePickGen: 0,
+    carMainIdx: 0,
+    carSlides: ['data:image/png;base64,AA=='],
+    sentenceSlots: [{ text: '' }],
+    currentImageData: '',
+    currentBackImageData: '',
+    window: { _editingCardImgId: '' },
+    document: {
+      getElementById: id => id === 'carNote' ? { value: '' } : null,
+      createElement: () => ({ width: 0, height: 0, getContext: () => ({ drawImage() {} }), toDataURL: () => dataPng })
+    },
+    Image: function MockImg() { mockCarImg = this; this.width = 10; this.height = 10; },
+    persistMediaDataUrl: async () => { persistCalls++; return validJpg; },
+    onSentenceInput: () => {},
+    addSentenceSlot: () => {},
+    renderSentences: () => {},
+    updateImagePreview: () => {},
+    closeCarousel: () => {},
+    toast: () => {},
+    String, Math
+  };
+  vm.runInNewContext(carMatch[0], carSb);
+  carSb.carApplyLines();
+  assert(mockCarImg && typeof mockCarImg.onload === 'function', 'carApplyLines must assign _img.onload');
+  carSb._savingScene = true;
+  await mockCarImg.onload();
+  assert.strictEqual(persistCalls, 0, 'carApplyLines _img.onload must check _savingScene before persistMediaDataUrl');
+
+  // 6. shot-editor.js img.onerror closes silently when window._savingScene is true
+  assert(
+    /img\.onerror=\(\)=>\{if\(n!==generation\)return;if\(window\._savingScene\)\{close\(\);return;\}close\(\);toast\('Could not open screenshot'\);\};/.test(shotSrc),
+    'shot-editor.js img.onerror must close silently during window._savingScene'
+  );
+});
+
+test('M2-i6 regressions: gc iterator/proxy hardening, shot-editor busy/draft-race/saveCards-throw, index.html guards', async () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const mediaSrc = fs.readFileSync(path.join(WWW, 'dm-media.js'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const wordsSrc = fs.readFileSync(path.join(WWW, 'v2-words.js'), 'utf8');
+  const shotSrc = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  const shaA = 'a'.repeat(64);
+  const shaB = 'b'.repeat(64);
+  const validJpg = `media:${shaA}.jpg`;
+  const validPng = `media:${shaB}.png`;
+  const dataPng = 'data:image/png;base64,AA==';
+
+  // 1. dm-media.js gc(): spoofed own empty [Symbol.iterator] on Set/Array + revoked Proxies (native + IDB)
+  const nativeKeepCalls = [];
+  const nativeSb = {
+    console, Map, Set, Symbol, Proxy, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error,
+    window: null,
+    localStorage: { getItem: () => null, setItem: () => {} }
+  };
+  nativeSb.window = nativeSb;
+  nativeSb.AndroidBridge = {
+    saveMedia: () => JSON.stringify({ ref: validJpg, sizeBytes: 100 }),
+    getMediaSize: () => 100,
+    pruneUnusedMedia: arg => { nativeKeepCalls.push(JSON.parse(arg).slice().sort()); return 0; }
+  };
+  vm.runInNewContext(mediaSrc, nativeSb, { filename: 'dm-media.js' });
+  const NM = nativeSb.DM_MEDIA;
+
+  const idbRows = new Map([
+    [`${shaA}.jpg`, { name: `${shaA}.jpg`, blob: {}, sizeBytes: 10, updatedAt: 1 }],
+    [`${shaB}.png`, { name: `${shaB}.png`, blob: {}, sizeBytes: 10, updatedAt: 1 }]
+  ]);
+  let idbOpenCalls = 0;
+  const makeMockIdb = () => ({
+    open: () => {
+      idbOpenCalls++;
+      const req = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction: () => {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore: () => ({
+                openCursor: () => {
+                  const keys = Array.from(idbRows.keys());
+                  let idx = 0;
+                  const creq = { onsuccess: null, onerror: null, result: null };
+                  const step = () => {
+                    if (idx >= keys.length) {
+                      creq.result = null;
+                      if (creq.onsuccess) creq.onsuccess();
+                      if (tx.oncomplete) tx.oncomplete();
+                      return;
+                    }
+                    const k = keys[idx++];
+                    creq.result = {
+                      value: idbRows.get(k),
+                      delete() { idbRows.delete(k); },
+                      continue() { Promise.resolve().then(step); }
+                    };
+                    if (creq.onsuccess) creq.onsuccess();
+                  };
+                  Promise.resolve().then(step);
+                  return creq;
+                }
+              })
+            };
+            return tx;
+          }
+        },
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+        onblocked: null
+      };
+      Promise.resolve().then(() => { if (req.onsuccess) req.onsuccess(); });
+      return req;
+    }
+  });
+  const browserSb = {
+    console, Map, Set, Symbol, Proxy, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error,
+    window: null,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    indexedDB: makeMockIdb()
+  };
+  browserSb.window = browserSb;
+  vm.runInNewContext(mediaSrc, browserSb, { filename: 'dm-media.js' });
+  const BM = browserSb.DM_MEDIA;
+
+  const revArr = Proxy.revocable([], {}); revArr.revoke();
+  const revSet = Proxy.revocable(new Set([validJpg]), {}); revSet.revoke();
+  const revObj = Proxy.revocable({}, {}); revObj.revoke();
+  for (const [label, rev] of [['revoked Array proxy', revArr.proxy], ['revoked Set proxy', revSet.proxy], ['revoked Object proxy', revObj.proxy]]) {
+    assert.strictEqual(await NM.gc(rev), 0, `native gc must return 0 for ${label}`);
+    assert.strictEqual(await BM.gc(rev), 0, `browser gc must return 0 for ${label}`);
+  }
+  assert.strictEqual(nativeKeepCalls.length, 0, 'revoked proxies must never invoke pruneUnusedMedia');
+  assert.strictEqual(idbOpenCalls, 0, 'revoked proxies must never open IDB');
+
+  const emptyIterSet = new Set([validJpg, validPng]);
+  Object.defineProperty(emptyIterSet, Symbol.iterator, { value: () => ({ next: () => ({ done: true }) }) });
+  const emptyIterArr = [validJpg, validPng];
+  Object.defineProperty(emptyIterArr, Symbol.iterator, { value: () => ({ next: () => ({ done: true }) }) });
+  const expectedKeep = [validJpg, validPng].sort();
+
+  assert.strictEqual(await NM.gc(emptyIterSet), 0);
+  assert.strictEqual(await NM.gc(emptyIterArr), 0);
+  assert.deepStrictEqual(nativeKeepCalls, [expectedKeep, expectedKeep], 'native gc must preserve refs despite emptied own [Symbol.iterator]');
+
+  assert.strictEqual(await BM.gc(emptyIterSet), 0);
+  assert.strictEqual(idbRows.size, 2, 'IDB gc must retain all refs for Set with emptied own [Symbol.iterator]');
+  assert.strictEqual(await BM.gc(emptyIterArr), 0);
+  assert.strictEqual(idbRows.size, 2, 'IDB gc must retain all refs for Array with emptied own [Symbol.iterator]');
+
+  // 2. shot-editor.js: _isShotBusy, draft-mode shotUse races, saveCards sync throw, bi.onload/onerror mid-save
+  const makeCtx = canvasEl => ({
+    fillStyle: '', strokeStyle: '', lineWidth: 1, imageSmoothingEnabled: true, imageSmoothingQuality: 'high',
+    drawImage(src) {
+      if (src && src._tag) canvasEl._tag = src._tag;
+      else if (src && src.dataTag) canvasEl._tag = src.dataTag;
+      if (src && src.naturalWidth) { canvasEl.width = src.naturalWidth; canvasEl.height = src.naturalHeight; }
+    },
+    fillRect() { canvasEl._masked = true; },
+    strokeRect() {}, setLineDash() {}, beginPath() {}, arc() {}, fill() {}, moveTo() {}, lineTo() {}, stroke() {},
+    save() {}, restore() {}, clearRect() {},
+    getImageData(_x, _y, w, h) { return { width: w, height: h, dataTag: canvasEl._tag, masked: !!canvasEl._masked }; },
+    putImageData(d) { canvasEl.width = d.width; canvasEl.height = d.height; canvasEl._tag = d.dataTag; canvasEl._masked = !!d.masked; }
+  });
+  const makeEl = (id, tag) => {
+    const el = {
+      id, tagName: tag || 'BUTTON', hidden: false, disabled: false, value: '18', textContent: '',
+      innerHTML: '', dataset: {}, style: {}, parentElement: { clientWidth: 360 },
+      width: 0, height: 0, _tag: '', _masked: false,
+      focus() {}, setAttribute() {}, getAttribute() { return null; }, setPointerCapture() {},
+      getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 50 }; },
+      addEventListener() {},
+      toDataURL() { return 'data:image/jpeg;base64,' + Buffer.from(el._tag + (el._masked ? ':m' : ':c')).toString('base64'); }
+    };
+    if (tag === 'CANVAS') { const c = makeCtx(el); el.getContext = () => c; }
+    return el;
+  };
+  const toolEls = ['crop', 'cover', 'blur', 'draw'].map(t => Object.assign(makeEl('tool_' + t, 'BUTTON'), { dataset: { tool: t } }));
+  const els = {
+    shotDialog: Object.assign(makeEl('shotDialog', 'SECTION'), { hidden: true, querySelectorAll: sel => sel === '[data-tool]' ? toolEls : [] }),
+    shotCanvas: makeEl('shotCanvas', 'CANVAS'), shotCancel: makeEl('shotCancel', 'BUTTON'),
+    shotHint: makeEl('shotHint', 'P'), shotWidth: makeEl('shotWidth', 'INPUT'),
+    shotUndo: makeEl('shotUndo', 'BUTTON'), shotBtmStrip: makeEl('shotBtmStrip', 'BUTTON'),
+    shotCrop: makeEl('shotCrop', 'BUTTON'), shotUse: makeEl('shotUse', 'BUTTON'),
+    shotNoteOcr: makeEl('shotNoteOcr', 'BUTTON'), shotNoteClear: makeEl('shotNoteClear', 'BUTTON'),
+    shotNoteSend: makeEl('shotNoteSend', 'BUTTON'), shotNote: Object.assign(makeEl('shotNote', 'TEXTAREA'), { value: '' }),
+    editShot: makeEl('editShot', 'BUTTON'),
+    quickMineOverlay: Object.assign(makeEl('quickMineOverlay', 'DIV'), { hidden: false })
+  };
+  const createdImages = [];
+  const shotToasts = [];
+  let draftSavedCount = 0;
+  let mockPickGen = 0;
+  let saveCardsFn = () => true;
+  let putFn = async () => ({ ref: validJpg });
+  function MockImg() {
+    const img = { naturalWidth: 100, naturalHeight: 50, onload: null, onerror: null, _tag: '', _src: '' };
+    Object.defineProperty(img, 'src', {
+      get() { return img._src; },
+      set(v) { img._src = v; img._tag = v.includes('back') ? 'bi' : 'img'; }
+    });
+    createdImages.push(img);
+    return img;
+  }
+  const shotSb = {
+    window: null,
+    document: {
+      getElementById: id => els[id] || null,
+      createElement: t => makeEl('tmp', t.toUpperCase()),
+      body: { classList: { add() {}, remove() {} } },
+      addEventListener: () => {}
+    },
+    Image: MockImg,
+    currentImageData: 'data:image/png;base64,ZnJvbnQ=',
+    currentBackImageData: '',
+    sentenceSlots: [{ text: '' }],
+    autoPinyin: () => '',
+    renderSentences: () => {},
+    updateImagePreview: () => {},
+    loadCards: () => [{ id: 'card_1', image: 'front', backImage: '', sentences: [] }],
+    saveCards: cards => saveCardsFn(cards),
+    refreshUI: () => {},
+    toast: m => shotToasts.push(m),
+    DM_MEDIA: { resolveUrl: v => v, putDataUrl: d => putFn(d) },
+    _getImagePickGen: () => mockPickGen,
+    _savingScene: false,
+    _editingCardImgId: '',
+    v2SaveMineDraft: () => { draftSavedCount++; },
+    innerHeight: 800,
+    console, Array, Math, Number, String, JSON, Buffer, Promise
+  };
+  shotSb.window = shotSb;
+  shotSb.addEventListener = () => {};
+  vm.runInNewContext(shotSrc, shotSb, { filename: 'shot-editor.js' });
+
+  // _isShotBusy lifecycle
+  assert.strictEqual(shotSb.window._isShotBusy(), false, '_isShotBusy must be false when idle');
+  els.editShot.onclick();
+  const lf = createdImages.pop();
+  assert.strictEqual(shotSb.window._isShotBusy(), true, '_isShotBusy must be true while loading');
+  lf.onload();
+  assert.strictEqual(shotSb.window._isShotBusy(), true, '_isShotBusy must be true while dialog open');
+  els.shotCancel.onclick();
+  assert.strictEqual(shotSb.window._isShotBusy(), false, '_isShotBusy must be false after close');
+
+  // Helper to open draft Shot Editor with optional back image
+  const openDraftEditor = (hasBack) => {
+    shotSb.window._savingScene = false;
+    shotSb.window._editingCardImgId = '';
+    shotSb.currentImageData = 'data:image/png;base64,ZnJvbnQ=';
+    shotSb.currentBackImageData = hasBack ? 'data:image/png;base64,YmFjaw==' : '';
+    draftSavedCount = 0;
+    shotToasts.length = 0;
+    els.editShot.onclick();
+    const f = createdImages.pop();
+    f.naturalWidth = 100; f.naturalHeight = 50; f._tag = 'img';
+    f.onload();
+    if (hasBack) {
+      const b = createdImages.pop();
+      b.naturalWidth = 100; b.naturalHeight = 50; b._tag = 'bi';
+      b.onload();
+    }
+  };
+
+  // M2f: draft shotUse bails out if _savingScene turns true or _getImagePickGen changes (front & back awaits)
+  for (const [label, hasBack, failAt, mutate] of [
+    ['front await + _savingScene', false, 1, () => { shotSb.window._savingScene = true; shotSb.currentImageData = ''; shotSb.currentBackImageData = ''; }],
+    ['front await + _imagePickGen', false, 1, () => { mockPickGen++; shotSb.currentImageData = ''; shotSb.currentBackImageData = ''; }],
+    ['back await + _savingScene', true, 2, () => { shotSb.window._savingScene = true; shotSb.currentImageData = ''; shotSb.currentBackImageData = ''; }],
+    ['back await + _imagePickGen', true, 2, () => { mockPickGen++; shotSb.currentImageData = ''; shotSb.currentBackImageData = ''; }]
+  ]) {
+    openDraftEditor(hasBack);
+    if (hasBack) els.shotBtmStrip.onclick();
+    let putCount = 0;
+    let resolveGate;
+    putFn = () => {
+      putCount++;
+      if (putCount === failAt) return new Promise(r => { resolveGate = r; });
+      return Promise.resolve({ ref: validJpg });
+    };
+    const p = els.shotUse.onclick();
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(shotSb.window._isShotBusy(), true, `${label}: _isShotBusy must remain true during save`);
+    assert(typeof resolveGate === 'function', `${label}: expected pending putDataUrl #${failAt}`);
+    mutate();
+    resolveGate({ ref: failAt === 1 ? validJpg : validPng });
+    await p;
+    assert.strictEqual(putCount, failAt, `${label}: must not proceed to next putDataUrl after abort`);
+    assert.strictEqual(shotSb.currentImageData, '', `${label}: must never resurrect currentImageData`);
+    assert.strictEqual(shotSb.currentBackImageData, '', `${label}: must never resurrect currentBackImageData`);
+    assert.strictEqual(draftSavedCount, 0, `${label}: must never rewrite draft`);
+    assert.strictEqual(els.shotDialog.hidden, true, `${label}: must close dialog`);
+    assert.strictEqual(shotSb.window._isShotBusy(), false, `${label}: _isShotBusy must reset after abort`);
+  }
+
+  // Normal draft shotUse still commits when neither _savingScene nor _imagePickGen changed
+  openDraftEditor(false);
+  putFn = async () => ({ ref: validJpg });
+  await els.shotUse.onclick();
+  assert.strictEqual(shotSb.currentImageData, validJpg, 'normal draft shotUse must save ref');
+  assert.strictEqual(draftSavedCount, 1, 'normal draft shotUse must save draft');
+
+  // L3d: synchronous saveCards throws (Error, string, null) are caught cleanly
+  for (const [label, errVal, expectedToast] of [
+    ['Error throw', new Error('SHOT_BOOM'), 'Could not save image: SHOT_BOOM'],
+    ['string throw', 'STR_BOOM', 'Could not save image: Error'],
+    ['null throw', null, 'Could not save image: Error']
+  ]) {
+    shotSb.window._savingScene = false;
+    shotSb.window._shotDraft = ['draftKeep', '', [], 'draftKeep'];
+    shotSb.window._editingCardImgId = 'card_1';
+    shotSb.currentImageData = 'data:image/png;base64,Y2FyZA==';
+    shotSb.currentBackImageData = '';
+    shotToasts.length = 0;
+    saveCardsFn = () => { throw errVal; };
+    els.editShot.onclick();
+    createdImages.pop().onload();
+    await els.shotUse.onclick();
+    assert.strictEqual(shotToasts[0], expectedToast, `${label}: expected toast ${expectedToast}, got ${shotToasts[0]}`);
+    assert.strictEqual(els.shotUse.disabled, false, `${label}: #shotUse must re-enable after caught throw`);
+    assert.strictEqual(els.shotDialog.hidden, false, `${label}: dialog must remain open on saveCards throw`);
+    els.shotCancel.onclick();
+    assert.strictEqual(shotSb.currentImageData, 'draftKeep', `${label}: cancel must restore draft`);
+  }
+
+  // M2i: bi.onerror, bi.onload mismatch, and bi.onload match close silently when window._savingScene === true
+  for (const [label, fire] of [
+    ['bi.onerror mid-save', b => b.onerror()],
+    ['bi.onload mismatch mid-save', b => { b.naturalWidth = 80; b.naturalHeight = 50; b.onload(); }],
+    ['bi.onload match mid-save', b => { b.naturalWidth = 100; b.naturalHeight = 50; b.onload(); }]
+  ]) {
+    shotSb.window._savingScene = false;
+    shotSb.window._editingCardImgId = '';
+    shotSb.currentImageData = 'data:image/png;base64,ZnJvbnQ=';
+    shotSb.currentBackImageData = 'data:image/png;base64,YmFjaw==';
+    shotToasts.length = 0;
+    els.editShot.onclick();
+    const f = createdImages.pop();
+    f.naturalWidth = 100; f.naturalHeight = 50;
+    f.onload();
+    const b = createdImages.pop();
+    shotSb.window._savingScene = true;
+    fire(b);
+    assert.strictEqual(els.shotDialog.hidden, true, `${label}: dialog must close`);
+    assert.strictEqual(shotToasts.length, 0, `${label}: must not toast mid-save`);
+    assert.strictEqual(shotSb.window._isShotBusy(), false, `${label}: _isShotBusy must be false after close`);
+  }
+
+  // 3. index.html: _getImagePickGen, saveSceneCard _isShotBusy guard, runMineOcr startImg status guard,
+  //    handleImagePick img.onload pre-canvas guard, carApplyLines _editingCardImgId guard, updateImagePreview exotic values
+  assert(html.includes('window._getImagePickGen = () => _imagePickGen;'), 'index.html must expose window._getImagePickGen');
+
+  let commitCalls = 0;
+  let shotBusy = true;
+  const saveSb = {
+    _savingScene: false,
+    _unlockOcrBtnAfterSave: null,
+    window: { _editingCardImgId: '', _savingScene: false, _isShotBusy: () => shotBusy },
+    sentenceSlots: [{ text: '你好', clozeGroups: { 0: 1 } }],
+    currentImageData: validJpg,
+    currentBackImageData: '',
+    document: { getElementById: id => ({ value: id === 'sceneContextSelect' ? 'default' : 'hi', checked: false }), querySelectorAll: () => [] },
+    buildSentenceRecords: () => [{ text: '你好' }],
+    freshId: () => 'id1',
+    commitSavedSceneCard: () => { commitCalls++; },
+    toast: () => {},
+    Date, Object, RegExp
+  };
+  vm.runInNewContext(html.match(/function saveSceneCard\(\)[\s\S]*?\n\}/)[0], saveSb);
+  saveSb.saveSceneCard();
+  assert.strictEqual(commitCalls, 0, 'saveSceneCard must be blocked while window._isShotBusy() is true');
+  shotBusy = false;
+  saveSb.saveSceneCard();
+  assert.strictEqual(commitCalls, 1, 'saveSceneCard must proceed once window._isShotBusy() is false');
+
+  let ocrStatusCb, resolveOcr2;
+  const ocrBtn2 = { disabled: false, innerHTML: '<span>OCR</span>', textContent: '' };
+  const ocrSb2 = {
+    _savingScene: false,
+    _imagePickGen: 5,
+    _unlockOcrBtnAfterSave: null,
+    currentBackImageData: '',
+    currentImageData: validJpg,
+    sentenceSlots: [{ text: '' }],
+    mediaUrl: x => x,
+    document: { getElementById: id => id === 'ocrShotBtn' ? ocrBtn2 : null },
+    window: { runDragonOcr: (_src, onSt) => { ocrStatusCb = onSt; return new Promise(r => { resolveOcr2 = r; }); } },
+    onSentenceInput: () => {}, addSentenceSlot: () => {}, renderSentences: () => {}, toast: () => {},
+    String, Math
+  };
+  vm.runInNewContext(html.match(/async function runMineOcr\(\)[\s\S]*?\n\}/)[0], ocrSb2);
+  const ocrP = ocrSb2.runMineOcr();
+  ocrSb2.currentImageData = validPng; // swap without bumping _imagePickGen
+  ocrStatusCb('CROP_FLASH');
+  assert.strictEqual(ocrBtn2.textContent, 'OCR...', 'runMineOcr status callback must ignore updates after startImg changes');
+  resolveOcr2('忽略');
+  await ocrP;
+
+  const pickMatch = html.match(/function handleImagePick\(ev\)[\s\S]*?\n\}/);
+  assert(pickMatch, 'handleImagePick must exist in index.html');
+  let canvasDraws = 0, pickPersists = 0, pickImg = null;
+  const pickSb = {
+    _savingScene: false,
+    _imagePickGen: 0,
+    currentImageData: '',
+    currentBackImageData: '',
+    window: { _editingCardImgId: '', _shotHistory: [], _shotLastSrc: '' },
+    document: { createElement: () => ({ width: 0, height: 0, getContext: () => ({ drawImage() { canvasDraws++; } }), toDataURL: () => { canvasDraws++; return dataPng; } }) },
+    FileReader: function() { this.readAsDataURL = () => { this.onload({ target: { result: dataPng } }); }; },
+    Image: function() { pickImg = this; this.naturalWidth = 100; this.naturalHeight = 50; this.width = 100; this.height = 50; },
+    persistMediaDataUrl: async () => { pickPersists++; return validJpg; },
+    updateImagePreview: () => {},
+    toast: () => {},
+    Math, RegExp
+  };
+  vm.runInNewContext(pickMatch[0], pickSb);
+  for (const [label, mutate] of [
+    ['_savingScene', () => { pickSb._savingScene = true; }],
+    ['pickToken stale', () => { pickSb._imagePickGen++; }],
+    ['_editingCardImgId', () => { pickSb.window._editingCardImgId = 'c1'; }]
+  ]) {
+    pickSb._savingScene = false;
+    pickSb.window._editingCardImgId = '';
+    canvasDraws = 0; pickPersists = 0;
+    pickSb.handleImagePick({ target: { files: [{ size: 10, type: 'image/png' }], value: 'x' } });
+    mutate();
+    await pickImg.onload();
+    assert.strictEqual(canvasDraws, 0, `handleImagePick img.onload must skip canvas when ${label}`);
+    assert.strictEqual(pickPersists, 0, `handleImagePick img.onload must skip persistMediaDataUrl when ${label}`);
+  }
+  pickSb._savingScene = false;
+  pickSb.window._editingCardImgId = '';
+  canvasDraws = 0; pickPersists = 0;
+  pickSb.handleImagePick({ target: { files: [{ size: 10, type: 'image/png' }], value: 'x' } });
+  await pickImg.onload();
+  assert.strictEqual(pickPersists, 1, 'handleImagePick img.onload must persist normally when idle');
+
+  let carClosed = false, carToasts = 0, carAdded = 0;
+  const carSb = {
+    _savingScene: false,
+    _imagePickGen: 0,
+    carMainIdx: 0,
+    carSlides: [dataPng],
+    sentenceSlots: [{ text: '' }],
+    window: { _editingCardImgId: 'card_edit' },
+    document: { getElementById: () => ({ value: '测试行' }) },
+    onSentenceInput: () => { carAdded++; },
+    addSentenceSlot: () => { carAdded++; },
+    renderSentences: () => {},
+    closeCarousel: () => { carClosed = true; },
+    toast: () => { carToasts++; },
+    String
+  };
+  vm.runInNewContext(html.match(/function carApplyLines\(\)[\s\S]*?\n\}/)[0], carSb);
+  carSb.carApplyLines();
+  assert.strictEqual(carAdded, 0, 'carApplyLines must not mutate sentenceSlots while _editingCardImgId is set');
+  assert.strictEqual(carClosed, false, 'carApplyLines must not close carousel while _editingCardImgId is set');
+  assert.strictEqual(carToasts, 0, 'carApplyLines must not toast while _editingCardImgId is set');
+
+  const prevEls = {
+    imgPreview: { src: '', style: {}, removeAttribute() { this.src = ''; } },
+    imgEmpty: { style: {} },
+    imgClearRow: { style: {} },
+    imgInfo: { textContent: '' }
+  };
+  const prevSb = {
+    currentImageData: '',
+    mediaUrl: () => '',
+    window: { DM_MEDIA: { isMediaRef: () => false, getSizeBytes: () => 0 } },
+    document: { getElementById: id => prevEls[id] },
+    Math, Number
+  };
+  vm.runInNewContext(html.match(/function updateImagePreview\(\)[\s\S]*?\n\}/)[0], prevSb);
+  for (const exotic of [Symbol('media:x'), Object.create(null)]) {
+    prevSb.currentImageData = exotic;
+    prevSb.updateImagePreview();
+    assert.strictEqual(prevEls.imgInfo.textContent, 'Saved image', 'updateImagePreview must handle exotic non-strings without throwing');
+  }
+
+  // Exact 7 WHATWG media regex literals remain byte-for-byte identical
+  const rePattern = /\/\^\[\\s\\u0000-\\u001f\\u180e\\u200b-\\u200d\\ufeff\]\*m\[\\t\\n\\r\]\*e\[\\t\\n\\r\]\*d\[\\t\\n\\r\]\*i\[\\t\\n\\r\]\*a\[\\t\\n\\r\]\*:\/i/g;
+  assert.deepStrictEqual({
+    'dm-media.js': (mediaSrc.match(rePattern) || []).length,
+    'index.html': (html.match(rePattern) || []).length,
+    'shot-editor.js': (shotSrc.match(rePattern) || []).length,
+    'v2-shell.js': (shellSrc.match(rePattern) || []).length,
+    'v2-words.js': (wordsSrc.match(rePattern) || []).length
+  }, {
+    'dm-media.js': 1,
+    'index.html': 3,
+    'shot-editor.js': 1,
+    'v2-shell.js': 1,
+    'v2-words.js': 1
+  }, 'all 7 WHATWG media regex literals must remain byte-for-byte identical');
+});
+
+test('M2-i7 regressions: openPickGen snapshot, native launch/pending/save busy guards, clearImage/closeQuickMine cancel, shot-editor error hardening', async () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const shotSrc = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  const refA = `media:${'a'.repeat(64)}.jpg`;
+  const refC = `media:${'c'.repeat(64)}.jpg`;
+
+  // Shared shot-editor.js sandbox
+  const makeCtx = canvasEl => ({
+    fillStyle: '', strokeStyle: '', lineWidth: 1, imageSmoothingEnabled: true, imageSmoothingQuality: 'high',
+    drawImage(src) {
+      if (src && src.naturalWidth) { canvasEl.width = src.naturalWidth; canvasEl.height = src.naturalHeight; }
+    },
+    fillRect() {}, strokeRect() {}, setLineDash() {}, beginPath() {}, arc() {}, fill() {}, moveTo() {}, lineTo() {}, stroke() {},
+    save() {}, restore() {}, clearRect() {},
+    getImageData(_x, _y, w, h) { return { width: w, height: h }; },
+    putImageData(d) { canvasEl.width = d.width; canvasEl.height = d.height; }
+  });
+  let throwRender = false;
+  const makeEl = (id, tag) => {
+    const el = {
+      id, tagName: tag || 'BUTTON', hidden: false, disabled: false, value: '18', textContent: '',
+      innerHTML: '', dataset: {}, style: {}, parentElement: { clientWidth: 360 },
+      width: 0, height: 0,
+      focus() {}, setAttribute() {}, getAttribute() { return null; }, setPointerCapture() {},
+      getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 50 }; },
+      addEventListener() {},
+      toDataURL() { return 'data:image/jpeg;base64,AAAA'; }
+    };
+    if (tag === 'CANVAS') {
+      const baseCtx = makeCtx(el);
+      const origDraw = baseCtx.drawImage;
+      baseCtx.drawImage = function(...args) {
+        if (throwRender) throw new Error('RENDER_BOOM');
+        return origDraw.apply(this, args);
+      };
+      el.getContext = () => baseCtx;
+    }
+    return el;
+  };
+  const toolEls = ['crop', 'cover', 'blur', 'draw'].map(t => Object.assign(makeEl('tool_' + t, 'BUTTON'), { dataset: { tool: t } }));
+  const els = {
+    shotDialog: Object.assign(makeEl('shotDialog', 'SECTION'), { hidden: true, querySelectorAll: sel => sel === '[data-tool]' ? toolEls : [] }),
+    shotCanvas: makeEl('shotCanvas', 'CANVAS'), shotCancel: makeEl('shotCancel', 'BUTTON'),
+    shotHint: makeEl('shotHint', 'P'), shotWidth: makeEl('shotWidth', 'INPUT'),
+    shotUndo: makeEl('shotUndo', 'BUTTON'), shotBtmStrip: makeEl('shotBtmStrip', 'BUTTON'),
+    shotCrop: makeEl('shotCrop', 'BUTTON'), shotUse: makeEl('shotUse', 'BUTTON'),
+    shotNoteOcr: makeEl('shotNoteOcr', 'BUTTON'), shotNoteClear: makeEl('shotNoteClear', 'BUTTON'),
+    shotNoteSend: makeEl('shotNoteSend', 'BUTTON'), shotNote: Object.assign(makeEl('shotNote', 'TEXTAREA'), { value: '' }),
+    editShot: makeEl('editShot', 'BUTTON'),
+    quickMineOverlay: Object.assign(makeEl('quickMineOverlay', 'DIV'), { hidden: false })
+  };
+  const createdImages = [];
+  const shotToasts = [];
+  let draftSavedCount = 0;
+  let mockPickGen = 1;
+  let saveCardsFn = () => true;
+  let throwOnImgSrc = false;
+  let draftSaveHook = null;
+  function MockImg() {
+    const img = { naturalWidth: 100, naturalHeight: 50, onload: null, onerror: null, _src: '' };
+    Object.defineProperty(img, 'src', {
+      get() { return img._src; },
+      set(v) { if (throwOnImgSrc) throw new Error('SRC_SET_BOOM'); img._src = v; }
+    });
+    createdImages.push(img);
+    return img;
+  }
+  const shotSb = {
+    window: null,
+    document: {
+      getElementById: id => els[id] || null,
+      createElement: t => makeEl('tmp', t.toUpperCase()),
+      body: { classList: { add() {}, remove() {} } },
+      addEventListener: () => {}
+    },
+    Image: MockImg,
+    currentImageData: refA,
+    currentBackImageData: '',
+    sentenceSlots: [{ text: '' }],
+    autoPinyin: () => '',
+    renderSentences: () => {},
+    updateImagePreview: () => {},
+    loadCards: () => [{ id: 'card_1', image: refA, backImage: '', sentences: [] }],
+    saveCards: cards => saveCardsFn(cards),
+    refreshUI: () => {},
+    toast: m => shotToasts.push(m),
+    DM_MEDIA: { resolveUrl: v => v, putDataUrl: async () => ({ ref: refA }) },
+    _getImagePickGen: () => mockPickGen,
+    _savingScene: false,
+    _editingCardImgId: '',
+    v2SaveMineDraft: () => { draftSavedCount++; if (draftSaveHook) draftSaveHook(); },
+    innerHeight: 800,
+    console, Array, Math, Number, String, JSON, Buffer, Promise
+  };
+  shotSb.window = shotSb;
+  shotSb.addEventListener = () => {};
+  vm.runInNewContext(shotSrc, shotSb, { filename: 'shot-editor.js' });
+
+  // 1a. openPickGen captured at editShot.onclick open time (not save-click time)
+  els.editShot.onclick();
+  createdImages.pop().onload();
+  assert.strictEqual(els.shotDialog.hidden, false);
+  mockPickGen = 2;
+  shotSb.currentImageData = refC;
+  draftSavedCount = 0;
+  shotToasts.length = 0;
+  await els.shotUse.onclick();
+  assert.strictEqual(shotSb.currentImageData, refC, 'stale shotDialog must not overwrite newer refC after _imagePickGen changed while open');
+  assert.strictEqual(draftSavedCount, 0, 'stale shotUse must not call v2SaveMineDraft');
+  assert.strictEqual(shotToasts.length, 0, 'stale shotUse must close silently');
+  assert.strictEqual(els.shotDialog.hidden, true);
+  assert.strictEqual(shotSb.window._isShotBusy(), false);
+
+  // 1b. _openPickGen also guards img.onload even if image string matches
+  shotSb.currentImageData = refA;
+  mockPickGen = 3;
+  els.editShot.onclick();
+  const sameSrcLoad = createdImages.pop();
+  mockPickGen = 4;
+  sameSrcLoad.onload();
+  assert.strictEqual(els.shotDialog.hidden, true, 'img.onload must abort when _imagePickGen changed during loading');
+  assert.strictEqual(shotSb.window._isShotBusy(), false);
+
+  // 1c. Re-check isStaleSave() right after applyNoteToSentences(true)
+  shotSb.window._savingScene = false;
+  shotSb.currentImageData = refC;
+  shotSb.sentenceSlots = [{ text: '' }];
+  els.shotNote.value = '新句子';
+  draftSavedCount = 0;
+  draftSaveHook = () => { shotSb.window._savingScene = true; shotSb.currentImageData = ''; };
+  els.editShot.onclick();
+  createdImages.pop().onload();
+  await els.shotUse.onclick();
+  draftSaveHook = null;
+  assert.strictEqual(shotSb.currentImageData, '', 'shotUse must not overwrite currentImageData if applyNoteToSentences triggered _savingScene');
+  assert.strictEqual(draftSavedCount, 1, 'only applyNoteToSentences should have called v2SaveMineDraft');
+  assert.strictEqual(els.shotDialog.hidden, true);
+  shotSb.window._savingScene = false;
+  els.shotNote.value = '';
+
+  // 2. onNativeLaunch() defers sharedImage while _isShotBusy() and usePendingShot() refuses & toasts
+  const pendingBtn = { hidden: true };
+  const launchToasts = [];
+  let confirmCalls = 0;
+  let launchDraftSaves = 0;
+  const launchSb = {
+    window: null,
+    _savingScene: false,
+    _imagePickGen: 10,
+    _editingCardImgId: '',
+    _pendingShot: '',
+    _shotHistory: [],
+    _shotLastSrc: '',
+    _isShotBusy: () => true,
+    currentImageData: refA,
+    currentBackImageData: '',
+    sentenceSlots: [{ text: '' }],
+    document: { getElementById: id => id === 'pendingShotBtn' ? pendingBtn : null },
+    AndroidBridge: { consumeLaunchPayload: () => JSON.stringify({ sharedImage: refC }) },
+    confirm: () => { confirmCalls++; return true; },
+    toast: m => launchToasts.push(m),
+    updateImagePreview: () => {},
+    persistMediaDataUrl: async x => x,
+    v2SaveMineDraft: () => { launchDraftSaves++; },
+    openQuickMine: () => {},
+    JSON, RegExp
+  };
+  launchSb.window = launchSb;
+  vm.runInNewContext(
+    html.match(/function usePendingShot\(\)[\s\S]*?\n\}/)[0] + '\n' +
+    html.match(/window\.onNativeLaunch = function\(\)[\s\S]*?\n\};/)[0],
+    launchSb
+  );
+  launchSb.window.onNativeLaunch();
+  assert.strictEqual(launchSb.currentImageData, refA, 'onNativeLaunch must not overwrite currentImageData while _isShotBusy');
+  assert.strictEqual(launchSb.window._pendingShot, refC, 'onNativeLaunch must defer sharedImage to _pendingShot while _isShotBusy');
+  assert.strictEqual(pendingBtn.hidden, false, 'pendingShotBtn must become visible');
+  assert.strictEqual(launchSb._imagePickGen, 10, 'onNativeLaunch must not bump _imagePickGen when deferred');
+  assert.strictEqual(confirmCalls, 0, 'onNativeLaunch must not prompt confirm while _isShotBusy');
+
+  launchSb.usePendingShot();
+  assert.strictEqual(launchSb.currentImageData, refA, 'usePendingShot must refuse while _isShotBusy');
+  assert.strictEqual(launchSb.window._pendingShot, refC, 'usePendingShot must preserve _pendingShot while _isShotBusy');
+  assert.strictEqual(launchSb._imagePickGen, 10);
+  assert.strictEqual(launchToasts[0], 'Finish or cancel the image editor first');
+
+  launchSb.window._isShotBusy = () => false;
+  launchSb.usePendingShot();
+  assert.strictEqual(launchSb.currentImageData, refC, 'usePendingShot must apply once _isShotBusy is false');
+  assert.strictEqual(pendingBtn.hidden, true);
+  assert.strictEqual(launchSb._imagePickGen, 11);
+  assert.strictEqual(launchDraftSaves, 1);
+
+  // 3a. clearImage() calls _closeShotIfOpen() in draft mode only (clears hidden _shotLoading)
+  let closeCalls = 0;
+  shotSb.window._editingCardImgId = '';
+  shotSb.currentImageData = refA;
+  els.editShot.onclick();
+  assert.strictEqual(els.shotDialog.hidden, true);
+  assert.strictEqual(shotSb.window._isShotBusy(), true, 'hidden _shotLoading must report busy');
+  const clearSb = {
+    _imagePickGen: 0,
+    currentImageData: refA,
+    currentBackImageData: '',
+    window: {
+      _editingCardImgId: '',
+      _shotHistory: [],
+      _shotLastSrc: '',
+      _closeShotIfOpen: () => { closeCalls++; return shotSb.window._closeShotIfOpen(); }
+    },
+    document: { getElementById: () => ({ value: 'x' }) },
+    updateImagePreview: () => {},
+    v2SaveMineDraft: () => {}
+  };
+  vm.runInNewContext(html.match(/function clearImage\(\)[\s\S]*?\n\}/)[0], clearSb);
+  clearSb.clearImage();
+  assert.strictEqual(closeCalls, 1, 'clearImage must call _closeShotIfOpen in draft mode');
+  assert.strictEqual(shotSb.window._isShotBusy(), false, 'clearImage must clear hidden _shotLoading');
+
+  clearSb.window._editingCardImgId = 'card_1';
+  clearSb.clearImage();
+  assert.strictEqual(closeCalls, 1, 'clearImage must not call _closeShotIfOpen while _editingCardImgId is set');
+
+  // 3b. closeQuickMine() calls _closeShotIfOpen() in both draft and card-edit modes (restoring draft before saveMineDraftNow)
+  const qmOv = { hidden: false };
+  const events = [];
+  const cqmSb = {
+    global: {
+      _savingScene: false,
+      _closeShotIfOpen: () => { events.push('close:' + shotSb.window._editingCardImgId); return shotSb.window._closeShotIfOpen(); }
+    },
+    document: { getElementById: id => id === 'quickMineOverlay' ? qmOv : null },
+    S: () => ({ saveMineDraftNow: () => events.push('save:' + shotSb.currentImageData) }),
+    syncBodyLock: () => {},
+    syncDraftDot: () => {},
+    activeTab: 'scenes',
+    renderHome: () => {}
+  };
+  vm.runInNewContext(shellSrc.match(/function closeQuickMine\(\)[\s\S]*?\n  \}/)[0], cqmSb);
+
+  // Draft hidden _shotLoading
+  shotSb.window._editingCardImgId = '';
+  shotSb.currentImageData = refA;
+  els.editShot.onclick();
+  assert.strictEqual(shotSb.window._isShotBusy(), true);
+  assert.strictEqual(cqmSb.closeQuickMine(), true);
+  assert.strictEqual(qmOv.hidden, true);
+  assert.strictEqual(shotSb.window._isShotBusy(), false, 'closeQuickMine must clear draft hidden _shotLoading');
+  assert.deepStrictEqual(events, ['close:', 'save:' + refA]);
+
+  // Card-edit hidden _shotLoading
+  events.length = 0;
+  qmOv.hidden = false;
+  shotSb.window._shotDraft = ['DRAFT_RESTORED', '', [], 'DRAFT_RESTORED'];
+  shotSb.window._editingCardImgId = 'card_1';
+  shotSb.currentImageData = refC;
+  els.editShot.onclick();
+  assert.strictEqual(shotSb.window._isShotBusy(), true);
+  assert.strictEqual(cqmSb.closeQuickMine(), true);
+  assert.strictEqual(shotSb.window._isShotBusy(), false, 'closeQuickMine must clear card-edit hidden _shotLoading');
+  assert.strictEqual(shotSb.window._editingCardImgId, '', 'closeQuickMine must clear _editingCardImgId');
+  assert.strictEqual(shotSb.currentImageData, 'DRAFT_RESTORED');
+  assert.deepStrictEqual(events, ['close:card_1', 'save:DRAFT_RESTORED']);
+
+  // 4. saveSceneCard() toasts when blocked by window._isShotBusy()
+  const saveToasts = [];
+  let commitCalls = 0;
+  const saveSb = {
+    _savingScene: false,
+    window: { _editingCardImgId: '', _isShotBusy: () => true },
+    sentenceSlots: [{ text: '你好', clozeGroups: { 0: 1 } }],
+    commitSavedSceneCard: () => { commitCalls++; },
+    toast: m => saveToasts.push(m)
+  };
+  vm.runInNewContext(html.match(/function saveSceneCard\(\)[\s\S]*?\n\}/)[0], saveSb);
+  saveSb.saveSceneCard();
+  assert.strictEqual(commitCalls, 0);
+  assert.strictEqual(saveToasts[0], 'Finish or cancel the image editor first');
+
+  // 5. shotUse.onclick catch (e) handles throwing .message getter, throwing Proxy, throwing toString, and Symbol message
+  const throwingGetterErr = {};
+  Object.defineProperty(throwingGetterErr, 'message', { get() { throw new Error('getter boom'); } });
+  const throwingProxyErr = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  const throwingToStrErr = { message: { toString() { throw new Error('toString boom'); } } };
+  const symbolMsgErr = { message: Symbol('x') };
+  for (const [label, errVal] of [
+    ['throwing .message getter', throwingGetterErr],
+    ['throwing Proxy', throwingProxyErr],
+    ['message throwing toString', throwingToStrErr],
+    ['Symbol message', symbolMsgErr]
+  ]) {
+    shotSb.window._savingScene = false;
+    shotSb.window._shotDraft = ['KEEP', '', [], 'KEEP'];
+    shotSb.window._editingCardImgId = 'card_1';
+    shotSb.currentImageData = refA;
+    shotSb.currentBackImageData = '';
+    shotToasts.length = 0;
+    saveCardsFn = () => { throw errVal; };
+    els.editShot.onclick();
+    createdImages.pop().onload();
+    await els.shotUse.onclick();
+    assert.strictEqual(shotToasts[0], 'Could not save image: Error', `${label}: must toast safe fallback message`);
+    assert.strictEqual(els.shotUse.disabled, false, `${label}: must re-enable #shotUse`);
+    assert.strictEqual(els.shotDialog.hidden, false, `${label}: must keep dialog open`);
+    els.shotCancel.onclick();
+  }
+
+  // 6. editShot.onclick wraps img.src setter throw and clears _shotLoading
+  shotSb.window._savingScene = false;
+  shotSb.window._editingCardImgId = '';
+  shotSb.currentImageData = refA;
+  shotToasts.length = 0;
+  throwOnImgSrc = true;
+  els.editShot.onclick();
+  throwOnImgSrc = false;
+  assert.strictEqual(shotSb.window._isShotBusy(), false, 'img.src setter throw must reset _shotLoading');
+  assert.strictEqual(els.shotDialog.hidden, true);
+  assert.strictEqual(shotToasts[0], 'Could not open screenshot');
+
+  // 7. shotUse.onclick resets _shotSaving if render() throws on entry
+  shotSb.currentImageData = refA;
+  shotToasts.length = 0;
+  throwRender = false;
+  els.editShot.onclick();
+  createdImages.pop().onload();
+  assert.strictEqual(els.shotDialog.hidden, false);
+  throwRender = true;
+  await els.shotUse.onclick();
+  throwRender = false;
+  assert.strictEqual(shotToasts[0], 'Could not save image: RENDER_BOOM', 'render throw in shotUse must be caught and toasted');
+  assert.strictEqual(els.shotUse.disabled, false, 'render throw fallback must re-enable #shotUse');
+  els.shotDialog.hidden = true;
+  assert.strictEqual(shotSb.window._isShotBusy(), false, '_shotSaving must be false after render throw so hiding dialog yields not busy');
+});
+
+test('M2-i8 regressions: addSentenceSlot/onNativeLaunch sharedText queue & flush, payload validation, async persist guards, shot-editor finally/Proxy/bi hardening', async () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const shotSrc = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  const refA = `media:${'a'.repeat(64)}.jpg`;
+  const refC = `media:${'c'.repeat(64)}.jpg`;
+  const dataPng = 'data:image/png;base64,AAAA';
+
+  // Helper to build a real index.html shared-text/save sandbox
+  function makeLaunchSandbox(opts) {
+    opts = opts || {};
+    const pendingBtn = { hidden: true };
+    const domEls = {
+      pendingShotBtn: pendingBtn,
+      meaningInput: { value: '' },
+      hmmInput: { value: '' },
+      sceneContextSelect: { value: 'default' },
+      sceneFrontHintChk: { checked: false },
+      mineLocalOnlyChk: { checked: false },
+      saveSceneBtn: { disabled: false },
+      'tab-mine': { querySelectorAll: () => [] }
+    };
+    const toasts = [];
+    const cards = [];
+    const draftSaves = [];
+    let openQmCalls = 0;
+    let draftCleared = 0;
+    let confirmCalls = 0;
+    const sb = {
+      window: null,
+      _savingScene: false,
+      _pendingSharedText: '',
+      _unlockOcrBtnAfterSave: null,
+      _imagePickGen: 0,
+      _editingCardImgId: '',
+      _pendingShot: '',
+      _shotHistory: [],
+      _shotLastSrc: '',
+      _isShotBusy: () => false,
+      currentImageData: opts.currentImageData || '',
+      currentBackImageData: '',
+      sentenceSlots: opts.sentenceSlots || [{ text: '', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false }],
+      document: {
+        getElementById: id => domEls[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => []
+      },
+      AndroidBridge: { consumeLaunchPayload: () => '{}' },
+      confirm: () => { confirmCalls++; return true; },
+      toast: m => toasts.push(m),
+      autoPinyin: s => s ? 'py:' + s : '',
+      ensureSlotGroups: s => { s.clozeGroups = s.clozeGroups || {}; s.clozedIdx = s.clozedIdx || []; return s; },
+      renderSentences: () => {},
+      renderChipsAndPinyin: () => {},
+      updateImagePreview: () => {},
+      clearImage: () => { sb.currentImageData = ''; sb.currentBackImageData = ''; },
+      loadCards: () => cards.slice(),
+      saveCards: next => { cards.length = 0; next.forEach(c => cards.push(c)); return true; },
+      recordMinedToday: () => {},
+      refreshUI: () => {},
+      buildSentenceRecords: slot => [{ plain: slot.text.trim(), targetWord: slot.text.trim() }],
+      freshId: () => 'id_' + Math.random().toString(36).slice(2, 8),
+      persistMediaDataUrl: opts.persistMediaDataUrl || (async x => x),
+      DM_MEDIA: opts.DM_MEDIA || { putDataUrl: async () => ({ ref: refC }) },
+      v2SaveMineDraft: () => { draftSaves.push(sb.sentenceSlots.map(s => s.text)); },
+      v2ClearMineDraft: () => { draftCleared++; },
+      openQuickMine: () => { openQmCalls++; },
+      Date, JSON, RegExp, Object, Array, String, Math, Promise
+    };
+    sb.window = sb;
+    const fns = [
+      html.match(/function addSentenceSlot\(initialText\)[\s\S]*?\n\}/)[0],
+      html.match(/function onSentenceInput\(idx, val\)[\s\S]*?\n\}/)[0],
+      html.match(/function commitSavedSceneCard\(card, localOnly\)[\s\S]*?\n\}/)[0],
+      html.match(/function saveSceneCard\(\)[\s\S]*?\n\}/)[0],
+      html.match(/function applySharedTextToDraft\(rawText\)[\s\S]*?\n\}/)[0],
+      html.match(/window\._flushPendingSharedText = function \(\)[\s\S]*?\n\};/)[0],
+      html.match(/function usePendingShot\(\)[\s\S]*?\n\}/)[0],
+      html.match(/window\.onNativeLaunch = function\(\)[\s\S]*?\n\};/)[0]
+    ].join('\n');
+    vm.runInNewContext(fns, sb);
+    return { sb, pendingBtn, toasts, cards, draftSaves, getOpenQmCalls: () => openQmCalls, getDraftCleared: () => draftCleared, getConfirmCalls: () => confirmCalls };
+  }
+
+  // 1. addSentenceSlot() returns early when _savingScene === true
+  {
+    const h = makeLaunchSandbox({ sentenceSlots: [{ text: '原句', clozeGroups: { 0: 1 } }] });
+    h.sb._savingScene = true;
+    h.sb.addSentenceSlot('不应加入');
+    assert.deepStrictEqual(h.sb.sentenceSlots.map(s => s.text), ['原句'], 'addSentenceSlot must return early while _savingScene is true');
+    assert.strictEqual(h.draftSaves.length, 0, 'addSentenceSlot must not write draft while _savingScene is true');
+    h.sb._savingScene = false;
+    h.sb.addSentenceSlot('允许加入');
+    assert.deepStrictEqual(h.sb.sentenceSlots.map(s => s.text), ['原句', '允许加入']);
+    assert.strictEqual(h.draftSaves.length, 1);
+  }
+
+  // 2. onNativeLaunch() sharedText mid-save (real saveSceneCard + commitSavedSceneCard) is deferred & flushed in finally
+  {
+    let resolvePersist;
+    const h = makeLaunchSandbox({
+      currentImageData: dataPng,
+      sentenceSlots: [{ text: '原句', clozeGroups: { 0: 1 }, clozedIdx: [], activeGroup: 1, charMode: false, pinyin: 'yuan', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false }],
+      persistMediaDataUrl: () => new Promise(r => { resolvePersist = r; })
+    });
+    h.sb.saveSceneCard();
+    assert.strictEqual(h.sb._savingScene, true, 'saveSceneCard must set _savingScene while awaiting persistMediaDataUrl');
+    h.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: '不能丢失的分享文本' });
+    h.sb.window.onNativeLaunch();
+    h.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: '第二条分享文本' });
+    h.sb.window.onNativeLaunch();
+    assert.deepStrictEqual(h.sb.sentenceSlots.map(s => s.text), ['原句'], 'sharedText must not mutate sentenceSlots mid-save');
+    assert.strictEqual(h.draftSaves.length, 0, 'queued sharedText must not save draft mid-save');
+    assert.strictEqual(h.getOpenQmCalls(), 0, 'onNativeLaunch must not open Quick Mine while saving');
+    assert.strictEqual(h.toasts[0], 'Shared text queued — finish current action first');
+    resolvePersist(refC);
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(h.sb._savingScene, false);
+    assert.deepStrictEqual(Array.from(h.cards[0].sentences, s => s.plain), ['原句'], 'saved card must contain only pre-save sentences');
+    assert.strictEqual(h.getDraftCleared(), 1);
+    assert.deepStrictEqual(Array.from(h.sb.sentenceSlots, s => s.text), ['不能丢失的分享文本', '第二条分享文本'], 'queued sharedText must split across fresh slots after saveSceneCard finally');
+    assert(h.draftSaves.length >= 1, 'flushed sharedText must persist to draft');
+  }
+
+  // 3. Combined sharedImage + sharedText while busy + malformed/non-string payloads
+  {
+    const h = makeLaunchSandbox({ currentImageData: refA });
+    h.sb.window._isShotBusy = () => true;
+    h.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedImage: refC, sharedText: '  排队文本  ' });
+    h.sb.window.onNativeLaunch();
+    assert.strictEqual(h.sb.currentImageData, refA);
+    assert.strictEqual(h.sb.window._pendingShot, refC);
+    assert.strictEqual(h.pendingBtn.hidden, false);
+    assert.deepStrictEqual(h.sb.sentenceSlots.map(s => s.text), ['']);
+    assert.strictEqual(h.getOpenQmCalls(), 0);
+    assert.strictEqual(h.toasts[0], 'Shared image & text queued — finish current action first');
+    assert.strictEqual(h.getConfirmCalls(), 0);
+
+    // Malformed / non-string payloads are ignored safely
+    h.sb.window._isShotBusy = () => false;
+    h.sb.window._pendingShot = '';
+    h.pendingBtn.hidden = true;
+    h.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedImage: 12345, sharedText: 67890 });
+    h.sb.window.onNativeLaunch();
+    h.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedImage: '   ', sharedText: '  \n\t ' });
+    h.sb.window.onNativeLaunch();
+    h.sb.AndroidBridge.consumeLaunchPayload = () => 'null';
+    h.sb.window.onNativeLaunch();
+    assert.strictEqual(h.sb.currentImageData, refA);
+    assert.strictEqual(h.sb.window._pendingShot, '');
+    assert.strictEqual(h.pendingBtn.hidden, true);
+    assert.deepStrictEqual(Array.from(h.sb.sentenceSlots, s => s.text), ['']);
+    // Flush queued text once idle
+    assert.strictEqual(h.sb.window._flushPendingSharedText(), true);
+    assert.deepStrictEqual(Array.from(h.sb.sentenceSlots, s => s.text), ['排队文本']);
+    assert.strictEqual(h.sb.window._flushPendingSharedText(), false, 'second flush must be a no-op');
+  }
+
+  // 4. Async persistMediaDataUrl().then() in usePendingShot() and onNativeLaunch() skips overwrite if busy
+  {
+    let resolveP1;
+    const h1 = makeLaunchSandbox({
+      currentImageData: '',
+      persistMediaDataUrl: () => new Promise(r => { resolveP1 = r; })
+    });
+    h1.sb.window._pendingShot = dataPng;
+    h1.sb.usePendingShot();
+    assert.strictEqual(h1.sb.currentImageData, dataPng);
+    h1.sb._savingScene = true;
+    resolveP1(refC);
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(h1.sb.currentImageData, dataPng, 'usePendingShot .then must skip overwrite while _savingScene');
+
+    let resolveP2;
+    const h2 = makeLaunchSandbox({
+      currentImageData: '',
+      persistMediaDataUrl: () => new Promise(r => { resolveP2 = r; })
+    });
+    h2.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedImage: dataPng });
+    h2.sb.window.onNativeLaunch();
+    assert.strictEqual(h2.sb.currentImageData, dataPng);
+    h2.sb.window._isShotBusy = () => true;
+    resolveP2(refC);
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(h2.sb.currentImageData, dataPng, 'onNativeLaunch .then must skip overwrite while _isShotBusy');
+  }
+
+  // 5. Real shot-editor.js integration:
+  //    (a) sharedText during open draft #shotDialog preserves #shotNote AND flushes on close()
+  //    (b) sharedText during card-edit with QM hidden does NOT flush on close(), flushes on openQuickMine()
+  //    (c) finally render() throw when entry render() succeeded resets _shotSaving & #shotUse.disabled (0 rejections)
+  //    (d) polymorphic Proxy e.message (string twice then Symbol) reads once with zero crash
+  //    (e) bi.src setter throw recovers cleanly & stale bi.onload / bi.onerror / bi.src close silently
+  {
+    const makeCtx = canvasEl => ({
+      fillStyle: '', strokeStyle: '', lineWidth: 1, imageSmoothingEnabled: true, imageSmoothingQuality: 'high',
+      drawImage(src) {
+        if (src && src.naturalWidth) { canvasEl.width = src.naturalWidth; canvasEl.height = src.naturalHeight; }
+      },
+      fillRect() {}, strokeRect() {}, setLineDash() {}, beginPath() {}, arc() {}, fill() {}, moveTo() {}, lineTo() {}, stroke() {},
+      save() {}, restore() {}, clearRect() {},
+      getImageData(_x, _y, w, h) { return { width: w, height: h }; },
+      putImageData(d) { canvasEl.width = d.width; canvasEl.height = d.height; }
+    });
+    let renderCalls = 0;
+    let throwOnRenderCall = -1;
+    const makeEl = (id, tag) => {
+      const el = {
+        id, tagName: tag || 'BUTTON', hidden: false, disabled: false, value: '18', textContent: '',
+        innerHTML: '', dataset: {}, style: {}, parentElement: { clientWidth: 360 },
+        width: 0, height: 0,
+        focus() {}, setAttribute() {}, getAttribute() { return null; }, setPointerCapture() {},
+        getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 50 }; },
+        addEventListener() {},
+        toDataURL() { return 'data:image/jpeg;base64,AAAA'; }
+      };
+      if (tag === 'CANVAS') {
+        const baseCtx = makeCtx(el);
+        const origDraw = baseCtx.drawImage;
+        baseCtx.drawImage = function(...args) {
+          if (id === 'shotCanvas') {
+            renderCalls++;
+            if (renderCalls === throwOnRenderCall) throw new Error('FINALLY_RENDER_BOOM');
+          }
+          return origDraw.apply(this, args);
+        };
+        el.getContext = () => baseCtx;
+      }
+      return el;
+    };
+    const toolEls = ['crop', 'cover', 'blur', 'draw'].map(t => Object.assign(makeEl('tool_' + t, 'BUTTON'), { dataset: { tool: t } }));
+    const els = {
+      shotDialog: Object.assign(makeEl('shotDialog', 'SECTION'), { hidden: true, querySelectorAll: sel => sel === '[data-tool]' ? toolEls : [] }),
+      shotCanvas: makeEl('shotCanvas', 'CANVAS'), shotCancel: makeEl('shotCancel', 'BUTTON'),
+      shotHint: makeEl('shotHint', 'P'), shotWidth: makeEl('shotWidth', 'INPUT'),
+      shotUndo: makeEl('shotUndo', 'BUTTON'), shotBtmStrip: makeEl('shotBtmStrip', 'BUTTON'),
+      shotCrop: makeEl('shotCrop', 'BUTTON'), shotUse: makeEl('shotUse', 'BUTTON'),
+      shotNoteOcr: makeEl('shotNoteOcr', 'BUTTON'), shotNoteClear: makeEl('shotNoteClear', 'BUTTON'),
+      shotNoteSend: makeEl('shotNoteSend', 'BUTTON'), shotNote: Object.assign(makeEl('shotNote', 'TEXTAREA'), { value: '' }),
+      editShot: makeEl('editShot', 'BUTTON'),
+      quickMineOverlay: Object.assign(makeEl('quickMineOverlay', 'DIV'), { hidden: false }),
+      pendingShotBtn: makeEl('pendingShotBtn', 'BUTTON')
+    };
+    const createdImages = [];
+    const shotToasts = [];
+    let mockPickGen = 1;
+    let saveCardsFn = () => true;
+    let throwOnBiSrc = false;
+    let bumpOnBiSrc = false;
+    let imgCreateCount = 0;
+    function MockImg() {
+      const idx = ++imgCreateCount;
+      const img = { naturalWidth: 100, naturalHeight: 50, onload: null, onerror: null, _src: '', _idx: idx };
+      Object.defineProperty(img, 'src', {
+        get() { return img._src; },
+        set(v) {
+          if (bumpOnBiSrc && v === 'BACK_URL') mockPickGen++;
+          if (throwOnBiSrc && v === 'BACK_URL') throw new Error('BI_SRC_BOOM');
+          img._src = v;
+        }
+      });
+      createdImages.push(img);
+      return img;
+    }
+    let openQmCalls = 0;
+    const sb = {
+      window: null,
+      document: {
+        getElementById: id => els[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: t => makeEl('tmp', t.toUpperCase()),
+        body: { classList: { add() {}, remove() {} } },
+        addEventListener: () => {}
+      },
+      Image: MockImg,
+      AndroidBridge: { consumeLaunchPayload: () => '{}' },
+      _savingScene: false,
+      _pendingSharedText: '',
+      _editingCardImgId: '',
+      _pendingShot: '',
+      _shotHistory: [],
+      _shotLastSrc: '',
+      currentImageData: refA,
+      currentBackImageData: '',
+      sentenceSlots: [{ text: '', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false }],
+      ensureSlotGroups: s => { s.clozeGroups = s.clozeGroups || {}; s.clozedIdx = s.clozedIdx || []; return s; },
+      autoPinyin: s => s ? 'py:' + s : '',
+      renderSentences: () => {},
+      renderChipsAndPinyin: () => {},
+      updateImagePreview: () => {},
+      loadCards: () => [{ id: 'card_1', image: refA, backImage: '', sentences: [] }],
+      saveCards: cards => saveCardsFn(cards),
+      refreshUI: () => {},
+      toast: m => shotToasts.push(m),
+      confirm: () => true,
+      persistMediaDataUrl: async x => x,
+      DM_MEDIA: { resolveUrl: v => v === refC ? 'BACK_URL' : v, putDataUrl: async () => ({ ref: refA }) },
+      _getImagePickGen: () => mockPickGen,
+      v2SaveMineDraft: () => {},
+      openQuickMine: () => { openQmCalls++; els.quickMineOverlay.hidden = false; },
+      innerHeight: 800,
+      console, Array, Math, Number, String, JSON, Buffer, Promise, RegExp, Object
+    };
+    sb.window = sb;
+    sb.addEventListener = () => {};
+    vm.runInNewContext(
+      shotSrc + '\n' +
+      html.match(/function addSentenceSlot\(initialText\)[\s\S]*?\n\}/)[0] + '\n' +
+      html.match(/function onSentenceInput\(idx, val\)[\s\S]*?\n\}/)[0] + '\n' +
+      html.match(/function applySharedTextToDraft\(rawText\)[\s\S]*?\n\}/)[0] + '\n' +
+      html.match(/window\._flushPendingSharedText = function \(\)[\s\S]*?\n\};/)[0] + '\n' +
+      html.match(/window\.onNativeLaunch = function\(\)[\s\S]*?\n\};/)[0],
+      sb
+    );
+
+    // (a) Draft #shotDialog open with #shotNote: sharedText queued, #shotNote NOT suppressed, sharedText appended on close()
+    els.shotNote.value = '旧字幕';
+    els.editShot.onclick();
+    createdImages.pop().onload();
+    assert.strictEqual(els.shotDialog.hidden, false);
+    sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: '后台分享句' });
+    sb.window.onNativeLaunch();
+    assert.deepStrictEqual(sb.sentenceSlots.map(s => s.text), [''], 'sharedText must not touch sentenceSlots while #shotDialog is open');
+    await els.shotUse.onclick();
+    assert.strictEqual(els.shotDialog.hidden, true);
+    assert.deepStrictEqual(Array.from(sb.sentenceSlots, s => s.text), ['旧字幕', '后台分享句'], 'shotUse must keep #shotNote AND close() must flush queued sharedText');
+
+    // (b) Card-edit with QM hidden: sharedText queued, QM NOT popped, close() does NOT flush while QM hidden, openQuickMine() flushes
+    const shellOpenSb = {
+      global: sb.window,
+      document: { getElementById: id => els[id] || null },
+      syncBodyLock: () => {}
+    };
+    vm.runInNewContext(shellSrc.match(/function openQuickMine\(\)[\s\S]*?\n  \}/)[0], shellOpenSb);
+    sb.sentenceSlots = [{ text: '草稿句', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false }];
+    els.quickMineOverlay.hidden = true;
+    sb.window._shotDraft = [refA, '', [], refA];
+    sb.window._editingCardImgId = 'card_1';
+    openQmCalls = 0;
+    sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: '卡编辑分享句' });
+    sb.window.onNativeLaunch();
+    assert.strictEqual(openQmCalls, 0, 'onNativeLaunch must not open Quick Mine during card-edit');
+    assert.strictEqual(els.quickMineOverlay.hidden, true);
+    assert.deepStrictEqual(sb.sentenceSlots.map(s => s.text), ['草稿句']);
+    els.editShot.onclick();
+    createdImages.pop().onload();
+    els.shotCancel.onclick();
+    assert.deepStrictEqual(Array.from(sb.sentenceSlots, s => s.text), ['草稿句'], 'close() must not flush while Quick Mine is hidden');
+    shellOpenSb.openQuickMine();
+    assert.strictEqual(els.quickMineOverlay.hidden, false);
+    assert.deepStrictEqual(Array.from(sb.sentenceSlots, s => s.text), ['草稿句', '卡编辑分享句'], 'openQuickMine() must flush queued sharedText');
+
+    // (c) finally render() throw when entry render() succeeded (0 unhandled rejections, _shotSaving=false, #shotUse enabled)
+    let unhandled = null;
+    const onUnhandled = err => { unhandled = err; };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      els.quickMineOverlay.hidden = false;
+      sb.window._editingCardImgId = 'card_1';
+      sb.window._shotDraft = [refA, '', [], refA];
+      saveCardsFn = () => false;
+      shotToasts.length = 0;
+      els.editShot.onclick();
+      createdImages.pop().onload();
+      renderCalls = 0;
+      throwOnRenderCall = 2; // call 1 (entry) succeeds; call 2 (finally) throws
+      await els.shotUse.onclick();
+      throwOnRenderCall = -1;
+      await new Promise(r => setImmediate(r));
+      assert.strictEqual(unhandled, null, 'finally render() throw must not emit unhandledRejection');
+      assert.strictEqual(els.shotUse.disabled, false, 'finally render() fallback must re-enable #shotUse');
+      assert.strictEqual(els.shotDialog.hidden, false);
+      els.shotDialog.hidden = true;
+      assert.strictEqual(sb.window._isShotBusy(), false, '_shotSaving must be false after finally render() throw');
+      sb.window._editingCardImgId = '';
+
+      // (d) Polymorphic Proxy e.message (string twice then Symbol) read ONCE without crash
+      let msgReads = 0;
+      const polyErr = new Proxy({}, {
+        get(_t, prop) {
+          if (prop === 'message') {
+            msgReads++;
+            return msgReads <= 2 ? 'ok' : Symbol('boom');
+          }
+          return undefined;
+        }
+      });
+      sb.window._editingCardImgId = 'card_1';
+      sb.window._shotDraft = [refA, '', [], refA];
+      saveCardsFn = () => { throw polyErr; };
+      shotToasts.length = 0;
+      els.editShot.onclick();
+      createdImages.pop().onload();
+      await els.shotUse.onclick();
+      assert.strictEqual(msgReads, 1, 'catch(e) must read e.message exactly once');
+      assert.strictEqual(shotToasts[0], 'Could not save image: ok');
+      assert.strictEqual(els.shotUse.disabled, false);
+      els.shotCancel.onclick();
+
+      // (e) bi.src setter throw recovers cleanly & stale _openPickGen on bi.onload / bi.onerror / bi.src closes silently
+      sb.window._editingCardImgId = '';
+      sb.currentImageData = refA;
+      sb.currentBackImageData = refC;
+      shotToasts.length = 0;
+      throwOnBiSrc = true;
+      els.editShot.onclick();
+      createdImages.pop().onload();
+      throwOnBiSrc = false;
+      assert.strictEqual(els.shotDialog.hidden, false);
+      assert.strictEqual(els.shotHint.textContent, 'Could not load original unmasked image');
+      assert.strictEqual(els.shotUse.disabled, true);
+      assert.strictEqual(els.shotCancel.disabled, false);
+      assert.strictEqual(shotToasts[0], 'Could not load original unmasked image');
+      els.shotCancel.onclick();
+
+      // stale _openPickGen on bi.src setter throw closes silently
+      mockPickGen = 8;
+      shotToasts.length = 0;
+      bumpOnBiSrc = true;
+      throwOnBiSrc = true;
+      els.editShot.onclick();
+      createdImages.pop().onload();
+      bumpOnBiSrc = false;
+      throwOnBiSrc = false;
+      assert.strictEqual(els.shotDialog.hidden, true, 'stale bi.src setter throw must close silently');
+      assert.strictEqual(sb.window._isShotBusy(), false);
+      assert.strictEqual(shotToasts.length, 0, 'stale bi.src setter throw must not toast');
+
+      // stale _openPickGen on bi.onload (mismatch)
+      mockPickGen = 10;
+      shotToasts.length = 0;
+      els.editShot.onclick();
+      const f1 = createdImages.pop();
+      f1.onload();
+      const b1 = createdImages.pop();
+      mockPickGen = 11;
+      b1.naturalWidth = 80; b1.naturalHeight = 50;
+      b1.onload();
+      assert.strictEqual(els.shotDialog.hidden, true, 'stale bi.onload must close silently');
+      assert.strictEqual(sb.window._isShotBusy(), false);
+      assert.strictEqual(shotToasts.length, 0, 'stale bi.onload must not toast');
+
+      // stale _openPickGen on bi.onerror
+      mockPickGen = 12;
+      shotToasts.length = 0;
+      els.editShot.onclick();
+      const f2 = createdImages.pop();
+      f2.onload();
+      const b2 = createdImages.pop();
+      mockPickGen = 13;
+      b2.onerror();
+      assert.strictEqual(els.shotDialog.hidden, true, 'stale bi.onerror must close silently');
+      assert.strictEqual(sb.window._isShotBusy(), false);
+      assert.strictEqual(shotToasts.length, 0, 'stale bi.onerror must not toast');
+
+      // card-edit bi.onload unaffected by _imagePickGen bump
+      sb.window._editingCardImgId = 'card_1';
+      sb.window._shotDraft = [refA, '', [], refA];
+      mockPickGen = 20;
+      shotToasts.length = 0;
+      els.editShot.onclick();
+      const f3 = createdImages.pop();
+      f3.onload();
+      const b3 = createdImages.pop();
+      mockPickGen = 21;
+      b3.naturalWidth = 100; b3.naturalHeight = 50;
+      b3.onload();
+      assert.strictEqual(els.shotDialog.hidden, false, 'card-edit bi.onload must ignore _imagePickGen bumps');
+      assert.strictEqual(els.shotUse.disabled, false);
+      els.shotCancel.onclick();
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+    }
+  }
+});
+
+test('M2-i9 regressions: unqueued async save slot reset, empty-slot reuse, 4-line cap preservation, FIFO onNativeLaunch, has-draft sync, shot-editor hardening', async () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const shotSrc = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const refA = 'media:' + 'a'.repeat(64) + '.jpg';
+  const refC = 'media:' + 'c'.repeat(64) + '.jpg';
+  const dataPng = 'data:image/png;base64,AA==';
+  const mkSlot = (text, clozeGroups) => ({
+    text, clozedIdx: [], clozeGroups: clozeGroups || {}, activeGroup: 1, charMode: false,
+    pinyin: text ? 'py:' + text : '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false
+  });
+
+  function makeI9LaunchSandbox(opts) {
+    opts = opts || {};
+    const pendingBtn = { hidden: true };
+    const qmOverlay = { hidden: true };
+    const fabClasses = new Set();
+    const fabEl = {
+      classList: {
+        toggle: (cls, force) => {
+          if (force === undefined) { if (fabClasses.has(cls)) fabClasses.delete(cls); else fabClasses.add(cls); }
+          else if (force) fabClasses.add(cls); else fabClasses.delete(cls);
+        },
+        contains: cls => fabClasses.has(cls)
+      }
+    };
+    const domEls = {
+      pendingShotBtn: pendingBtn,
+      quickMineOverlay: qmOverlay,
+      fabQuickMine: fabEl,
+      meaningInput: { value: '' },
+      hmmInput: { value: '' },
+      sceneContextSelect: { value: 'default' },
+      mineLocalOnlyChk: { checked: false },
+      sceneFrontHintChk: { checked: false }
+    };
+    const toasts = [];
+    const cards = [];
+    const draftSaves = [];
+    const renderHistory = [];
+    let openQmCalls = 0;
+    let draftCleared = 0;
+    let saveCardsImpl = opts.saveCards || (next => { cards.length = 0; next.forEach(c => cards.push(c)); return true; });
+    const sb = {
+      window: null,
+      _savingScene: false,
+      _pendingSharedText: '',
+      _unlockOcrBtnAfterSave: null,
+      _imagePickGen: 0,
+      _editingCardImgId: '',
+      _pendingShot: '',
+      _shotHistory: [],
+      _shotLastSrc: '',
+      _isShotBusy: () => false,
+      currentImageData: opts.currentImageData || '',
+      currentBackImageData: '',
+      sentenceSlots: opts.sentenceSlots || [mkSlot('')],
+      document: {
+        getElementById: id => domEls[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => []
+      },
+      AndroidBridge: { consumeLaunchPayload: () => '{}' },
+      confirm: () => true,
+      toast: m => toasts.push(m),
+      autoPinyin: s => s ? 'py:' + s : '',
+      ensureSlotGroups: s => { s.clozeGroups = s.clozeGroups || {}; s.clozedIdx = s.clozedIdx || []; return s; },
+      renderSentences: () => { renderHistory.push(sb.sentenceSlots.map(s => s && s.text)); },
+      renderChipsAndPinyin: () => {},
+      updateImagePreview: () => {},
+      clearImage: () => { sb.currentImageData = ''; sb.currentBackImageData = ''; },
+      loadCards: () => cards.slice(),
+      saveCards: next => saveCardsImpl(next),
+      recordMinedToday: () => {},
+      refreshUI: () => { fabEl.classList.toggle('has-draft', !!(sb.DM2 && sb.DM2.hasMineDraft())); },
+      buildSentenceRecords: slot => [{ plain: slot.text.trim(), targetWord: slot.text.trim() }],
+      freshId: () => 'id_' + Math.random().toString(36).slice(2, 8),
+      persistMediaDataUrl: opts.persistMediaDataUrl || (async x => x),
+      DM_MEDIA: opts.DM_MEDIA || { putDataUrl: async () => ({ ref: refC }) },
+      DM2: opts.DM2 || { hasMineDraft: () => sb.sentenceSlots.some(s => s && typeof s.text === 'string' && s.text.trim().length > 0) },
+      v2SaveMineDraft: () => { draftSaves.push(sb.sentenceSlots.map(s => s && s.text)); },
+      v2ClearMineDraft: () => { draftCleared++; },
+      openQuickMine: opts.openQuickMine || (() => { openQmCalls++; qmOverlay.hidden = false; }),
+      Date, JSON, RegExp, Object, Array, String, Math, Promise
+    };
+    sb.window = sb;
+    if (opts.useRealOpenQuickMine) {
+      const shellOpenSb = {
+        global: sb.window,
+        document: { getElementById: id => domEls[id] || null },
+        syncBodyLock: () => {}
+      };
+      vm.runInNewContext(shellSrc.match(/function openQuickMine\(\)[\s\S]*?\n  \}/)[0], shellOpenSb);
+      sb.openQuickMine = () => { openQmCalls++; shellOpenSb.openQuickMine(); };
+    }
+    const fns = [
+      html.match(/function addSentenceSlot\(initialText\)[\s\S]*?\n\}/)[0],
+      html.match(/function onSentenceInput\(idx, val\)[\s\S]*?\n\}/)[0],
+      html.match(/function commitSavedSceneCard\(card, localOnly\)[\s\S]*?\n\}/)[0],
+      html.match(/function saveSceneCard\(\)[\s\S]*?\n\}/)[0],
+      html.match(/function applySharedTextToDraft\(rawText\)[\s\S]*?\n\}/)[0],
+      html.match(/window\._flushPendingSharedText = function \(\)[\s\S]*?\n\};/)[0],
+      html.match(/function usePendingShot\(\)[\s\S]*?\n\}/)[0],
+      html.match(/window\.onNativeLaunch = function\(\)[\s\S]*?\n\};/)[0]
+    ].join('\n');
+    vm.runInNewContext(fns, sb);
+    return {
+      sb, qmOverlay, fabEl, toasts, cards, draftSaves, renderHistory,
+      getOpenQmCalls: () => openQmCalls,
+      getDraftCleared: () => draftCleared,
+      setSaveCards: fn => { saveCardsImpl = fn; }
+    };
+  }
+
+  // 1. F1/H1/M2l — Unqueued async saveSceneCard() (zero queued sharedText)
+  {
+    let resolvePersist;
+    const h = makeI9LaunchSandbox({
+      currentImageData: dataPng,
+      sentenceSlots: [mkSlot('异步保存原句', { 0: 1 })],
+      persistMediaDataUrl: () => new Promise(r => { resolvePersist = r; })
+    });
+    h.sb.saveSceneCard();
+    assert.strictEqual(h.sb._savingScene, true, 'saveSceneCard must hold _savingScene while persisting');
+    resolvePersist(refC);
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(h.sb._savingScene, false);
+    assert.strictEqual(h.cards.length, 1);
+    assert.strictEqual(h.cards[0].sentences[0].plain, '异步保存原句');
+    assert.strictEqual(h.sb.sentenceSlots.length, 1, 'commitSavedSceneCard must leave 1 fresh blank slot while _savingScene is true');
+    assert.strictEqual(h.sb.sentenceSlots[0].text, '');
+    assert.deepStrictEqual(Array.from(h.renderHistory[0]), [''], 'commitSavedSceneCard must invoke renderSentences() with blank slot');
+    assert.strictEqual(h.getDraftCleared(), 1);
+    assert.strictEqual(h.draftSaves.length, 0, 'commitSavedSceneCard must not trigger redundant draft save before clear');
+    h.sb.onSentenceInput(0, '新句子');
+    assert.strictEqual(h.sb.sentenceSlots[0].text, '新句子', 'editing slot 0 after unqueued async save must not throw');
+  }
+
+  // 2. M2m / L1 — applySharedTextToDraft() & _flushPendingSharedText() edge cases
+  {
+    // [] -> ['空数组'], single draft save
+    const hEmpty = makeI9LaunchSandbox({ sentenceSlots: [] });
+    assert.strictEqual(hEmpty.sb.applySharedTextToDraft('空数组'), true);
+    assert.deepStrictEqual(Array.from(hEmpty.sb.sentenceSlots, s => s.text), ['空数组']);
+    assert.strictEqual(hEmpty.draftSaves.length, 1);
+
+    // [''] -> ['单空槽'], single draft save
+    const hOneBlank = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('')] });
+    assert.strictEqual(hOneBlank.sb.applySharedTextToDraft('单空槽'), true);
+    assert.deepStrictEqual(Array.from(hOneBlank.sb.sentenceSlots, s => s.text), ['单空槽']);
+    assert.strictEqual(hOneBlank.draftSaves.length, 1);
+
+    // ['A', ''] -> reuses slot 1
+    const hReuse2 = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('A'), mkSlot('')] });
+    assert.strictEqual(hReuse2.sb.applySharedTextToDraft('二槽'), true);
+    assert.deepStrictEqual(Array.from(hReuse2.sb.sentenceSlots, s => s.text), ['A', '二槽']);
+    assert.strictEqual(hReuse2.draftSaves.length, 1);
+
+    // ['B1','B2','B3',''] -> reuses slot 3
+    const hReuse4 = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('B1'), mkSlot('B2'), mkSlot('B3'), mkSlot('')] });
+    assert.strictEqual(hReuse4.sb.applySharedTextToDraft('四槽'), true);
+    assert.deepStrictEqual(Array.from(hReuse4.sb.sentenceSlots, s => s.text), ['B1', 'B2', 'B3', '四槽']);
+
+    // Direct 4-line cap
+    const hFull = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('B1'), mkSlot('B2'), mkSlot('B3'), mkSlot('B4')] });
+    assert.strictEqual(hFull.sb.applySharedTextToDraft('B5'), false);
+    assert.deepStrictEqual(Array.from(hFull.sb.sentenceSlots, s => s.text), ['B1', 'B2', 'B3', 'B4']);
+    assert.strictEqual(hFull.draftSaves.length, 0, 'capped applySharedTextToDraft must not call v2SaveMineDraft');
+    assert.deepStrictEqual(hFull.toasts, ['Max 4 lines per scene']);
+
+    // Queued 4-line cap preservation & drain after freeing a slot
+    hFull.toasts.length = 0;
+    hFull.sb._pendingSharedText = 'B5';
+    assert.strictEqual(hFull.sb.window._flushPendingSharedText(), false);
+    assert.strictEqual(hFull.sb._pendingSharedText, 'B5', '4-line cap must keep _pendingSharedText queued');
+    assert.strictEqual(hFull.draftSaves.length, 0);
+    assert.deepStrictEqual(hFull.toasts, ['Max 4 lines per scene — shared text kept queued']);
+    hFull.sb.sentenceSlots.pop();
+    assert.strictEqual(hFull.sb.window._flushPendingSharedText(), true);
+    assert.deepStrictEqual(Array.from(hFull.sb.sentenceSlots, s => s.text), ['B1', 'B2', 'B3', 'B5']);
+    assert.strictEqual(hFull.sb._pendingSharedText, '');
+
+    // Null element skipped safely
+    const hNullSlot = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('A'), null] });
+    assert.strictEqual(hNullSlot.sb.applySharedTextToDraft('X'), true);
+    assert.strictEqual(hNullSlot.sb.sentenceSlots.length, 3);
+    assert.strictEqual(hNullSlot.sb.sentenceSlots[0].text, 'A');
+    assert.strictEqual(hNullSlot.sb.sentenceSlots[1], null);
+    assert.strictEqual(hNullSlot.sb.sentenceSlots[2].text, 'X');
+
+    // _savingScene === true blocks applySharedTextToDraft with zero side effects
+    const hBusy = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('A')] });
+    hBusy.sb._savingScene = true;
+    assert.strictEqual(hBusy.sb.applySharedTextToDraft('X'), false);
+    assert.deepStrictEqual(Array.from(hBusy.sb.sentenceSlots, s => s.text), ['A']);
+    assert.strictEqual(hBusy.toasts.length, 0);
+    assert.strictEqual(hBusy.draftSaves.length, 0);
+  }
+
+  // 3. 4-line / 2-line saveSceneCard() failure vs success with queued _pendingSharedText
+  {
+    // 4 lines + saveCards() returns false
+    let res1;
+    const h1 = makeI9LaunchSandbox({
+      currentImageData: dataPng,
+      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })],
+      persistMediaDataUrl: () => new Promise(r => { res1 = r; })
+    });
+    h1.setSaveCards(() => { h1.toasts.push('Could not save changes. Your saved cards are unchanged.'); return false; });
+    h1.sb.saveSceneCard();
+    h1.sb._pendingSharedText = 'L5';
+    res1(refC);
+    await new Promise(r => setImmediate(r));
+    assert.deepStrictEqual(Array.from(h1.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3', 'L4']);
+    assert.strictEqual(h1.sb._pendingSharedText, 'L5');
+    assert.deepStrictEqual(h1.toasts, ['Could not save changes. Your saved cards are unchanged.'], 'failed 4-line save toast must not be clobbered');
+
+    // 4 lines + persistMediaDataUrl rejects
+    let rej2;
+    const h2 = makeI9LaunchSandbox({
+      currentImageData: dataPng,
+      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })],
+      persistMediaDataUrl: () => new Promise((_r, rej) => { rej2 = rej; })
+    });
+    h2.sb.saveSceneCard();
+    h2.sb._pendingSharedText = 'L5';
+    rej2(new Error('DISK_FULL'));
+    await new Promise(r => setImmediate(r));
+    assert.deepStrictEqual(Array.from(h2.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3', 'L4']);
+    assert.strictEqual(h2.sb._pendingSharedText, 'L5');
+    assert.deepStrictEqual(h2.toasts, ['Could not save scene: DISK_FULL'], 'rejected persistMediaDataUrl toast must not be clobbered');
+
+    // 2 lines + saveCards() returns false -> queued text still flushes, save-error toast intact
+    let res3;
+    const h3 = makeI9LaunchSandbox({
+      currentImageData: dataPng,
+      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 })],
+      persistMediaDataUrl: () => new Promise(r => { res3 = r; })
+    });
+    h3.setSaveCards(() => { h3.toasts.push('Could not save changes. Your saved cards are unchanged.'); return false; });
+    h3.sb.saveSceneCard();
+    h3.sb._pendingSharedText = 'L3';
+    res3(refC);
+    await new Promise(r => setImmediate(r));
+    assert.deepStrictEqual(Array.from(h3.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3']);
+    assert.strictEqual(h3.sb._pendingSharedText, '');
+    assert.deepStrictEqual(h3.toasts, ['Could not save changes. Your saved cards are unchanged.']);
+
+    // 4 lines + save succeeds -> resets to 1 blank slot then flushes L5 into slot 0
+    let res4;
+    const h4 = makeI9LaunchSandbox({
+      currentImageData: dataPng,
+      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })],
+      persistMediaDataUrl: () => new Promise(r => { res4 = r; })
+    });
+    h4.sb.saveSceneCard();
+    h4.sb._pendingSharedText = 'L5';
+    res4(refC);
+    await new Promise(r => setImmediate(r));
+    assert.deepStrictEqual(Array.from(h4.sb.sentenceSlots, s => s.text), ['L5']);
+    assert.strictEqual(h4.sb._pendingSharedText, '');
+    assert.deepStrictEqual(h4.toasts, ['Saved scene card!']);
+  }
+
+  // 4. M1 — onNativeLaunch() FIFO order wired to real extracted v2-shell.js openQuickMine()
+  {
+    // Room available
+    const hRoom = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('原')], useRealOpenQuickMine: true });
+    hRoom.sb._pendingSharedText = 'FIRST';
+    hRoom.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: 'SECOND' });
+    hRoom.sb.window.onNativeLaunch();
+    assert.deepStrictEqual(Array.from(hRoom.sb.sentenceSlots, s => s.text), ['原', 'FIRST', 'SECOND']);
+    assert.strictEqual(hRoom.sb._pendingSharedText, '');
+    assert.strictEqual(hRoom.qmOverlay.hidden, false);
+
+    // 1 slot left
+    const hOneLeft = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('A'), mkSlot('B'), mkSlot('C'), mkSlot('')], useRealOpenQuickMine: true });
+    hOneLeft.sb._pendingSharedText = 'FIRST';
+    hOneLeft.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: 'SECOND' });
+    hOneLeft.sb.window.onNativeLaunch();
+    assert.deepStrictEqual(Array.from(hOneLeft.sb.sentenceSlots, s => s.text), ['A', 'B', 'C', 'FIRST']);
+    assert.strictEqual(hOneLeft.sb._pendingSharedText, 'SECOND');
+    assert.strictEqual(hOneLeft.toasts.length, 1, 'must emit exactly 1 cap toast when 1 slot left');
+    assert.strictEqual(hOneLeft.sb.window._muteNextSharedTextCapToast, undefined);
+
+    // Full (4 lines)
+    const hCap = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('A'), mkSlot('B'), mkSlot('C'), mkSlot('D')], useRealOpenQuickMine: true });
+    hCap.sb._pendingSharedText = 'FIRST';
+    hCap.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: 'SECOND' });
+    hCap.sb.window.onNativeLaunch();
+    assert.deepStrictEqual(Array.from(hCap.sb.sentenceSlots, s => s.text), ['A', 'B', 'C', 'D']);
+    assert.strictEqual(hCap.sb._pendingSharedText, 'FIRST\nSECOND');
+    assert.strictEqual(hCap.toasts.length, 1, 'must emit exactly 1 cap toast when draft is full');
+    assert.strictEqual(hCap.sb.window._muteNextSharedTextCapToast, undefined);
+
+    // Throwing openQuickMine() must still delete _muteNextSharedTextCapToast
+    const hThrow = makeI9LaunchSandbox({
+      sentenceSlots: [mkSlot('A'), mkSlot('B'), mkSlot('C'), mkSlot('D')],
+      openQuickMine: () => { throw new Error('QM_THROW'); }
+    });
+    hThrow.sb._pendingSharedText = 'FIRST';
+    hThrow.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: 'SECOND' });
+    hThrow.sb.window.onNativeLaunch();
+    assert.strictEqual(hThrow.sb.window._muteNextSharedTextCapToast, undefined);
+  }
+
+  // 5. L_i8_1 — p.sharedImage trimming & array payload rejection
+  {
+    const h = makeI9LaunchSandbox();
+    h.sb.AndroidBridge.consumeLaunchPayload = () => '[]';
+    h.sb.window.onNativeLaunch();
+    assert.strictEqual(h.getOpenQmCalls(), 0, 'array launch payload must be rejected');
+    assert.strictEqual(h.sb.currentImageData, '');
+    assert.strictEqual(h.toasts.length, 0);
+
+    h.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedImage: '   ' + refC + '   ' });
+    h.sb.window.onNativeLaunch();
+    assert.strictEqual(h.sb.currentImageData, refC, 'sharedImage must be trimmed on store');
+    assert.strictEqual(h.getOpenQmCalls(), 1);
+  }
+
+  // 6. L_i8_2 — Immediate #fabQuickMine.has-draft sync (0ms)
+  {
+    let resolvePersist;
+    const h = makeI9LaunchSandbox({
+      currentImageData: dataPng,
+      sentenceSlots: [mkSlot('原句', { 0: 1 })],
+      persistMediaDataUrl: () => new Promise(r => { resolvePersist = r; })
+    });
+    h.sb.saveSceneCard();
+    h.sb._pendingSharedText = '后续草稿';
+    resolvePersist(refC);
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(h.fabEl.classList.contains('has-draft'), true, '#fabQuickMine must immediately sync has-draft when queued shared text flushes');
+  }
+
+  // 7. shot-editor.js hardening: syncControls double-fault recovery + editingCardId guards
+  {
+    const makeCtx = canvasEl => ({
+      fillStyle: '', strokeStyle: '', lineWidth: 1, imageSmoothingEnabled: true, imageSmoothingQuality: 'high',
+      drawImage(src) {
+        if (src && src.naturalWidth) { canvasEl.width = src.naturalWidth; canvasEl.height = src.naturalHeight; }
+      },
+      fillRect() {}, strokeRect() {}, setLineDash() {}, beginPath() {}, arc() {}, fill() {}, moveTo() {}, lineTo() {}, stroke() {},
+      save() {}, restore() {}, clearRect() {},
+      getImageData(_x, _y, w, h) { return { width: w, height: h }; },
+      putImageData(d) { canvasEl.width = d.width; canvasEl.height = d.height; }
+    });
+    let renderCalls = 0;
+    let throwOnRenderCall = -1;
+    const makeEl = (id, tag) => {
+      const el = {
+        id, tagName: tag || 'BUTTON', hidden: false, disabled: false, value: '18', textContent: '',
+        innerHTML: '', dataset: {}, style: { pointerEvents: '', opacity: '' }, parentElement: { clientWidth: 360 },
+        width: 0, height: 0,
+        focus() {}, setAttribute() {}, getAttribute() { return null; }, setPointerCapture() {},
+        getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 50 }; },
+        addEventListener() {},
+        toDataURL() { return 'data:image/jpeg;base64,AAAA'; }
+      };
+      if (tag === 'CANVAS') {
+        const baseCtx = makeCtx(el);
+        const origDraw = baseCtx.drawImage;
+        baseCtx.drawImage = function(...args) {
+          if (id === 'shotCanvas') {
+            renderCalls++;
+            if (renderCalls === throwOnRenderCall) throw new Error('FINALLY_RENDER_BOOM');
+          }
+          return origDraw.apply(this, args);
+        };
+        el.getContext = () => baseCtx;
+      }
+      return el;
+    };
+    const toolEls = ['crop', 'cover', 'blur', 'draw'].map(t => Object.assign(makeEl('tool_' + t, 'BUTTON'), { dataset: { tool: t } }));
+    const els = {
+      shotDialog: Object.assign(makeEl('shotDialog', 'SECTION'), { hidden: true, querySelectorAll: sel => sel === '[data-tool]' ? toolEls : [] }),
+      shotCanvas: makeEl('shotCanvas', 'CANVAS'), shotCancel: makeEl('shotCancel', 'BUTTON'),
+      shotHint: makeEl('shotHint', 'P'), shotWidth: makeEl('shotWidth', 'INPUT'),
+      shotUndo: makeEl('shotUndo', 'BUTTON'), shotBtmStrip: makeEl('shotBtmStrip', 'BUTTON'),
+      shotCrop: makeEl('shotCrop', 'BUTTON'), shotUse: makeEl('shotUse', 'BUTTON'),
+      shotNoteOcr: makeEl('shotNoteOcr', 'BUTTON'), shotNoteClear: makeEl('shotNoteClear', 'BUTTON'),
+      shotNoteSend: makeEl('shotNoteSend', 'BUTTON'), shotNote: Object.assign(makeEl('shotNote', 'TEXTAREA'), { value: '' }),
+      editShot: makeEl('editShot', 'BUTTON'),
+      quickMineOverlay: Object.assign(makeEl('quickMineOverlay', 'DIV'), { hidden: false })
+    };
+    const createdImages = [];
+    const shotToasts = [];
+    let saveCardsFn = () => false;
+    function MockImg() {
+      const img = { naturalWidth: 100, naturalHeight: 50, onload: null, onerror: null, src: '' };
+      createdImages.push(img);
+      return img;
+    }
+    const sb = {
+      window: null,
+      document: {
+        getElementById: id => els[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: t => makeEl('tmp', t.toUpperCase()),
+        body: { classList: { add() {}, remove() {} } },
+        addEventListener: () => {}
+      },
+      Image: MockImg,
+      _savingScene: false,
+      _editingCardImgId: '',
+      _shotHistory: [],
+      _shotLastSrc: '',
+      currentImageData: refA,
+      currentBackImageData: '',
+      sentenceSlots: [mkSlot('')],
+      updateImagePreview: () => {},
+      loadCards: () => [{ id: 'card_1', image: refA, backImage: '', sentences: [] }],
+      saveCards: cards => saveCardsFn(cards),
+      refreshUI: () => {},
+      toast: m => shotToasts.push(m),
+      DM_MEDIA: { resolveUrl: v => v === refC ? 'BACK_URL' : v, putDataUrl: async () => ({ ref: refA }) },
+      _getImagePickGen: () => 1,
+      v2SaveMineDraft: () => {},
+      innerHeight: 800,
+      console, Array, Math, Number, String, JSON, Buffer, Promise, RegExp, Object
+    };
+    sb.window = sb;
+    sb.addEventListener = () => {};
+    vm.runInNewContext(shotSrc, sb);
+
+    let unhandled = null;
+    const onUnhandled = err => { unhandled = err; };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      // (a) Double-fault: finally render() throws after entry render() locked all controls
+      sb.window._editingCardImgId = 'card_1';
+      sb.window._shotDraft = [refA, '', [], refA];
+      els.editShot.onclick();
+      createdImages.pop().onload();
+      renderCalls = 0;
+      throwOnRenderCall = 2;
+      await els.shotUse.onclick();
+      throwOnRenderCall = -1;
+      await new Promise(r => setImmediate(r));
+      assert.strictEqual(unhandled, null);
+      assert.strictEqual(els.shotUse.disabled, false);
+      assert(toolEls.every(b => b.disabled === false), 'syncControls must unlock all tool buttons');
+      assert.strictEqual(els.shotWidth.disabled, false);
+      assert.strictEqual(els.shotNoteOcr.disabled, false);
+      assert.strictEqual(els.shotNoteClear.disabled, false);
+      assert.strictEqual(els.shotNoteSend.disabled, false);
+      assert.strictEqual(els.shotNote.disabled, false);
+      assert.strictEqual(els.shotBtmStrip.disabled, false);
+      assert.strictEqual(els.shotCanvas.style.pointerEvents, '');
+      assert.strictEqual(els.shotCanvas.style.opacity, '');
+      assert.strictEqual(els.shotCancel.disabled, false);
+      els.shotDialog.hidden = true;
+      assert.strictEqual(sb.window._isShotBusy(), false);
+      sb.window._editingCardImgId = '';
+
+      // (b) img.onload returns silently when editingCardId ('') !== window._editingCardImgId ('c1')
+      els.shotDialog.hidden = true;
+      sb.window._editingCardImgId = '';
+      sb.currentImageData = refA;
+      sb.currentBackImageData = '';
+      els.editShot.onclick();
+      const staleFront = createdImages.pop();
+      sb.window._editingCardImgId = 'c1';
+      staleFront.onload();
+      assert.strictEqual(els.shotDialog.hidden, true, 'mismatched editingCardId in img.onload must not open dialog');
+      assert.strictEqual(sb.window._editingCardImgId, 'c1', 'mismatched editingCardId in img.onload must not clobber new owner');
+      sb.window._editingCardImgId = '';
+
+      // (c) isStaleBack() closes silently on window._savingScene === true (bi.onload & bi.onerror)
+      sb.currentImageData = refA;
+      sb.currentBackImageData = refC;
+      shotToasts.length = 0;
+      els.editShot.onclick();
+      createdImages.pop().onload();
+      const bSave1 = createdImages.pop();
+      sb.window._savingScene = true;
+      bSave1.onload();
+      assert.strictEqual(els.shotDialog.hidden, true);
+      assert.strictEqual(shotToasts.length, 0);
+      sb.window._savingScene = false;
+
+      els.editShot.onclick();
+      createdImages.pop().onload();
+      const bSave2 = createdImages.pop();
+      sb.window._savingScene = true;
+      bSave2.onerror();
+      assert.strictEqual(els.shotDialog.hidden, true);
+      assert.strictEqual(shotToasts.length, 0);
+      sb.window._savingScene = false;
+
+      // (d) isStaleBack() returns stale silently without mutating window._editingCardImgId on mismatch
+      sb.window._editingCardImgId = '';
+      els.editShot.onclick();
+      createdImages.pop().onload();
+      const bMis = createdImages.pop();
+      sb.window._editingCardImgId = 'c2';
+      bMis.onload();
+      assert.strictEqual(sb.window._editingCardImgId, 'c2', 'mismatched editingCardId in isStaleBack must not mutate new owner');
+      assert.strictEqual(shotToasts.length, 0);
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+    }
+  }
+});
+
+test('M2-i10 regressions: sync saveSceneCard flush, _flushPendingSharedText non-string guard, scoped mute flag, empty-slot _savingScene guard, FIFO re-entrancy, isStaleBack mismatch', async () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const shotSrc = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const refA = 'media:' + 'a'.repeat(64) + '.jpg';
+  const refC = 'media:' + 'c'.repeat(64) + '.jpg';
+  const mkSlot = (text, clozeGroups) => ({
+    text, clozedIdx: [], clozeGroups: clozeGroups || {}, activeGroup: 1, charMode: false,
+    pinyin: text ? 'py:' + text : '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false
+  });
+
+  function makeI10Sandbox(opts) {
+    opts = opts || {};
+    const pendingBtn = { hidden: true };
+    const qmOverlay = { hidden: true };
+    const fabClasses = new Set();
+    const fabEl = {
+      classList: {
+        toggle: (cls, force) => {
+          if (force === undefined) { if (fabClasses.has(cls)) fabClasses.delete(cls); else fabClasses.add(cls); }
+          else if (force) fabClasses.add(cls); else fabClasses.delete(cls);
+        },
+        contains: cls => fabClasses.has(cls)
+      }
+    };
+    const domEls = {
+      pendingShotBtn: pendingBtn,
+      quickMineOverlay: qmOverlay,
+      fabQuickMine: fabEl,
+      meaningInput: { value: '' },
+      hmmInput: { value: '' },
+      sceneContextSelect: { value: 'default' },
+      mineLocalOnlyChk: { checked: false },
+      sceneFrontHintChk: { checked: false }
+    };
+    const toasts = [];
+    const cards = [];
+    const draftSaves = [];
+    const renderHistory = [];
+    let openQmCalls = 0;
+    let draftCleared = 0;
+    let shotBusy = !!opts.shotBusy;
+    let saveCardsImpl = opts.saveCards || (next => { cards.length = 0; next.forEach(c => cards.push(c)); return true; });
+    let freshIdImpl = opts.freshId || (() => 'id_' + Math.random().toString(36).slice(2, 8));
+    let toastImpl = opts.toast || (m => toasts.push(m));
+    const sb = {
+      window: null,
+      _savingScene: false,
+      _pendingSharedText: '',
+      _unlockOcrBtnAfterSave: null,
+      _imagePickGen: 0,
+      _editingCardImgId: opts.editingCardImgId || '',
+      _pendingShot: '',
+      _shotHistory: [],
+      _shotLastSrc: '',
+      _isShotBusy: () => shotBusy,
+      currentImageData: opts.currentImageData || '',
+      currentBackImageData: '',
+      sentenceSlots: opts.sentenceSlots || [mkSlot('')],
+      document: {
+        getElementById: id => domEls[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => []
+      },
+      AndroidBridge: { consumeLaunchPayload: () => '{}' },
+      confirm: () => true,
+      toast: m => toastImpl(m),
+      autoPinyin: s => s ? 'py:' + s : '',
+      ensureSlotGroups: s => { s.clozeGroups = s.clozeGroups || {}; s.clozedIdx = s.clozedIdx || []; return s; },
+      renderSentences: () => { renderHistory.push(sb.sentenceSlots.map(s => s && s.text)); },
+      renderChipsAndPinyin: () => {},
+      updateImagePreview: () => {},
+      clearImage: () => { sb.currentImageData = ''; sb.currentBackImageData = ''; },
+      loadCards: () => cards.slice(),
+      saveCards: next => saveCardsImpl(next),
+      recordMinedToday: () => {},
+      refreshUI: () => { fabEl.classList.toggle('has-draft', !!(sb.DM2 && sb.DM2.hasMineDraft())); },
+      buildSentenceRecords: slot => [{ plain: slot.text.trim(), targetWord: slot.text.trim() }],
+      freshId: () => freshIdImpl(),
+      persistMediaDataUrl: async x => x,
+      DM_MEDIA: { putDataUrl: async () => ({ ref: refC }) },
+      DM2: { hasMineDraft: () => sb.sentenceSlots.some(s => s && typeof s.text === 'string' && s.text.trim().length > 0) },
+      v2SaveMineDraft: () => { draftSaves.push(sb.sentenceSlots.map(s => s && s.text)); },
+      v2ClearMineDraft: () => { draftCleared++; },
+      openQuickMine: opts.openQuickMine || (() => { openQmCalls++; qmOverlay.hidden = false; }),
+      Date, JSON, RegExp, Object, Array, String, Math, Promise
+    };
+    sb.window = sb;
+    if (opts.useRealOpenQuickMine) {
+      const shellOpenSb = {
+        global: sb.window,
+        document: { getElementById: id => domEls[id] || null },
+        syncBodyLock: () => {}
+      };
+      vm.runInNewContext(shellSrc.match(/function openQuickMine\(\)[\s\S]*?\n  \}/)[0], shellOpenSb);
+      sb.openQuickMine = () => { openQmCalls++; shellOpenSb.openQuickMine(); };
+    }
+    const fns = [
+      html.match(/function addSentenceSlot\(initialText\)[\s\S]*?\n\}/)[0],
+      html.match(/function onSentenceInput\(idx, val\)[\s\S]*?\n\}/)[0],
+      html.match(/function commitSavedSceneCard\(card, localOnly\)[\s\S]*?\n\}/)[0],
+      html.match(/function saveSceneCard\(\)[\s\S]*?\n\}/)[0],
+      html.match(/function applySharedTextToDraft\(rawText\)[\s\S]*?\n\}/)[0],
+      html.match(/window\._flushPendingSharedText = function \(\)[\s\S]*?\n\};/)[0],
+      html.match(/window\.onNativeLaunch = function\(\)[\s\S]*?\n\};/)[0]
+    ].join('\n');
+    vm.runInNewContext(fns, sb);
+    return {
+      sb, qmOverlay, fabEl, toasts, cards, draftSaves, renderHistory,
+      getOpenQmCalls: () => openQmCalls,
+      getDraftCleared: () => draftCleared,
+      setSaveCards: fn => { saveCardsImpl = fn; },
+      setFreshId: fn => { freshIdImpl = fn; },
+      setToast: fn => { toastImpl = fn; },
+      setShotBusy: v => { shotBusy = !!v; }
+    };
+  }
+
+  // 1. Sync saveSceneCard() (both media: ref and text-only) with 4 lines + queued _pendingSharedText
+  for (const [label, img] of [['media-ref', refA], ['text-only', '']]) {
+    // 1a. saveCards() === true -> flushes 第五句 into slot 0, has-draft === true immediately, toast intact
+    const hOk = makeI10Sandbox({
+      currentImageData: img,
+      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+    });
+    hOk.sb._pendingSharedText = '第五句';
+    hOk.sb.saveSceneCard();
+    assert.strictEqual(hOk.cards.length, 1, label + ' sync save must save 1 card');
+    assert.deepStrictEqual(Array.from(hOk.sb.sentenceSlots, s => s.text), ['第五句'], label + ' sync save must flush queued text into slot 0');
+    assert.strictEqual(hOk.sb._pendingSharedText, '', label + ' sync save must clear _pendingSharedText');
+    assert.strictEqual(hOk.fabEl.classList.contains('has-draft'), true, label + ' sync save must set #fabQuickMine.has-draft immediately');
+    assert.deepStrictEqual(hOk.toasts, ['Saved scene card!'], label + ' sync save toast must stay intact');
+
+    // 1b. saveCards() === false -> 4 lines intact, 第五句 preserved silently, save-error toast not clobbered
+    const hFail = makeI10Sandbox({
+      currentImageData: img,
+      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+    });
+    hFail.setSaveCards(() => { hFail.toasts.push('Could not save changes. Your saved cards are unchanged.'); return false; });
+    hFail.sb._pendingSharedText = '第五句';
+    hFail.sb.saveSceneCard();
+    assert.strictEqual(hFail.cards.length, 0);
+    assert.deepStrictEqual(Array.from(hFail.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3', 'L4'], label + ' failed sync save must keep 4 lines');
+    assert.strictEqual(hFail.sb._pendingSharedText, '第五句', label + ' failed sync save must preserve _pendingSharedText');
+    assert.deepStrictEqual(hFail.toasts, ['Could not save changes. Your saved cards are unchanged.'], label + ' failed sync save toast must not be clobbered');
+
+    // 1c. Sync saveSceneCard() throwing inside buildCardObj (5th freshId call) -> error toast intact, queued text preserved
+    let idCalls = 0;
+    const hBuildThrow = makeI10Sandbox({
+      currentImageData: img,
+      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+    });
+    hBuildThrow.setFreshId(() => { idCalls++; if (idCalls === 5) throw new Error('BUILD_BOOM'); return 'id_' + idCalls; });
+    hBuildThrow.sb._pendingSharedText = '第五句';
+    hBuildThrow.sb.saveSceneCard();
+    assert.strictEqual(hBuildThrow.cards.length, 0);
+    assert.deepStrictEqual(Array.from(hBuildThrow.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3', 'L4']);
+    assert.strictEqual(hBuildThrow.sb._pendingSharedText, '第五句', label + ' buildCardObj throw must preserve _pendingSharedText');
+    assert.deepStrictEqual(hBuildThrow.toasts, ['Could not save scene: BUILD_BOOM']);
+
+    // 1d. Sync saveSceneCard() throwing inside saveCards -> error toast intact, queued text preserved
+    const hSaveThrow = makeI10Sandbox({
+      currentImageData: img,
+      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+    });
+    hSaveThrow.setSaveCards(() => { throw new Error('SAVE_BOOM'); });
+    hSaveThrow.sb._pendingSharedText = '第五句';
+    hSaveThrow.sb.saveSceneCard();
+    assert.strictEqual(hSaveThrow.cards.length, 0);
+    assert.deepStrictEqual(Array.from(hSaveThrow.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3', 'L4']);
+    assert.strictEqual(hSaveThrow.sb._pendingSharedText, '第五句', label + ' saveCards throw must preserve _pendingSharedText');
+    assert.deepStrictEqual(hSaveThrow.toasts, ['Could not save scene: SAVE_BOOM']);
+  }
+
+  // 1e. Sync saveSceneCard() with _editingCardImgId set or _isShotBusy() === true (pre-call and mid-save flip) must NOT flush prematurely
+  {
+    const hPreEdit = makeI10Sandbox({
+      currentImageData: refA,
+      editingCardImgId: 'card_edit',
+      sentenceSlots: [mkSlot('L1', { 0: 1 })]
+    });
+    hPreEdit.sb._pendingSharedText = '第五句';
+    hPreEdit.sb.saveSceneCard();
+    assert.strictEqual(hPreEdit.cards.length, 0);
+    assert.strictEqual(hPreEdit.sb._pendingSharedText, '第五句');
+
+    const hPreBusy = makeI10Sandbox({
+      currentImageData: refA,
+      shotBusy: true,
+      sentenceSlots: [mkSlot('L1', { 0: 1 })]
+    });
+    hPreBusy.sb._pendingSharedText = '第五句';
+    hPreBusy.sb.saveSceneCard();
+    assert.strictEqual(hPreBusy.cards.length, 0);
+    assert.strictEqual(hPreBusy.sb._pendingSharedText, '第五句');
+
+    const hMidEdit = makeI10Sandbox({
+      currentImageData: refA,
+      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+    });
+    hMidEdit.setSaveCards(next => { hMidEdit.cards.push(next[0]); hMidEdit.sb.window._editingCardImgId = 'card_mid'; return true; });
+    hMidEdit.sb._pendingSharedText = '第五句';
+    hMidEdit.sb.saveSceneCard();
+    assert.strictEqual(hMidEdit.cards.length, 1);
+    assert.deepStrictEqual(Array.from(hMidEdit.sb.sentenceSlots, s => s.text), ['']);
+    assert.strictEqual(hMidEdit.sb._pendingSharedText, '第五句', 'sync save must not flush when _editingCardImgId becomes set');
+
+    const hMidBusy = makeI10Sandbox({
+      currentImageData: refA,
+      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+    });
+    hMidBusy.setSaveCards(next => { hMidBusy.cards.push(next[0]); hMidBusy.setShotBusy(true); return true; });
+    hMidBusy.sb._pendingSharedText = '第五句';
+    hMidBusy.sb.saveSceneCard();
+    assert.strictEqual(hMidBusy.cards.length, 1);
+    assert.deepStrictEqual(Array.from(hMidBusy.sb.sentenceSlots, s => s.text), ['']);
+    assert.strictEqual(hMidBusy.sb._pendingSharedText, '第五句', 'sync save must not flush when _isShotBusy() becomes true');
+  }
+
+  // 2a. applySharedTextToDraft with _savingScene === true and empty slot [{ text: '' }] (does not hit addSentenceSlot)
+  {
+    const hEmptyBusy = makeI10Sandbox({ sentenceSlots: [mkSlot('')] });
+    hEmptyBusy.sb._savingScene = true;
+    assert.strictEqual(hEmptyBusy.sb.applySharedTextToDraft('BUSY_EMPTY'), false, 'applySharedTextToDraft must guard empty slot while _savingScene is true');
+    assert.deepStrictEqual(Array.from(hEmptyBusy.sb.sentenceSlots, s => s.text), ['']);
+    assert.strictEqual(hEmptyBusy.renderHistory.length, 0);
+    assert.strictEqual(hEmptyBusy.toasts.length, 0);
+    assert.strictEqual(hEmptyBusy.draftSaves.length, 0);
+    assert.strictEqual(hEmptyBusy.fabEl.classList.contains('has-draft'), false);
+  }
+
+  // 2b. _flushPendingSharedText re-entry FIFO order ('FIRST\nREENTRANT') and non-string safety
+  {
+    const hReentry = makeI10Sandbox({
+      sentenceSlots: [mkSlot('A'), mkSlot('B'), mkSlot('C'), mkSlot('D')]
+    });
+    hReentry.setToast(m => {
+      hReentry.toasts.push(m);
+      hReentry.sb._pendingSharedText = hReentry.sb._pendingSharedText
+        ? (hReentry.sb._pendingSharedText + '\nREENTRANT')
+        : 'REENTRANT';
+    });
+    hReentry.sb._pendingSharedText = 'FIRST';
+    assert.strictEqual(hReentry.sb.window._flushPendingSharedText(), false);
+    assert.strictEqual(hReentry.sb._pendingSharedText, 'FIRST\nREENTRANT', 're-entrant push during failed flush must preserve FIFO order');
+
+    for (const badVal of [123, {}, ['x'], true]) {
+      const hBad = makeI10Sandbox({ sentenceSlots: [mkSlot('A')] });
+      hBad.sb._pendingSharedText = badVal;
+      assert.strictEqual(hBad.sb.window._flushPendingSharedText(), false);
+      assert.strictEqual(hBad.sb._pendingSharedText, '', 'non-string _pendingSharedText must clear without throwing');
+      assert.deepStrictEqual(Array.from(hBad.sb.sentenceSlots, s => s.text), ['A']);
+    }
+  }
+
+  // 2c. shot-editor.js isStaleBack() with mismatched editingCardId and mismatched dimensions (999x50)
+  {
+    const makeCtx = canvasEl => ({
+      fillStyle: '', strokeStyle: '', lineWidth: 1, imageSmoothingEnabled: true, imageSmoothingQuality: 'high',
+      drawImage(src) {
+        if (src && src.naturalWidth) { canvasEl.width = src.naturalWidth; canvasEl.height = src.naturalHeight; }
+      },
+      fillRect() {}, strokeRect() {}, setLineDash() {}, beginPath() {}, arc() {}, fill() {}, moveTo() {}, lineTo() {}, stroke() {},
+      save() {}, restore() {}, clearRect() {},
+      getImageData(_x, _y, w, h) { return { width: w, height: h }; },
+      putImageData(d) { canvasEl.width = d.width; canvasEl.height = d.height; }
+    });
+    const makeEl = (id, tag) => {
+      const el = {
+        id, tagName: tag || 'BUTTON', hidden: false, disabled: false, value: '18', textContent: '',
+        innerHTML: '', dataset: {}, style: { pointerEvents: '', opacity: '' }, parentElement: { clientWidth: 360 },
+        width: 0, height: 0,
+        focus() {}, setAttribute() {}, getAttribute() { return null; }, setPointerCapture() {},
+        getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 50 }; },
+        addEventListener() {},
+        toDataURL() { return 'data:image/jpeg;base64,AAAA'; }
+      };
+      if (tag === 'CANVAS') el.getContext = () => makeCtx(el);
+      return el;
+    };
+    const toolEls = ['crop', 'cover', 'blur', 'draw'].map(t => Object.assign(makeEl('tool_' + t, 'BUTTON'), { dataset: { tool: t } }));
+    const els = {
+      shotDialog: Object.assign(makeEl('shotDialog', 'SECTION'), { hidden: true, querySelectorAll: sel => sel === '[data-tool]' ? toolEls : [] }),
+      shotCanvas: makeEl('shotCanvas', 'CANVAS'), shotCancel: makeEl('shotCancel', 'BUTTON'),
+      shotHint: makeEl('shotHint', 'P'), shotWidth: makeEl('shotWidth', 'INPUT'),
+      shotUndo: makeEl('shotUndo', 'BUTTON'), shotBtmStrip: makeEl('shotBtmStrip', 'BUTTON'),
+      shotCrop: makeEl('shotCrop', 'BUTTON'), shotUse: makeEl('shotUse', 'BUTTON'),
+      shotNoteOcr: makeEl('shotNoteOcr', 'BUTTON'), shotNoteClear: makeEl('shotNoteClear', 'BUTTON'),
+      shotNoteSend: makeEl('shotNoteSend', 'BUTTON'), shotNote: Object.assign(makeEl('shotNote', 'TEXTAREA'), { value: '' }),
+      editShot: makeEl('editShot', 'BUTTON'),
+      quickMineOverlay: Object.assign(makeEl('quickMineOverlay', 'DIV'), { hidden: false })
+    };
+    const createdImages = [];
+    const shotToasts = [];
+    function MockImg() {
+      const img = { naturalWidth: 100, naturalHeight: 50, onload: null, onerror: null, src: '' };
+      createdImages.push(img);
+      return img;
+    }
+    const sb = {
+      window: null,
+      document: {
+        getElementById: id => els[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: t => makeEl('tmp', t.toUpperCase()),
+        body: { classList: { add() {}, remove() {} } },
+        addEventListener: () => {}
+      },
+      Image: MockImg,
+      _savingScene: false,
+      _editingCardImgId: '',
+      _shotHistory: [],
+      _shotLastSrc: '',
+      currentImageData: refA,
+      currentBackImageData: refC,
+      sentenceSlots: [mkSlot('')],
+      updateImagePreview: () => {},
+      loadCards: () => [{ id: 'card_1', image: refA, backImage: refC, sentences: [] }],
+      saveCards: () => false,
+      refreshUI: () => {},
+      toast: m => shotToasts.push(m),
+      DM_MEDIA: { resolveUrl: v => v === refC ? 'BACK_URL' : v, putDataUrl: async () => ({ ref: refA }) },
+      _getImagePickGen: () => 1,
+      v2SaveMineDraft: () => {},
+      innerHeight: 800,
+      console, Array, Math, Number, String, JSON, Buffer, Promise, RegExp, Object
+    };
+    sb.window = sb;
+    sb.addEventListener = () => {};
+    vm.runInNewContext(shotSrc, sb);
+
+    els.editShot.onclick();
+    createdImages.pop().onload();
+    const bMis = createdImages.pop();
+    assert.strictEqual(els.shotHint.textContent, 'Loading original image...');
+    assert.strictEqual(els.shotUse.disabled, true);
+    bMis.naturalWidth = 999;
+    sb.window._editingCardImgId = 'c2';
+    bMis.onload();
+    assert.strictEqual(els.shotHint.textContent, 'Loading original image...', 'mismatched editingCardId must not overwrite shotHint on mismatched back image');
+    assert.strictEqual(els.shotUse.disabled, true, 'mismatched editingCardId must leave backReady false');
+    assert.strictEqual(sb.window._editingCardImgId, 'c2', 'mismatched editingCardId must stay untouched');
+    assert.strictEqual(shotToasts.length, 0, 'mismatched editingCardId must not emit dimension mismatch toast');
+
+    els.shotDialog.hidden = true;
+    sb.window._editingCardImgId = '';
+    els.editShot.onclick();
+    createdImages.pop().onload();
+    const bMisErr = createdImages.pop();
+    sb.window._editingCardImgId = 'c3';
+    bMisErr.onerror();
+    assert.strictEqual(els.shotHint.textContent, 'Loading original image...');
+    assert.strictEqual(els.shotUse.disabled, true);
+    assert.strictEqual(sb.window._editingCardImgId, 'c3');
+    assert.strictEqual(shotToasts.length, 0);
+  }
+
+  // 3. onNativeLaunch() preserves pre-existing _muteNextSharedTextCapToast when flushFailedHere === false
+  //    and deletes its own flag when flushFailedHere === true (even if openQuickMine throws)
+  {
+    const hKeep = makeI10Sandbox({ sentenceSlots: [mkSlot('原')], useRealOpenQuickMine: true });
+    hKeep.sb.window._muteNextSharedTextCapToast = true;
+    hKeep.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: 'SECOND' });
+    hKeep.sb.window.onNativeLaunch();
+    assert.deepStrictEqual(Array.from(hKeep.sb.sentenceSlots, s => s.text), ['原', 'SECOND']);
+    assert.strictEqual(hKeep.sb.window._muteNextSharedTextCapToast, true, 'onNativeLaunch must not delete pre-existing _muteNextSharedTextCapToast when flushFailedHere === false');
+
+    let flagInsideQm = false;
+    const hClearThrow = makeI10Sandbox({
+      sentenceSlots: [mkSlot('A'), mkSlot('B'), mkSlot('C'), mkSlot('D')],
+      openQuickMine: () => { flagInsideQm = hClearThrow.sb.window._muteNextSharedTextCapToast; throw new Error('QM_BOOM'); }
+    });
+    hClearThrow.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: 'FIFTH' });
+    hClearThrow.sb.window.onNativeLaunch();
+    assert.strictEqual(flagInsideQm, true, 'onNativeLaunch must set _muteNextSharedTextCapToast when flushFailedHere === true');
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(hClearThrow.sb.window, '_muteNextSharedTextCapToast'), false, 'onNativeLaunch must delete its own _muteNextSharedTextCapToast even if openQuickMine throws');
+  }
+});
+
+test('M3 P1 #8: updateSlotTextPreservingClozes unit tests & all 3 callers wired', () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+
+  const parts = [
+    html.match(/function isHanzi\(ch\) \{[\s\S]*?\n\}/),
+    html.match(/function isAlnum\(ch\) \{[^\n]+\}/),
+    html.match(/function segmentChinese\(text\) \{[\s\S]*?\n\}/),
+    html.match(/function segmentForSlot\(text, charMode\) \{[\s\S]*?\n\}/),
+    html.match(/function ensureSlotGroups\(slot\) \{[\s\S]*?\n\}/),
+    html.match(/function updateSlotTextPreservingClozes\(slot, newText\) \{[\s\S]*?\n\}/),
+  ];
+  assert(parts.every(Boolean), 'failed to extract cloze preservation helpers from index.html');
+  assert(html.includes('window.updateSlotTextPreservingClozes = updateSlotTextPreservingClozes;'),
+    'updateSlotTextPreservingClozes must be exported on window');
+
+  const sb = {
+    window: null,
+    PINYIN_PHRASES: {
+      '你好': 'nǐ hǎo',
+      '朋友': 'péng yǒu',
+      '今天': 'jīn tiān',
+      '天气': 'tiān qì',
+      '很好': 'hěn hǎo',
+      '着急': 'zháo jí',
+      '好喝': 'hǎo hē',
+      '北京': 'běi jīng',
+      '明天': 'míng tiān',
+      '下雨': 'xià yǔ'
+    },
+    PINYIN_CHARS: { '好': 'hǎo', '喝': 'hē', '我': 'wǒ', '你': 'nǐ', '哦': 'ó', '啊': 'a', '甲': 'jiǎ', '乙': 'yǐ' },
+    Array, Map, Int32Array, Math, Object, String, RegExp
+  };
+  sb.window = sb;
+  vm.runInNewContext(parts.map(m => m[0]).join('\n'), sb);
+  const preserve = sb.updateSlotTextPreservingClozes;
+  const seg = sb.segmentForSlot;
+  const clozedTokens = slot => {
+    const toks = seg(slot.text, !!slot.charMode);
+    return Object.keys(slot.clozeGroups || {})
+      .map(k => Number(k))
+      .sort((a, b) => a - b)
+      .map(i => [toks[i] ? toks[i].text : null, slot.clozeGroups[i]]);
+  };
+  const mkSlot = (text, opts) => Object.assign({
+    text, clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false,
+    pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false
+  }, opts || {});
+
+  // 1. Prefix insert shifts word-mode cloze index cleanly
+  const sPre = mkSlot('今天天气很好', { clozeGroups: { 1: 1 } }); // '天气'
+  assert.deepStrictEqual(clozedTokens(sPre), [['天气', 1]]);
+  preserve(sPre, '哦，今天天气很好');
+  assert.deepStrictEqual(clozedTokens(sPre), [['天气', 1]], 'prefix insert must preserve word cloze');
+
+  // 2. Suffix append & multi-group preservation
+  const sSuf = mkSlot('今天天气很好！', { clozeGroups: { 0: 1, 2: 2 } }); // '今天'(1), '很好'(2)
+  preserve(sSuf, '今天天气很好啊！');
+  assert.deepStrictEqual(clozedTokens(sSuf), [['今天', 1], ['很好', 2]], 'suffix edit must preserve multi-group clozes');
+
+  // 3. Word mode (charMode: false) partial typo fix outside cloze
+  const sWord = mkSlot('你我朋友', { charMode: false, clozeGroups: { 2: 1 } }); // '朋友'
+  preserve(sWord, '你他朋友');
+  assert.strictEqual(sWord.charMode, false);
+  assert.deepStrictEqual(clozedTokens(sWord), [['朋友', 1]], 'word-mode edit must preserve unchanged word cloze');
+
+  // 4. Legacy clozedIdx migration (no clozeGroups property)
+  const sLegacy = { text: '今天天气很好', clozedIdx: [1], activeGroup: 1, charMode: false };
+  preserve(sLegacy, '咦，今天天气很好');
+  assert.deepStrictEqual(Array.from(sLegacy.clozedIdx), [], 'legacy clozedIdx must clear after migration');
+  assert.deepStrictEqual(clozedTokens(sLegacy), [['天气', 1]], 'legacy clozedIdx must migrate and survive prefix shift');
+
+  // 5. Surrogate-pair codepoint offsets ('𠀀' is 2 UTF-16 code units, 1 codepoint)
+  const sSurr = mkSlot('𠀀你好朋友', { charMode: false, clozeGroups: { 1: 1 } }); // '你好'
+  assert.deepStrictEqual(clozedTokens(sSurr), [['你好', 1]]);
+  preserve(sSurr, '𠀀𠀀你好朋友');
+  assert.deepStrictEqual(clozedTokens(sSurr), [['你好', 1]], 'surrogate-pair prefix insert must keep codepoint offsets aligned');
+  preserve(sSurr, '𠀀我你好朋友');
+  assert.deepStrictEqual(clozedTokens(sSurr), [['你好', 1]], 'surrogate-pair mid edit must keep cloze aligned');
+
+  // 6. Rewrite guard (maxMid > 4 && lcs/maxMid < 0.25) clears clozes
+  const sRewrite = mkSlot('今天天气很冷啊', { clozeGroups: { 1: 1 } }); // '天气'
+  preserve(sRewrite, '北京明天会下雨');
+  assert.deepStrictEqual(clozedTokens(sRewrite), [], 'full rewrite must clear clozes via rewrite guard');
+
+  // 7. Whitespace / empty clear
+  const sClear = mkSlot('你好朋友', { clozeGroups: { 0: 1 }, clozedIdx: [0] });
+  preserve(sClear, '   ');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(sClear.clozeGroups)), {});
+  assert.deepStrictEqual(Array.from(sClear.clozedIdx), []);
+
+  // 8. >40,000 LCS cap completes fast and preserves prefix & suffix while skipping unaligned middle
+  const midOld = '甲'.repeat(205); // om = 205, nm = 205 => om * nm = 42,025 > 40,000
+  const midNew = '乙'.repeat(205);
+  const oldLong = '你好' + midOld + '朋友';
+  const newLong = '你好' + midNew + '朋友';
+  const oldLongToks = seg(oldLong, false);
+  const sufIdx = oldLongToks.length - 1;
+  const sCap = mkSlot(oldLong, { clozeGroups: { 0: 1, 10: 3, [sufIdx]: 2 } });
+  const t0 = Date.now();
+  preserve(sCap, newLong);
+  const elapsed = Date.now() - t0;
+  assert(elapsed < 500, `>40,000 LCS cap path must finish fast, took ${elapsed}ms`);
+  assert.deepStrictEqual(clozedTokens(sCap), [['你好', 1], ['朋友', 2]], '>40,000 LCS cap must preserve prefix/suffix and drop middle');
+
+  // 9. Tie-break picks lowest group number regardless of order ('好 喝' -> '好喝')
+  const sTie1 = mkSlot('好 喝', { charMode: false, clozeGroups: { 0: 3, 2: 2 } });
+  preserve(sTie1, '好喝');
+  assert.deepStrictEqual(clozedTokens(sTie1), [['好喝', 2]], 'tie-break must choose lowest group (3 vs 2 -> 2)');
+  const sTie2 = mkSlot('好 喝', { charMode: false, clozeGroups: { 0: 2, 2: 3 } });
+  preserve(sTie2, '好喝');
+  assert.deepStrictEqual(clozedTokens(sTie2), [['好喝', 2]], 'tie-break must choose lowest group (2 vs 3 -> 2)');
+
+  // 10. All 3 callers wired to updateSlotTextPreservingClozes
+  const onSent = html.match(/function onSentenceInput\(idx, val\) \{[\s\S]*?\n\}/);
+  const onCardEdit = html.match(/function onCardEditInput\(val\) \{[\s\S]*?\n\}/);
+  const onSdEdit = shellSrc.match(/function onSdEditInput\(val\) \{[\s\S]*?\n  \}/);
+  assert(onSent && onSent[0].includes('updateSlotTextPreservingClozes(slot, val)'), 'onSentenceInput must wire to updateSlotTextPreservingClozes');
+  assert(onCardEdit && onCardEdit[0].includes('updateSlotTextPreservingClozes(editLineSlot, val)'), 'onCardEditInput must wire to updateSlotTextPreservingClozes');
+  assert(onSdEdit && onSdEdit[0].includes('global.updateSlotTextPreservingClozes(sdEditSlot, val)'), 'onSdEditInput must wire to updateSlotTextPreservingClozes');
+});
+
+test('M3 P1 #9: ocr-helper.js preprocessForOcr, shot-editor clean OCR, updateImagePreview CSP-safe onerror', async () => {
+  const ocrSrc = fs.readFileSync(path.join(WWW, 'ocr-helper.js'), 'utf8');
+  const shotSrc = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+
+  let lastRecognizeSrc = null;
+  let lastDraw = null;
+  let lastOutCanvas = null;
+  let createCanvasCount = 0;
+  let mockOcrText = '你 好  世 界\nHUD 123\n  茶 馆  ';
+  let mockImgDims = { w: 1000, h: 600, fail: false };
+
+  function MockImage() {
+    const im = {
+      onload: null, onerror: null, naturalWidth: 0, naturalHeight: 0, width: 0, height: 0,
+      set src(v) {
+        this._src = v;
+        if (mockImgDims.fail) {
+          if (this.onerror) this.onerror();
+        } else {
+          this.naturalWidth = this.width = mockImgDims.w;
+          this.naturalHeight = this.height = mockImgDims.h;
+          if (this.onload) this.onload();
+        }
+      },
+      get src() { return this._src || ''; }
+    };
+    return im;
+  }
+
+  const sandbox = {
+    window: null,
+    location: { href: 'https://appassets.local/www/index.html' },
+    URL,
+    console,
+    Math,
+    Image: MockImage,
+    document: {
+      createElement(tag) {
+        assert.strictEqual(tag, 'canvas');
+        createCanvasCount++;
+        const cv = {
+          width: 0, height: 0,
+          getContext() {
+            return { drawImage(...args) { lastDraw = args; } };
+          },
+          toDataURL(mime) { return `data:${mime};base64,Q1JPUFBFRA==`; }
+        };
+        lastOutCanvas = cv;
+        return cv;
+      }
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  sandbox.Tesseract = {
+    async createWorker() {
+      return {
+        async recognize(src) {
+          lastRecognizeSrc = src;
+          return { data: { text: mockOcrText } };
+        }
+      };
+    }
+  };
+  vm.runInNewContext(ocrSrc, sandbox, { filename: 'ocr-helper.js' });
+  const runOcr = sandbox.window.runDragonOcr;
+
+  const mkCanvas = (w, h) => ({ width: w, height: h, getContext: () => ({}) });
+
+  // Short-strip clamping: h=30
+  createCanvasCount = 0; lastDraw = null; lastOutCanvas = null; lastRecognizeSrc = null;
+  const res30 = await runOcr(mkCanvas(200, 30), null, { subtitleOnly: true, hanziOnly: true });
+  assert.strictEqual(res30, '你好世界\n茶馆', 'hanziOnly must filter non-Hanzi HUD line and collapse CJK spaces');
+  assert.strictEqual(createCanvasCount, 1);
+  assert.deepStrictEqual(lastDraw.slice(1), [0, 0, 200, 30, 0, 0, 400, 60], 'h=30 must clamp yStart=0, cropH=30, scale=2');
+  assert.strictEqual(lastOutCanvas.width, 400);
+  assert.strictEqual(lastOutCanvas.height, 60);
+  assert.strictEqual(lastRecognizeSrc, 'data:image/png;base64,Q1JPUFBFRA==');
+
+  // Short-strip clamping: h=40
+  createCanvasCount = 0; lastDraw = null;
+  await runOcr(mkCanvas(200, 40), null, { subtitleOnly: true });
+  assert.deepStrictEqual(lastDraw.slice(1), [0, 0, 200, 40, 0, 0, 400, 80], 'h=40 must clamp yStart=0, cropH=40, scale=2');
+
+  // Normal bottom-35% crop: 1000x600 (w < 1200 -> scale 2)
+  lastDraw = null;
+  await runOcr(mkCanvas(1000, 600), null, { subtitleOnly: true });
+  assert.deepStrictEqual(lastDraw.slice(1), [0, 390, 1000, 210, 0, 0, 2000, 420], '1000x600 bottom 35% crop must scale 2x');
+
+  // Normal bottom-35% crop: 1280x720 (w >= 1200 -> scale 1.5)
+  lastDraw = null;
+  await runOcr(mkCanvas(1280, 720), null, { subtitleOnly: true });
+  assert.deepStrictEqual(lastDraw.slice(1), [0, 468, 1280, 252, 0, 0, 1920, 378], '1280x720 bottom 35% crop must scale 1.5x');
+
+  // subtitleOnly: false passthrough
+  createCanvasCount = 0; lastRecognizeSrc = null;
+  const fullCv = mkCanvas(1000, 600);
+  await runOcr(fullCv, null, { subtitleOnly: false });
+  assert.strictEqual(createCanvasCount, 0, 'subtitleOnly: false must not allocate crop canvas');
+  assert.strictEqual(lastRecognizeSrc, fullCv, 'subtitleOnly: false must pass original canvas through');
+
+  // 0x0 safe return
+  createCanvasCount = 0; lastRecognizeSrc = null;
+  const zeroCv = mkCanvas(0, 0);
+  await runOcr(zeroCv, null, { subtitleOnly: true });
+  assert.strictEqual(createCanvasCount, 0, '0x0 canvas must not allocate crop canvas');
+  assert.strictEqual(lastRecognizeSrc, zeroCv, '0x0 canvas must return safely untouched');
+
+  // data:image/png string path (success + onerror fallback)
+  mockImgDims = { w: 1000, h: 600, fail: false };
+  createCanvasCount = 0; lastDraw = null; lastRecognizeSrc = null;
+  await runOcr('data:image/png;base64,AA==', null, { subtitleOnly: true });
+  assert.strictEqual(createCanvasCount, 1);
+  assert.deepStrictEqual(lastDraw.slice(1), [0, 390, 1000, 210, 0, 0, 2000, 420], 'data URL path must crop bottom 35%');
+  assert.strictEqual(lastRecognizeSrc, 'data:image/png;base64,Q1JPUFBFRA==');
+
+  mockImgDims = { w: 0, h: 0, fail: true };
+  createCanvasCount = 0; lastRecognizeSrc = null;
+  await runOcr('data:image/png;base64,BAD=', null, { subtitleOnly: true });
+  assert.strictEqual(createCanvasCount, 0);
+  assert.strictEqual(lastRecognizeSrc, 'data:image/png;base64,BAD=', 'broken data URL must fall back to original source');
+
+  // Static checks: no "Gemini selector", shot-editor clean canvas OCR, CSP-safe updateImagePreview
+  for (const f of fs.readdirSync(WWW)) {
+    if (!/\.(html|js|css)$/.test(f)) continue;
+    const content = fs.readFileSync(path.join(WWW, f), 'utf8');
+    assert(!content.includes('Gemini selector'), `stale "Gemini selector" found in ${f}`);
+    if (/\.(html|js)$/.test(f)) {
+      assert(!/<img[^>]*\bonerror\s*=/i.test(content), `inline <img onerror=> violates CSP in ${f}`);
+    }
+  }
+  assert(/window\.runDragonOcr\(\s*clean\s*,[\s\S]{0,120}\{\s*subtitleOnly\s*:\s*false\s*,\s*hanziOnly\s*:\s*true\s*\}/.test(shotSrc),
+    'shot-editor.js must run OCR on clean canvas with { subtitleOnly: false, hanziOnly: true }');
+
+  const uipMatch = html.match(/function updateImagePreview\(\) \{[\s\S]*?\n\}/);
+  assert(uipMatch, 'could not extract updateImagePreview from index.html');
+  assert(uipMatch[0].includes('resolved && !frontBroken && backResolved && currentBackImageData !== currentImageData'),
+    'updateImagePreview must guard hasOrig with resolved && !frontBroken && backResolved && currentBackImageData !== currentImageData');
+  assert(uipMatch[0].includes('prev.onerror ='), 'updateImagePreview must bind CSP-safe IDL prev.onerror');
+
+  // VM check of updateImagePreview() badge state + onerror recovery
+  const prevEl = {
+    style: { display: '' }, complete: true, naturalWidth: 100, onerror: null,
+    _src: null,
+    getAttribute(k) { return k === 'src' ? this._src : null; },
+    removeAttribute(k) { if (k === 'src') this._src = null; },
+    set src(v) { this._src = v; },
+    get src() { return this._src || ''; }
+  };
+  const badgeEl = { hidden: true };
+  const infoEl = { textContent: '' };
+  const emptyEl = { style: { display: '' } };
+  const clrEl = { style: { display: '' } };
+  const refBad = 'media:' + 'f'.repeat(64) + '.jpg';
+  const uipSb = {
+    window: { DM_MEDIA: { isMediaRef: s => /^media:[0-9a-f]{64}\.(?:jpg|png|webp|gif)$/.test(s), getSizeBytes: () => 2048 } },
+    document: { getElementById: id => ({ imgPreview: prevEl, imgEmpty: emptyEl, imgClearRow: clrEl, imgInfo: infoEl, imgOrigBadge: badgeEl })[id] || null },
+    mediaUrl: v => v === refBad ? '' : v,
+    currentImageData: 'data:image/png;base64,FRONT==',
+    currentBackImageData: 'data:image/png;base64,BACK==',
+    updateQuickMineDismissLabel: () => {},
+    Math, Number, RegExp
+  };
+  vm.runInNewContext(uipMatch[0], uipSb);
+  uipSb.updateImagePreview();
+  assert.strictEqual(badgeEl.hidden, false, 'valid distinct front+back must show #imgOrigBadge');
+  assert(infoEl.textContent.includes('Masked + Original'));
+  // Trigger IDL onerror
+  prevEl.onerror();
+  assert.strictEqual(badgeEl.hidden, true, 'prev.onerror must hide #imgOrigBadge');
+  assert.strictEqual(infoEl.textContent, 'Saved image');
+  // Unresolvable media: back hides badge
+  prevEl.complete = true; prevEl.naturalWidth = 100;
+  uipSb.currentBackImageData = refBad;
+  uipSb.updateImagePreview();
+  assert.strictEqual(badgeEl.hidden, true, 'unresolvable media: back must hide #imgOrigBadge');
+  // Equal back hides badge
+  uipSb.currentBackImageData = uipSb.currentImageData;
+  uipSb.updateImagePreview();
+  assert.strictEqual(badgeEl.hidden, true, 'identical front and back must hide #imgOrigBadge');
+  // Broken front hides badge
+  uipSb.currentBackImageData = 'data:image/png;base64,BACK==';
+  prevEl.naturalWidth = 0; prevEl.complete = true;
+  uipSb.updateImagePreview();
+  assert.strictEqual(badgeEl.hidden, true, 'broken front image must hide #imgOrigBadge');
+  assert.strictEqual(infoEl.textContent, 'Saved image');
+});
+
+test('M3 P1 #6/#7 & M2-i10 #11: minePrefs sanitization, hasMineDraft edge cases, whitespace _pendingSharedText discard', () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const storeSrc = fs.readFileSync(path.join(WWW, 'v2-store.js'), 'utf8');
+
+  // 1. minePrefs sanitization
+  const mpMatch = html.match(/const DEFAULT_MINE_PREFS = \{[\s\S]*?\n\};\nfunction sanitizeMinePrefs\(raw\) \{[\s\S]*?\n\}/);
+  assert(mpMatch, 'could not extract DEFAULT_MINE_PREFS/sanitizeMinePrefs from index.html');
+  const mpSb = { Object };
+  vm.runInNewContext(mpMatch[0], mpSb);
+  const defaults = { advOpen: false, ocrMode: 'subtitle', splitClozes: false, mergeAdjacent: true, sceneFrontHint: false, contextMode: 'default', localOnly: false };
+  for (const bad of [undefined, null, 'str', 42, []]) {
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(mpSb.sanitizeMinePrefs(bad))), defaults);
+  }
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(mpSb.sanitizeMinePrefs({ advOpen: 1, ocrMode: 'full', splitClozes: 1, mergeAdjacent: false, sceneFrontHint: true, contextMode: 'back', localOnly: 'false' }))),
+    { advOpen: false, ocrMode: 'full', splitClozes: false, mergeAdjacent: false, sceneFrontHint: true, contextMode: 'back', localOnly: false }
+  );
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(mpSb.sanitizeMinePrefs({ advOpen: true, ocrMode: 'full', splitClozes: true, mergeAdjacent: false, sceneFrontHint: true, contextMode: 'back', localOnly: true }))),
+    { advOpen: true, ocrMode: 'full', splitClozes: true, mergeAdjacent: false, sceneFrontHint: true, contextMode: 'back', localOnly: true }
+  );
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(mpSb.sanitizeMinePrefs({ ocrMode: 'crop', contextMode: 'bogus', mergeAdjacent: 0 }))),
+    defaults
+  );
+
+  // 2. DM2.hasMineDraft() edge cases (hint-only, whitespace hint, orphan backImage)
+  const mem = new Map();
+  const ls = { getItem: k => mem.has(k) ? mem.get(k) : null, setItem: (k, v) => mem.set(k, String(v)), removeItem: k => mem.delete(k) };
+  const els = {
+    meaningInput: { value: '' },
+    hmmInput: { value: '' },
+    sceneContextSelect: { value: 'default' },
+    sceneFrontHintChk: { checked: false },
+    mineLocalOnlyChk: { checked: false }
+  };
+  let draftState = { currentImageData: '', currentBackImageData: '', sentenceSlots: [{ text: '', hint: '' }] };
+  const storeSb = {
+    window: null, localStorage: ls, document: { getElementById: id => els[id] || null },
+    console, Date,
+    loadCards: () => [], saveCards: () => true, autoPinyin: () => '', colorPinyinHtml: p => p,
+    escHtml: s => String(s || ''), toast: () => {}, freshId: () => 'id1',
+    _getMineDraftVars: () => draftState,
+    _setMineDraftVars: d => {
+      if (d.currentImageData !== undefined) draftState.currentImageData = d.currentImageData;
+      if (d.currentBackImageData !== undefined) draftState.currentBackImageData = d.currentBackImageData;
+      if (Array.isArray(d.sentenceSlots)) draftState.sentenceSlots = d.sentenceSlots;
+    }
+  };
+  storeSb.window = storeSb;
+  vm.runInNewContext(storeSrc, storeSb, { filename: 'v2-store.js' });
+  const DM2 = storeSb.DM2;
+
+  assert.strictEqual(DM2.hasMineDraft(), false, 'empty draft must be clean');
+  draftState.sentenceSlots = [{ text: '  \n\t ', hint: '   \t ' }];
+  els.meaningInput.value = '   ';
+  els.hmmInput.value = '  ';
+  assert.strictEqual(DM2.hasMineDraft(), false, 'whitespace-only text/hint/meaning/hmm must be clean');
+
+  draftState.sentenceSlots = [{ text: '', hint: 'remember this nuance' }];
+  assert.strictEqual(DM2.hasMineDraft(), true, 'non-empty slot.hint.trim() must be dirty');
+
+  draftState.sentenceSlots = [{ text: '', hint: '' }];
+  els.meaningInput.value = '';
+  els.hmmInput.value = '';
+  draftState.currentImageData = '';
+  draftState.currentBackImageData = 'data:image/png;base64,AA==';
+  assert.strictEqual(DM2.hasMineDraft(), false, 'orphan backImage without currentImageData must be clean (matches restoreMineDraft)');
+
+  // Verify restoreMineDraft drops orphan backImage too
+  ls.setItem('dragonmine_draft_v2', JSON.stringify({ image: '', backImage: 'data:image/png;base64,AA==', slots: [{ text: '' }] }));
+  draftState = { currentImageData: '', currentBackImageData: '', sentenceSlots: [] };
+  DM2.restoreMineDraft();
+  assert.strictEqual(draftState.currentImageData, '');
+  assert.strictEqual(draftState.currentBackImageData, '', 'restoreMineDraft must drop orphan backImage');
+
+  // 3. auditor_m2_i10 #11: whitespace-only _pendingSharedText discarded cleanly in _flushPendingSharedText()
+  const applyMatch = html.match(/function applySharedTextToDraft\(rawText\) \{[\s\S]*?\n\}/);
+  const flushMatch = html.match(/window\._flushPendingSharedText = function \(\) \{[\s\S]*?\n\};/);
+  assert(applyMatch && flushMatch, 'could not extract shared-text flush helpers from index.html');
+  for (const full of [false, true]) {
+    for (const ws of ['   ', '\n\t  \r\n']) {
+      const toasts = [];
+      const slots = full ? [{ text: 'L1' }, { text: 'L2' }, { text: 'L3' }, { text: 'L4' }] : [{ text: 'L1' }];
+      const fsb = {
+        window: null,
+        _savingScene: false,
+        _editingCardImgId: '',
+        _pendingSharedText: ws,
+        _isShotBusy: () => false,
+        sentenceSlots: slots,
+        document: { getElementById: () => null },
+        toast: m => toasts.push(m),
+        onSentenceInput: () => { throw new Error('must not mutate slot for whitespace'); },
+        renderSentences: () => { throw new Error('must not render for whitespace'); },
+        addSentenceSlot: () => { throw new Error('must not add slot for whitespace'); }
+      };
+      fsb.window = fsb;
+      vm.runInNewContext(applyMatch[0] + '\n' + flushMatch[0], fsb);
+      const ok = fsb.window._flushPendingSharedText();
+      assert.strictEqual(ok, false);
+      assert.strictEqual(fsb._pendingSharedText, '', `whitespace ${JSON.stringify(ws)} (full=${full}) must be discarded`);
+      assert.deepStrictEqual(toasts, [], 'discarding whitespace _pendingSharedText must not emit toast');
+      assert.deepStrictEqual(slots.map(s => s.text), full ? ['L1', 'L2', 'L3', 'L4'] : ['L1']);
+    }
+  }
+});
+
+test('M3 P0 #4b: Collections popTrailingCollectionsList, getCollectionCounts/countCollectionItems, 120-codepoint parity, legacy strings absent', () => {
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const storeSrc = fs.readFileSync(path.join(WWW, 'v2-store.js'), 'utf8');
+
+  // 1. Static checks
+  assert.strictEqual((shellSrc.match(/\.items\.length/g) || []).length, 0, 'v2-shell.js must not use raw .items.length');
+  const colBackBlock = shellSrc.match(/if \(e\.target\.closest\('\[data-col-back\]'\)\) \{[\s\S]*?\n      \}/);
+  const colDelBlock = shellSrc.match(/if \(e\.target\.closest\('\[data-col-delete\]'\)\) \{[\s\S]*?\n      \}/);
+  assert(colBackBlock && colBackBlock[0].includes('popTrailingCollectionsList()'), '[data-col-back] must use popTrailingCollectionsList()');
+  assert(colDelBlock && colDelBlock[0].includes('popTrailingCollectionsList()'), '[data-col-delete] must use popTrailingCollectionsList()');
+
+  for (const f of fs.readdirSync(WWW)) {
+    if (!/\.(html|js|css)$/.test(f)) continue;
+    const content = fs.readFileSync(path.join(WWW, f), 'utf8');
+    for (const banned of ['Today 3/5', '3/5 today', 'Full builder in Milestone 4', 'Gemini selector']) {
+      assert(!content.includes(banned), `legacy string ${JSON.stringify(banned)} must be absent from ${f}`);
+    }
+  }
+
+  // 2. popTrailingCollectionsList VM tests
+  const popMatch = shellSrc.match(/function popTrailingCollectionsList\(\) \{[\s\S]*?\n  \}/);
+  assert(popMatch, 'could not extract popTrailingCollectionsList from v2-shell.js');
+  const popSb = { navStack: [], Math, Number };
+  vm.runInNewContext(popMatch[0], popSb);
+
+  popSb.navStack = [];
+  assert.strictEqual(popSb.popTrailingCollectionsList(), null);
+
+  popSb.navStack = [
+    { type: 'tab', tab: 'home', scrollTop: 10 },
+    { type: 'tab', tab: 'collections', collectionId: null, scrollTop: 240 },
+    { type: 'tab', tab: 'collections', collectionId: null, scrollTop: 380 }
+  ];
+  assert.strictEqual(popSb.popTrailingCollectionsList(), 240);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(popSb.navStack)), [{ type: 'tab', tab: 'home', scrollTop: 10 }]);
+
+  // Stops at ColX (collectionId non-null)
+  popSb.navStack = [
+    { type: 'tab', tab: 'collections', collectionId: null, scrollTop: 120 },
+    { type: 'tab', tab: 'collections', collectionId: 'col_x', scrollTop: 0 },
+    { type: 'tab', tab: 'collections', collectionId: null, scrollTop: 90 }
+  ];
+  assert.strictEqual(popSb.popTrailingCollectionsList(), 90);
+  assert.strictEqual(popSb.navStack.length, 2);
+  assert.strictEqual(popSb.navStack[1].collectionId, 'col_x');
+
+  // Negative/non-finite scrollTop clamps to 0 or leaves null
+  popSb.navStack = [{ type: 'tab', tab: 'collections', collectionId: null, scrollTop: -50 }];
+  assert.strictEqual(popSb.popTrailingCollectionsList(), 0);
+  popSb.navStack = [{ type: 'tab', tab: 'collections', collectionId: null, scrollTop: NaN }];
+  assert.strictEqual(popSb.popTrailingCollectionsList(), null);
+
+  // 3. getCollectionCounts / countCollectionItems / formatCollectionMeta
+  const cntMatch = shellSrc.match(/function getCollectionCounts\(col\) \{[\s\S]*?\n  \}\n\n  function countCollectionItems\(col\) \{[\s\S]*?\n  \}\n\n  function formatCollectionMeta\(col\) \{[\s\S]*?\n  \}/);
+  assert(cntMatch, 'could not extract collection count helpers from v2-shell.js');
+  const aliasMap = { '着及': '着急' };
+  const cntSb = { S: () => ({ resolveHeadword: hw => aliasMap[hw] || hw }), Set, Array };
+  vm.runInNewContext(cntMatch[0], cntSb);
+  const dedupCol = {
+    items: [
+      { type: 'word', id: '着急' },
+      { type: 'word', id: '着及' },
+      null,
+      { type: 'word', id: '' }
+    ]
+  };
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(cntSb.getCollectionCounts(dedupCol))), { wordCount: 1, otherCount: 0, total: 1 });
+  assert.strictEqual(cntSb.countCollectionItems(dedupCol), 1);
+  assert.strictEqual(cntSb.formatCollectionMeta(dedupCol), '1 word');
+
+  const mixedCol = { items: [{ type: 'word', id: '着急' }, { type: 'word', id: '着及' }, { type: 'scene', id: 'sc_1' }, { type: 'sentence', id: 's_1' }] };
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(cntSb.getCollectionCounts(mixedCol))), { wordCount: 1, otherCount: 2, total: 3 });
+  assert.strictEqual(cntSb.countCollectionItems(mixedCol), 3);
+  assert.strictEqual(cntSb.formatCollectionMeta(mixedCol), '1 word · 3 total');
+
+  // 4. submitCreateCollection 120-codepoint truncation parity with v2-store.js createCollection
+  const subMatch = shellSrc.match(/function submitCreateCollection\(\) \{[\s\S]*?\n  \}/);
+  assert(subMatch, 'could not extract submitCreateCollection from v2-shell.js');
+
+  const mem = new Map();
+  const ls = { getItem: k => mem.has(k) ? mem.get(k) : null, setItem: (k, v) => mem.set(k, String(v)), removeItem: k => mem.delete(k) };
+  const storeSb = {
+    window: null, localStorage: ls, console, Date,
+    loadCards: () => [], saveCards: () => true, autoPinyin: () => '', colorPinyinHtml: p => p,
+    escHtml: s => String(s || ''), toast: () => {}, freshId: () => Math.random().toString(36).slice(2, 10)
+  };
+  storeSb.window = storeSb;
+  vm.runInNewContext(storeSrc, storeSb, { filename: 'v2-store.js' });
+  const DM2 = storeSb.DM2;
+
+  const uiToasts = [];
+  const opened = [];
+  const colCreateIn = { value: '' };
+  const subSb = {
+    document: { getElementById: id => id === 'colCreateIn' ? colCreateIn : null },
+    S: () => DM2,
+    tabState: { collections: { showCreate: true } },
+    toastMsg: m => uiToasts.push(m),
+    openCollection: id => opened.push(id),
+    Array
+  };
+  vm.runInNewContext(subMatch[0], subSb);
+
+  // Blank rejected
+  colCreateIn.value = '   \t ';
+  subSb.submitCreateCollection();
+  assert.deepStrictEqual(uiToasts, ['Enter a collection name']);
+  assert.strictEqual(opened.length, 0);
+
+  // 121-codepoint surrogate string truncated identically to 120 codepoints (240 UTF-16 units)
+  const rawSurr = '𠀀'.repeat(121);
+  colCreateIn.value = rawSurr;
+  uiToasts.length = 0;
+  subSb.submitCreateCollection();
+  const createdSurr = DM2.getCollectionById(opened[0]);
+  assert.strictEqual(Array.from(createdSurr.name).length, 120);
+  assert.strictEqual(createdSurr.name.length, 240, 'no lone surrogate allowed');
+  assert.deepStrictEqual(uiToasts, ['Created collection']);
+  // Direct DM2.createCollection returns exact same existing collection
+  assert.strictEqual(DM2.createCollection(rawSurr).id, createdSurr.id);
+
+  // Duplicate after >120-codepoint truncation + whitespace trim
+  const rawTrim = '  ' + 'A'.repeat(119) + '  B  ';
+  colCreateIn.value = rawTrim;
+  uiToasts.length = 0; opened.length = 0;
+  subSb.submitCreateCollection();
+  const createdTrim = DM2.getCollectionById(opened[0]);
+  assert.strictEqual(createdTrim.name, Array.from(rawTrim.trim()).slice(0, 120).join('').trim());
+  assert.strictEqual(DM2.createCollection(rawTrim).id, createdTrim.id);
+
+  // Case-insensitive dup opens existing with toast
+  colCreateIn.value = 'a'.repeat(119) + '  b';
+  uiToasts.length = 0; opened.length = 0;
+  subSb.submitCreateCollection();
+  assert.strictEqual(opened[0], createdTrim.id);
+  assert.deepStrictEqual(uiToasts, ['Opened existing collection']);
+});
+
+test('P1-i1 Native/APKG/Widget/Provider regressions (NAT-1, NAT-2/STR-2, NAT-7..NAT-15, NAT-18..NAT-21, STR-1, STR-5)', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dm2_p1_java_'));
+  try {
+    const compiledDir = path.join(tmpDir, 'compiled');
+    const genDir = path.join(tmpDir, 'gen');
+    const classesDir = path.join(tmpDir, 'classes');
+    for (const d of [compiledDir, genDir, classesDir]) fs.mkdirSync(d, { recursive: true });
+    const flatZip = path.join(compiledDir, 'res.zip');
+    execFileSync(AAPT2, ['compile', '--dir', path.join(ROOT, 'res'), '-o', flatZip], { stdio: 'pipe' });
+    execFileSync(AAPT2, [
+      'link', '-o', path.join(tmpDir, 'linked.apk'), '-I', ANDROID_JAR,
+      '--manifest', path.join(ROOT, 'AndroidManifest.xml'), '--java', genDir, flatZip
+    ], { stdio: 'pipe' });
+    const rJava = path.join(genDir, 'com', 'nara', 'dragonmine', 'v2', 'R.java');
+    const harnessPath = path.join(tmpDir, 'NativeRegTest.java');
+    fs.writeFileSync(harnessPath, [
+      'package com.nara.dragonmine.v2;',
+      'import java.io.File;',
+      'import java.nio.file.Files;',
+      'import java.util.TreeSet;',
+      'public class NativeRegTest {',
+      '  static void eq(Object a, Object b, String msg) {',
+      '    if (a == null ? b != null : !a.equals(b)) throw new AssertionError(msg + ": got [" + a + "] expected [" + b + "]");',
+      '  }',
+      '  public static void main(String[] args) throws Exception {',
+      '    // NAT-2 / STR-2: safeMarkup normalization & open-span balancing',
+      '    eq(ApkgBuilder.safeMarkup("<span class=\\"cloze-mark\\">咖啡</span>"),',
+      '       "<span style=\\"color:#e2c685;text-decoration:underline\\">咖啡</span>", "cloze-mark norm");',
+      '    eq(ApkgBuilder.safeMarkup("<span class=\\"cloze-reveal\\">茶</span>"),',
+      '       "<span style=\\"color:#e2c685;text-decoration:underline\\">茶</span>", "cloze-reveal norm");',
+      '    eq(ApkgBuilder.safeMarkup("<span class=\\"target-ul\\">水</span>"),',
+      '       "<span style=\\"color:#e2c685;text-decoration:underline\\">水</span>", "target-ul norm");',
+      '    eq(ApkgBuilder.safeMarkup("<span class=\\"t5\\">ma</span><span class=\\"t5 py-cloze\\">ba</span><span class=\\"py-cloze t5\\">de</span>"),',
+      '       "<span class=\\"t0\\">ma</span><span class=\\"t0 py-cloze\\">ba</span><span class=\\"py-cloze t0\\">de</span>", "t5 norm");',
+      '    eq(ApkgBuilder.safeMarkup("ok</span><span class=\\"t1\\">hi"),',
+      '       "ok&lt;/span&gt;<span class=\\"t1\\">hi</span>", "stray close + unclosed span");',
+      '    eq(ApkgBuilder.safeMarkup("<script>x</script>"),',
+      '       "&lt;script&gt;x&lt;/script&gt;", "script escaped");',
+      '    // NAT-10: clozeOrdinals rejects empty answer & c0',
+      '    eq(ApkgBuilder.clozeOrdinals("{{c1::::hint}}").size(), 0, "empty answer rejected");',
+      '    eq(ApkgBuilder.clozeOrdinals("{{c0::你好}}").size(), 0, "c0 rejected");',
+      '    TreeSet<Integer> ords = ApkgBuilder.clozeOrdinals("我喝{{c1::咖啡::drink}}。{{c2::茶}}");',
+      '    eq(ords.size(), 2, "two valid ordinals");',
+      '    eq(ords.first(), 0, "ord 0");',
+      '    eq(ords.last(), 1, "ord 1");',
+      '    // NAT-8 / STR-1: maskContextLine fallback, case-insensitive, longest-first, edge punct',
+      '    eq(ApkgBuilder.maskContextLine("他也喝咖啡。", "", "我喝{{c1::咖啡::drink}}。"),',
+      '       "他也喝[...]。", "empty targetWord fallback");',
+      '    eq(ApkgBuilder.maskContextLine("Did you save yet?", "Save", "{{c1::Save}}"),',
+      '       "Did you [...] yet?", "case-insensitive mask");',
+      '    eq(ApkgBuilder.maskContextLine("他买了热咖啡。", "咖啡 热咖啡", "{{c1::热咖啡}}"),',
+      '       "他买了[...]。", "longest-first mask");',
+      '    eq(ApkgBuilder.maskContextLine("他买了咖啡。", "咖啡。", "{{c1::咖啡}}"),',
+      '       "他买了[...]。", "edge punct stripped");',
+      '    // NAT-13: pruneExports removes stale apkg/json/partial/tmp, keeps fresh & unrelated',
+      '    File dir = Files.createTempDirectory("dm2_exp_").toFile();',
+      '    long oldTs = System.currentTimeMillis() - (15L * 86400L * 1000L);',
+      '    File oldApkg = new File(dir, "DragonMine_old.apkg"); oldApkg.createNewFile(); oldApkg.setLastModified(oldTs);',
+      '    File oldJson = new File(dir, "DragonMine_backup_20250101_000000_abcd1234.json"); oldJson.createNewFile(); oldJson.setLastModified(oldTs);',
+      '    File oldPart = new File(dir, "dm_123.partial"); oldPart.createNewFile(); oldPart.setLastModified(oldTs);',
+      '    File oldTmp = new File(dir, "dm_bak_123.tmp"); oldTmp.createNewFile(); oldTmp.setLastModified(oldTs);',
+      '    File freshJson = new File(dir, "DragonMine_backup_fresh_12345678.json"); freshJson.createNewFile();',
+      '    File keepOther = new File(dir, "notes.txt"); keepOther.createNewFile(); keepOther.setLastModified(oldTs);',
+      '    ApkgBuilder.pruneExports(dir);',
+      '    eq(oldApkg.exists(), false, "old apkg pruned");',
+      '    eq(oldJson.exists(), false, "old backup json pruned");',
+      '    eq(oldPart.exists(), false, "old partial pruned");',
+      '    eq(oldTmp.exists(), false, "old bak tmp pruned");',
+      '    eq(freshJson.exists(), true, "fresh backup json kept");',
+      '    eq(keepOther.exists(), true, "unrelated file kept");',
+      '    for (File f : dir.listFiles()) f.delete(); dir.delete();',
+      '    // GUID v1 compatibility',
+      '    eq(ApkgBuilder.guid("cloze", "sc_1", "legacy-0").length(), 36, "uuid len");',
+      '    eq(ApkgBuilder.guid("cloze", "sc_1", "legacy-0"), ApkgBuilder.guid("cloze", "sc_1", "legacy-0"), "uuid deterministic");',
+      '    System.out.println("JAVA_REG_OK");',
+      '  }',
+      '}'
+    ].join('\n'), 'utf8');
+    execFileSync('javac', [
+      '-encoding', 'UTF-8', '--release', '11', '-cp', ANDROID_JAR,
+      '-d', classesDir, rJava, harnessPath, ...JAVA_FILES.map(f => path.join(SRC, f))
+    ], { stdio: 'pipe' });
+    const out = execFileSync('java', ['-cp', classesDir + path.delimiter + ANDROID_JAR, 'com.nara.dragonmine.v2.NativeRegTest'], { encoding: 'utf8' });
+    assert(out.includes('JAVA_REG_OK'), 'NativeRegTest failed: ' + out);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Static native invariants (NAT-1, NAT-7, NAT-9, NAT-11..NAT-15, NAT-18..NAT-21, STR-5)
+  const apkgJava = fs.readFileSync(path.join(SRC, 'ApkgBuilder.java'), 'utf8');
+  const mainJava = fs.readFileSync(path.join(SRC, 'MainActivity.java'), 'utf8');
+  const fpJava = fs.readFileSync(path.join(SRC, 'ApkgFileProvider.java'), 'utf8');
+  const wsJava = fs.readFileSync(path.join(SRC, 'WidgetState.java'), 'utf8');
+  const remJava = fs.readFileSync(path.join(SRC, 'ReminderReceiver.java'), 'utf8');
+  const w41Xml = fs.readFileSync(path.join(ROOT, 'res', 'layout', 'widget_4x1.xml'), 'utf8');
+
+  // NAT-7: clozeOrdinals computed before appending ctxSb & { } escaped
+  const ordIdx = apkgJava.indexOf('clozeOrdinals(clozeText)');
+  const appCtxIdx = apkgJava.indexOf('ctxSb.append(');
+  assert(ordIdx > 0 && appCtxIdx > 0 && ordIdx < appCtxIdx, 'NAT-7: clozeOrdinals(clozeText) must run before ctxSb append');
+  assert(apkgJava.includes('&#123;') && apkgJava.includes('&#125;'), 'NAT-7: sibling { } must be escaped');
+  // NAT-9: template "did" is JSONObject.NULL on BOTH cTmpl and dTmpl
+  assert(!apkgJava.includes('.put("did", "")'), 'NAT-9: template did must not be empty string');
+  assert(apkgJava.includes('cTmpl.put("did", JSONObject.NULL)'), 'NAT-9: cTmpl did must be JSONObject.NULL');
+  assert(apkgJava.includes('dTmpl.put("did", JSONObject.NULL)'), 'NAT-9: dTmpl did must be JSONObject.NULL');
+  assert((apkgJava.match(/\.put\("did",\s*JSONObject\.NULL\)/g) || []).length >= 2, 'NAT-9: expected >= 2 template did JSONObject.NULL puts');
+  // NAT-13: dm_med_*.tmp cleanup
+  assert(apkgJava.includes('MEDIA_TMP_PATTERN') && apkgJava.includes('dm_med_'), 'NAT-13: pruneUnusedMedia must prune stale dm_med_*.tmp');
+  // NAT-1: finishFileMigration() must unconditionally clear migrationPage, toast errors, and load APP_URL
+  assert(/MAX_MIGRATION_CHARS\s*=\s*\d+/.test(mainJava), 'NAT-1: MAX_MIGRATION_CHARS constant must be defined');
+  const fmSigIdx = mainJava.indexOf('public void finishFileMigration(String json)');
+  assert(fmSigIdx > 0, 'NAT-1: finishFileMigration(String json) not found');
+  const fmOpenIdx = mainJava.indexOf('{', fmSigIdx);
+  let fmDepth = 0, fmEndIdx = -1;
+  for (let i = fmOpenIdx; i < mainJava.length; i++) {
+    if (mainJava[i] === '{') fmDepth++;
+    else if (mainJava[i] === '}') { fmDepth--; if (fmDepth === 0) { fmEndIdx = i; break; } }
+  }
+  assert(fmEndIdx > fmOpenIdx, 'NAT-1: could not parse finishFileMigration body');
+  const fmBody = mainJava.slice(fmOpenIdx + 1, fmEndIdx);
+  const fmNoComments = fmBody.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+  const fmReturns = fmNoComments.match(/\breturn\b[^;]*;/g) || [];
+  assert.strictEqual(fmReturns.length, 1, 'NAT-1: finishFileMigration must only return on initial !migrationPage guard, got: ' + JSON.stringify(fmReturns));
+  assert(/if\s*\(\s*!migrationPage\s*\)\s*return\s*;/.test(fmNoComments), 'NAT-1: initial !migrationPage guard missing');
+  assert(/if\s*\(\s*json\s*==\s*null\s*\|\|\s*json\.length\(\)\s*>\s*MAX_MIGRATION_CHARS\s*\)/.test(fmNoComments), 'NAT-1: must guard null and > MAX_MIGRATION_CHARS');
+  const capBlockMatch = fmNoComments.match(/if\s*\(\s*json\s*==\s*null\s*\|\|\s*json\.length\(\)\s*>\s*MAX_MIGRATION_CHARS\s*\)\s*\{([^}]*)\}/);
+  assert(capBlockMatch && capBlockMatch[1].includes('errorToast') && !capBlockMatch[1].includes('fileMigrated_v116'), 'NAT-1: oversized/null branch must set errorToast and must not set fileMigrated_v116');
+  const catchMatch = fmNoComments.match(/catch\s*\(\s*Exception\s+\w+\s*\)\s*\{([^}]*)\}/);
+  assert(catchMatch && catchMatch[1].includes('errorToast') && !catchMatch[1].includes('fileReady = true'), 'NAT-1: write-error catch must set errorToast without marking fileReady');
+  assert(/boolean\s+\w+\s*=\s*WidgetState\.prefs\([\s\S]*?\.putBoolean\(\s*"fileMigrated_v116"\s*,\s*true\s*\)[\s\S]*?\.commit\(\s*\)\s*;/.test(fmNoComments), 'NAT-1: fileMigrated_v116 must be persisted via checked .commit()');
+  assert(!/\.putBoolean\(\s*"fileMigrated_v116"[\s\S]*?\.apply\(\s*\)/.test(fmNoComments), 'NAT-1: finishFileMigration must not use unchecked .apply() for fileMigrated_v116');
+  assert(/if\s*\(\s*!\s*ok\s*\)\s*\{[^}]*errorToast/.test(fmNoComments), 'NAT-1: failed commit() must set errorToast');
+  const migResetIdx = fmNoComments.indexOf('migrationPage = false;');
+  const fileReadyBlockIdx = fmNoComments.indexOf('if (fileReady)');
+  const commitIdx = fmNoComments.indexOf('.commit()');
+  const uiThreadIdx = fmNoComments.indexOf('runOnUiThread(');
+  const loadAppIdx = fmNoComments.indexOf('webView.loadUrl(APP_URL)');
+  const toastShowIdx = fmNoComments.indexOf('Toast.makeText(');
+  assert(fileReadyBlockIdx > 0 && commitIdx > fileReadyBlockIdx && migResetIdx > commitIdx, 'NAT-1: migrationPage = false must run unconditionally after if/else migration block');
+  assert(uiThreadIdx > migResetIdx && toastShowIdx > uiThreadIdx && loadAppIdx > uiThreadIdx, 'NAT-1: runOnUiThread must unconditionally toast errors and load APP_URL after clearing migrationPage');
+  // Verify migrationPage = false is at synchronized-block top depth (depth 1 inside fmBody), not nested inside if (fileReady) or else
+  {
+    let d = 0;
+    let migResetDepth = -1;
+    for (let i = 0; i < fmNoComments.length; i++) {
+      if (i === migResetIdx) { migResetDepth = d; break; }
+      if (fmNoComments[i] === '{') d++;
+      else if (fmNoComments[i] === '}') d--;
+    }
+    assert.strictEqual(migResetDepth, 1, 'NAT-1: migrationPage = false must execute at top level of synchronized (migrationLock), got depth ' + migResetDepth);
+  }
+  assert(fmNoComments.includes('setAllowFileAccessFromFileURLs(false)'), 'NAT-1: must disable file access from file URLs before loading APP_URL');
+  assert(fmNoComments.includes('tmp.delete()'), 'NAT-1: finally block must delete temp file when !fileReady');
+  // NAT-11, NAT-12, NAT-14/STR-5, NAT-18, NAT-21
+  assert(mainJava.includes('pending_migration.json') && mainJava.includes('LEGACY_PENDING_MIGRATION_KEY'), 'NAT-12: dedicated pending_migration.json file with legacy drain');
+  assert(mainJava.includes('volatile boolean ttsReady') && mainJava.includes('volatile boolean migrationPage'), 'NAT-11: volatile flags required');
+  assert(mainJava.includes('launchLock') && mainJava.includes('ttsLock') && mainJava.includes('migrationLock'), 'NAT-11/NAT-12: synchronization locks required');
+  assert(mainJava.includes('pendingCardId = ""'), 'NAT-11: open_tab without valid card_id must clear pendingCardId');
+  assert(mainJava.includes('MEDIA_SCHEME_PREFIX') && mainJava.includes('LimitedOutputStream') && mainJava.includes('33554432') && mainJava.includes(':MISSING='), 'NAT-14/STR-5: streaming 32 MiB cap & :MISSING= contract');
+  assert(mainJava.includes('pruneExports(exportsDir)') && mainJava.includes('UUID.randomUUID()'), 'NAT-13: unique backup name & pruneExports call');
+  assert(mainJava.includes('shareExportUri(') && mainJava.includes('ActivityNotFoundException'), 'NAT-18: chooser launch guard');
+  assert(mainJava.includes('isBinaryAsset(') && mainJava.includes('"Pick Backup JSON"') && mainJava.includes('!isFinishing() && !isDestroyed()'), 'NAT-21: binary MIME, picker title, back lifecycle guard');
+  // NAT-15: WidgetState streak expiry & no hardcoded WIB
+  assert(wsJava.includes('yesterdayStr()') && wsJava.includes('TimeZone.SHORT'), 'NAT-15: WidgetState must expire stale streak & use local TZ');
+  assert(!wsJava.includes('"WIB"') && !w41Xml.includes('WIB'), 'NAT-15: hardcoded WIB must be removed');
+  // NAT-19, NAT-20
+  assert(remJava.includes('if (intent == null) return;') && /schedule\([\s\S]*?ensureChannel\(ctx\)/.test(remJava), 'NAT-19: ReminderReceiver null intent & eager ensureChannel');
+  assert(fpJava.includes('getCanonicalPath()') && fpJava.includes('projection'), 'NAT-20: ApkgFileProvider canonical path & projection order');
+});
+
+test('P1-i1 ocr-helper.js regressions (NAT-3, NAT-4, NAT-5, NAT-6, NAT-22)', async () => {
+  const ocrSrc = fs.readFileSync(path.join(WWW, 'ocr-helper.js'), 'utf8');
+  let createCalls = 0;
+  let termCalls = 0;
+  let recognizeCalls = 0;
+  let capturedW = 0;
+  let failInitViaErrHandler = true;
+  let failFirstRecognize = false;
+  let recognizeText = '第一行。\n第二行。';
+  let loggerRef = null;
+  let pendingRecResolve = null;
+
+  const mockImg = function() {
+    this.naturalWidth = 4000;
+    this.naturalHeight = 3000;
+    Object.defineProperty(this, 'src', {
+      set: () => { setImmediate(() => { if (this.onload) this.onload(); }); }
+    });
+  };
+  const sb = {
+    window: null,
+    URL,
+    Promise,
+    Error,
+    Math,
+    JSON,
+    String,
+    Array,
+    Image: mockImg,
+    document: {
+      createElement: () => ({
+        width: 0, height: 0,
+        getContext: function() { return { drawImage: () => {} }; },
+        toDataURL: function() { capturedW = this.width; return 'data:image/png;base64,AA=='; }
+      })
+    },
+    location: { href: 'https://appassets.local/www/index.html' },
+    Tesseract: {
+      createWorker: (_lang, _oem, opts) => {
+        const idx = ++createCalls;
+        loggerRef = opts.logger;
+        if (idx === 1 && failInitViaErrHandler) {
+          setImmediate(() => opts.errorHandler(new Error('wasm load boom')));
+          return new Promise(() => {});
+        }
+        return Promise.resolve({
+          recognize: () => {
+            const rc = ++recognizeCalls;
+            if (failFirstRecognize && rc === 1) {
+              return Promise.reject(new Error('recognize boom'));
+            }
+            if (loggerRef) loggerRef({ status: 'recognizing', progress: 0.5 });
+            if (pendingRecResolve) {
+              const fn = pendingRecResolve;
+              pendingRecResolve = null;
+              return new Promise(res => fn(res));
+            }
+            return Promise.resolve({ data: { text: recognizeText } });
+          },
+          terminate: () => { termCalls++; }
+        });
+      }
+    }
+  };
+  sb.window = sb;
+  vm.runInNewContext(ocrSrc, sb, { filename: 'ocr-helper.js' });
+
+  // NAT-3: errorHandler rejects init cleanly and clears workerPromise so next call succeeds
+  await assert.rejects(() => sb.window.runDragonOcr('data:image/png;base64,AA==', null, { subtitleOnly: true, hanziOnly: true }), /wasm load boom/);
+  failInitViaErrHandler = false;
+
+  // NAT-4 + NAT-22: multiline CJK preserved & cw capped at 2400px on 4000x3000 source
+  const outMulti = await sb.window.runDragonOcr('data:image/png;base64,AA==', null, { subtitleOnly: true, hanziOnly: true });
+  assert.strictEqual(outMulti, '第一行。\n第二行。', 'NAT-4: newlines between CJK dialogue lines must be preserved');
+  assert(capturedW > 0 && capturedW <= 2400, 'NAT-22: preprocessForOcr cw must cap at 2400px, got ' + capturedW);
+
+  // NAT-5: hanziOnly:true returns empty string when only non-Hanzi text is recognized
+  recognizeText = '12:34 OK\n!!!';
+  const outNoHz = await sb.window.runDragonOcr('data:image/png;base64,AA==', null, { subtitleOnly: false, hanziOnly: true });
+  assert.strictEqual(outNoHz, '', 'NAT-5: hanziOnly:true must not fall back to non-Hanzi lines');
+
+  // NAT-6: concurrent calls serialize and route status only to active caller
+  const s1 = [], s2 = [];
+  let releaseFirst;
+  pendingRecResolve = res => { releaseFirst = () => res({ data: { text: '甲' } }); };
+  const p1 = sb.window.runDragonOcr('img1', m => s1.push(m), { hanziOnly: true });
+  const p2 = sb.window.runDragonOcr('img2', m => s2.push(m), { hanziOnly: true });
+  await new Promise(r => setImmediate(r));
+  recognizeText = '乙';
+  releaseFirst();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.strictEqual(r1, '甲');
+  assert.strictEqual(r2, '乙');
+  assert(s1.length > 0 && s2.length > 0, 'NAT-6: each serialized OCR call must receive its own status updates');
+
+  // NAT-3b: recognize() failure terminates leaked worker and resets cleanly
+  failFirstRecognize = true;
+  recognizeCalls = 0;
+  await assert.rejects(() => sb.window.runDragonOcr('img3', null, { hanziOnly: true }), /recognize boom/);
+  assert(termCalls >= 1, 'NAT-3b: failed recognize() must terminate leaked worker');
+  failFirstRecognize = false;
+  recognizeText = '恢复成功';
+  assert.strictEqual(await sb.window.runDragonOcr('img4', null, { hanziOnly: true }), '恢复成功');
+});
+
+test('P1-i1 v2-store.js & dm-media.js regressions (STR-4, STR-7..STR-10, STR-13, STR-17..STR-22, STR-24, STR-27)', async () => {
+  const storeSrc = fs.readFileSync(path.join(WWW, 'v2-store.js'), 'utf8');
+  const mediaSrc = fs.readFileSync(path.join(WWW, 'dm-media.js'), 'utf8');
+  const dictSrc = fs.readFileSync(path.join(WWW, 'pinyin_dict.js'), 'utf8');
+  const eq = (a, b, msg) => assert.deepStrictEqual(JSON.parse(JSON.stringify(a)), b, msg);
+
+  function makeStore(opts = {}) {
+    const mem = new Map();
+    let failKey = null;
+    const timers = new Map();
+    let nextTid = 1;
+    const ls = {
+      getItem: k => mem.has(k) ? mem.get(k) : null,
+      setItem: (k, v) => {
+        if (failKey && k === failKey) throw new Error('QuotaExceededError');
+        mem.set(k, String(v));
+      },
+      removeItem: k => mem.delete(k)
+    };
+    let cards = opts.cards ? JSON.parse(JSON.stringify(opts.cards)) : [];
+    const els = {
+      meaningInput: { value: '' }, hmmInput: { value: '' },
+      sceneContextSelect: { value: 'default' }, sceneFrontHintChk: { checked: false }, mineLocalOnlyChk: { checked: false }
+    };
+    let draftState = { currentImageData: '', currentBackImageData: '', sentenceSlots: [] };
+    let fid = 1;
+    const sb = {
+      window: null, localStorage: ls, document: { getElementById: id => els[id] || null },
+      console, Date,
+      setTimeout: fn => { const id = nextTid++; timers.set(id, fn); return id; },
+      clearTimeout: id => timers.delete(id),
+      loadCards: () => JSON.parse(JSON.stringify(cards)),
+      saveCards: c => { cards = JSON.parse(JSON.stringify(c)); ls.setItem('dragonmine_cards_v1', JSON.stringify(cards)); return true; },
+      autoPinyin: () => '', colorPinyinHtml: p => p, escHtml: s => String(s || ''), toast: () => {},
+      freshId: () => 'id_' + (fid++),
+      _getMineDraftVars: () => draftState,
+      _setMineDraftVars: d => {
+        if (d.currentImageData !== undefined) draftState.currentImageData = d.currentImageData;
+        if (d.currentBackImageData !== undefined) draftState.currentBackImageData = d.currentBackImageData;
+        if (Array.isArray(d.sentenceSlots)) draftState.sentenceSlots = d.sentenceSlots;
+      },
+      updateImagePreview: () => {}, renderSentences: () => {}
+    };
+    sb.window = sb;
+    vm.runInNewContext(storeSrc, sb, { filename: 'v2-store.js' });
+    return { DM2: sb.DM2, mem, ls, timers, getDraft: () => draftState, setDraft: d => { draftState = d; }, setFailKey: k => { failKey = k; } };
+  }
+
+  // STR-4: reserved keys blocked, toString/valueOf safe as own keys
+  {
+    const s = makeStore();
+    const D = s.DM2;
+    assert.strictEqual(D.setWordMeta('__proto__', { notes: 'x' }), false);
+    assert.strictEqual(D.setWordMeta('constructor', { notes: 'x' }), false);
+    assert.strictEqual(D.setWordMeta('prototype', { notes: 'x' }), false);
+    assert.strictEqual(D.setSceneMeta('__proto__', { title: 'x' }), false);
+    assert.strictEqual(D.initNewSceneMeta({ id: '__proto__' }), false);
+    assert.strictEqual(D.resolveHeadword('__proto__'), '');
+    assert.strictEqual(D.deleteWordMeta('__proto__'), false);
+    assert.strictEqual(D.mergeWords('hello', '__proto__').ok, false);
+    assert.strictEqual(D.unmergeWord('toString', 'foo').ok, false);
+    D.importMeta({
+      sceneMeta: { __proto__: { title: 'p' }, constructor: { title: 'c' }, sc_ok: { title: 'ok' } },
+      wordMeta: { __proto__: { notes: 'p' }, constructor: { notes: 'c' }, toString: { notes: 'ts' }, valueOf: { notes: 'vo' } }
+    });
+    const m = D.loadMeta();
+    const proto = Object.getPrototypeOf(m);
+    assert.strictEqual(Object.getPrototypeOf(m.wordMeta), proto);
+    assert.strictEqual(Object.getPrototypeOf(m.sceneMeta), proto);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(m.wordMeta, 'constructor'), false);
+    assert.strictEqual(m.wordMeta.toString.notes, 'ts');
+    assert.strictEqual(m.wordMeta.valueOf.notes, 'vo');
+    assert.strictEqual(m.sceneMeta.sc_ok.title, 'ok');
+    s.mem.set('dragonmine_meta_v2', '{"schemaVersion":3,"wordMeta":{"__proto__":{"p":1},"ok":{"mergedSnapshots":{"__proto__":{"meta":{"notes":"x"}}}}},"sceneMeta":{"__proto__":{"p":1}},"collections":[]}');
+    const loaded = D.loadMeta();
+    assert.strictEqual(Object.getPrototypeOf(loaded.wordMeta), proto);
+    assert.strictEqual(Object.getPrototypeOf(loaded.wordMeta.ok.mergedSnapshots), proto);
+    assert.strictEqual(Object.keys(loaded.wordMeta.ok.mergedSnapshots).length, 0);
+  }
+
+  // STR-7: single + chained merge/unmerge reversibility in both orders
+  for (const order of [['A', 'B'], ['B', 'A']]) {
+    const s = makeStore();
+    const D = s.DM2;
+    const col1 = D.createCollection('Col1');
+    D.importMeta({
+      wordMeta: {
+        B: { notes: 'noteB', status: 'learning', createdAt: 50 },
+        A: { notes: 'noteA', status: 'familiar', createdAt: 100 },
+        C: { notes: 'noteC', status: 'new', createdAt: 150 }
+      }
+    });
+    D.toggleCollectionItem(col1.id, 'word', 'B');
+    assert(D.mergeWords('A', 'B').ok);
+    assert(D.mergeWords('C', 'A').ok);
+    assert.strictEqual(D.getWordMeta('C').notes, 'noteC\nnoteA\nnoteB');
+    assert(D.unmergeWord('C', order[0]).ok);
+    assert(D.unmergeWord('C', order[1]).ok);
+    assert.strictEqual(D.getWordMeta('C').notes, 'noteC');
+    assert.strictEqual(D.getWordMeta('C').status, 'new');
+    assert.strictEqual(D.getWordMeta('C').createdAt, 150);
+    assert.strictEqual(D.getWordMeta('A').notes, 'noteA');
+    assert.strictEqual(D.getWordMeta('A').status, 'familiar');
+    assert.strictEqual(D.getWordMeta('B').notes, 'noteB');
+    assert.strictEqual(D.getWordMeta('B').status, 'learning');
+    eq(D.getCollectionById(col1.id).items.map(i => i.id), ['B']);
+  }
+
+  // STR-8: deleteSceneMeta(id, removedSentenceIds) & pruneMissingSceneMeta(validSceneIds, validSentenceIds)
+  {
+    const s = makeStore();
+    const D = s.DM2;
+    const col = D.createCollection('Sents');
+    D.setSceneMeta('s1', { title: 'S1' });
+    D.setSceneMeta('s2', { title: 'S2' });
+    D.toggleCollectionItem(col.id, 'scene', 's1');
+    D.toggleCollectionItem(col.id, 'sentence', 'sent1');
+    D.toggleCollectionItem(col.id, 'sentence', 'sent2');
+    D.deleteSceneMeta('s1');
+    eq(D.getCollectionById(col.id).items.map(i => i.id).sort(), ['sent1', 'sent2']);
+    D.deleteSceneMeta('s1', ['sent1']);
+    eq(D.getCollectionById(col.id).items.map(i => i.id), ['sent2']);
+    D.pruneMissingSceneMeta(['s2'], ['other']);
+    eq(D.getCollectionById(col.id).items, []);
+    const m = D.loadMeta();
+    m.collections[0].items.push({ type: 'sentence', id: 'legacy-0', sceneId: 's1', addedAt: 1 });
+    m.collections[0].items.push({ type: 'sentence', id: 'legacy-0', sceneId: 's2', addedAt: 1 });
+    D.saveMeta(m);
+    D.deleteSceneMeta('s1', ['legacy-0']);
+    eq(D.getCollectionById(col.id).items.map(i => i.sceneId), ['s2']);
+  }
+
+  // STR-9: legacy-0 across scenes does not collide in getWordsIndex
+  {
+    const s = makeStore({
+      cards: [
+        { id: 'sc_a', createdAt: 1, meaning: 'A', sentences: [{ id: 'legacy-0', plain: '我喝咖啡。', targetWord: '咖啡' }] },
+        { id: 'sc_b', createdAt: 2, meaning: 'B', sentences: [{ id: 'legacy-0', plain: '他买咖啡。', targetWord: '咖啡' }] }
+      ]
+    });
+    const kf = s.DM2.getWordsIndex().find(w => w.headword === '咖啡');
+    assert.strictEqual(kf.encounterCount, 2);
+    assert.strictEqual(kf.relatedScenes.length, 2);
+    assert.strictEqual(kf.relatedSentences.length, 2);
+  }
+
+  // STR-10: Pinyin matrix + full pinyin_dict.js token self-match
+  {
+    const D = makeStore().DM2;
+    const pos = [
+      ['mā ma', 'ma1 ma5'], ['mā ma', 'ma1ma5'], ['mā ma', 'ma5'], ['hǎo ba', 'hao3ba0'],
+      ['nǐ hǎo!', 'ni3 hao3'], ['nǚ, lǚ', 'nv3 lv3'],
+      ["xī'ān", 'xian'], ["xī'ān", 'xi an'], ["xī'ān", 'xi1an1'], ['xī ān', "xi'an"],
+      ['kāfēi', 'ka1fei1'], ['lǜsè', 'lv4'], ['lǜsè', 'lv4se4'], ['dòngwù', 'dong4'],
+      ['ń', 'n2'], ['ń', 'n'], ['ḿ', 'm2'], ['ḿ', 'm'], ['ň', 'n3'], ['ǹ', 'n4'],
+      ['lu:4', 'lv4'], ['lu:4', 'lu4'], ['lǜ', 'lu:4'],
+      ['nǐ', 'ni\u030c'], ['nǐ hǎo', 'nǐhao'], ['zháo jí', 'zháoji'], ['ê', 'e'], ['ế', 'e2']
+    ];
+    for (const [src, q] of pos) assert(D.matchesPinyinQuery(src, q), `STR-10 pos failed: ${src} ~ ${q}`);
+    for (const [src, q] of [['mā', 'ma5'], ['mā', 'ma0'], ['nǐ hǎo', 'nǐhāo'], ['nǐ', 'ni1'], ['ní', 'nǐ']]) {
+      assert(!D.matchesPinyinQuery(src, q), `STR-10 neg failed: ${src} !~ ${q}`);
+    }
+    const dictSb = { window: null }; dictSb.window = dictSb;
+    vm.runInNewContext(dictSrc, dictSb);
+    const tokens = new Set();
+    [dictSb.PINYIN_CHARS, dictSb.PINYIN_PHRASES].forEach(obj => {
+      if (obj) Object.values(obj).forEach(v => { if (typeof v === 'string') v.split(/\s+/).forEach(t => { if (t) tokens.add(t); }); });
+    });
+    assert(tokens.size > 1000, 'expected >1000 pinyin_dict tokens');
+    for (const tok of tokens) assert(D.matchesPinyinQuery(tok, tok), `dict self-match failed: ${tok}`);
+  }
+
+  // STR-17, STR-18, STR-19, STR-20, STR-21, STR-22, STR-27
+  {
+    const s = makeStore();
+    const D = s.DM2;
+    D.saveMineDraft();
+    assert.strictEqual(s.timers.size, 1);
+    s.setDraft({ currentImageData: 'data:image/png;base64,AA==', currentBackImageData: '', sentenceSlots: [] });
+    s.ls.setItem('dragonmine_draft_v2', JSON.stringify({ meaning: 'OLD' }));
+    s.setFailKey('dragonmine_draft_v2');
+    assert.strictEqual(D.saveMineDraftNow(), false);
+    assert.strictEqual(s.timers.size, 0, 'STR-17: timer must be cleared');
+    assert.strictEqual(s.ls.getItem('dragonmine_draft_v2'), null, 'STR-17: stale draft removed');
+    assert.strictEqual(D.lastDraftError, 'quota_cleared');
+    s.setFailKey(null);
+
+    s.mem.set('dragonmine_meta_v2', '{corrupt');
+    assert.strictEqual(D.loadMeta().schemaVersion, 0);
+    assert.strictEqual(s.mem.get('dragonmine_meta_v2_corrupt_backup'), '{corrupt');
+    assert.strictEqual(D.consumeCorruptMetaWarning(), true);
+    assert.strictEqual(D.consumeCorruptMetaWarning(), false);
+    s.mem.set('dragonmine_meta_v2', '[]');
+    D.loadMeta();
+    assert.strictEqual(s.mem.get('dragonmine_meta_v2_corrupt_backup'), '{corrupt', 'STR-18: first corrupt backup must not be overwritten');
+
+    const chain = {};
+    for (let i = 0; i < 9; i++) chain['W' + i] = { aliases: ['W' + (i + 1)] };
+    assert.strictEqual(D.resolveHeadword('W9', { wordMeta: chain }), 'W0', 'STR-19: >6 hop chain');
+    const cyc = makeStore();
+    cyc.DM2.importMeta({ wordMeta: { C: { aliases: ['A'] }, A: { aliases: ['B'] }, B: { aliases: ['C'] } } });
+    assert.strictEqual(cyc.DM2.resolveHeadword('C'), 'A');
+    assert(cyc.DM2.getWordsIndex().some(w => w.headword === 'A'), 'STR-19: cycle root must remain visible');
+
+    const d20 = makeStore();
+    const c3 = d20.DM2.createCollection('Col3');
+    d20.DM2.setWordMeta('甲', { notes: 'keep甲', status: 'learning' });
+    d20.DM2.toggleCollectionItem(c3.id, 'word', '甲');
+    d20.DM2.setWordMeta('乙', { notes: 'note乙' });
+    d20.DM2.mergeWords('乙', '甲');
+    d20.DM2.deleteWordMeta('乙');
+    assert.strictEqual(d20.DM2.getWordMeta('甲').notes, 'keep甲', 'STR-20: merged archived word preserved');
+    eq(d20.DM2.getCollectionById(c3.id).items.map(i => i.id), ['甲']);
+
+    const d21 = makeStore();
+    const cf = d21.DM2.createCollection('Favs');
+    eq(d21.DM2.toggleCollectionItemResult(cf.id, 'word', '咖啡'), { ok: true, added: true, exists: true });
+    d21.setFailKey('dragonmine_meta_v2');
+    eq(d21.DM2.toggleCollectionItemResult(cf.id, 'word', '咖啡'), { ok: false, added: false, exists: true });
+    d21.setFailKey(null);
+    eq(d21.DM2.toggleCollectionItemResult(cf.id, 'word', '咖啡'), { ok: true, added: false, exists: false });
+
+    const d22 = makeStore();
+    d22.mem.set('dragonmine_draft_v2', JSON.stringify({
+      meaning: 'ok',
+      slots: [
+        { text: 123, clozeGroups: [], activeGroup: 99 },
+        { text: '我喝咖啡', clozeGroups: { __proto__: 1, bad: 2, '0': 5, '1': 3, '2': 2.5, '3': 4 }, activeGroup: -2 },
+        null
+      ]
+    }));
+    assert.strictEqual(d22.DM2.restoreMineDraft(), true);
+    assert.strictEqual(d22.getDraft().sentenceSlots[0].text, '');
+    assert.strictEqual(d22.getDraft().sentenceSlots[0].activeGroup, 4);
+    eq(d22.getDraft().sentenceSlots[1].clozeGroups, { '1': 3, '3': 4 });
+    assert.strictEqual(d22.getDraft().sentenceSlots[1].activeGroup, 1);
+
+    const d27 = makeStore();
+    const cs = d27.DM2.createCollection('Shared');
+    d27.DM2.setWordMeta('你好', { aliases: ['妳好'] });
+    d27.DM2.toggleCollectionItem(cs.id, 'word', '你好');
+    d27.DM2.importMeta({
+      collections: [{ id: cs.id, name: 'Shared', items: [{ type: 'word', id: '妳好' }, { type: 'word', id: '咖啡' }], updatedAt: 999 }],
+      activity: [{ text: 'good act', ts: Date.now() }, { text: 'bad act', ts: -5 }]
+    });
+    eq(d27.DM2.getCollectionById(cs.id).items.map(i => i.id).sort(), ['你好', '咖啡']);
+    const acts = d27.DM2.loadMeta().activity.map(a => a.text);
+    assert(acts.includes('good act') && !acts.includes('bad act'), 'STR-27: importMeta activity validation');
+  }
+
+  // STR-13, STR-24, STR-27: dm-media.js db.onclose, hydrateRef, .finally-free, empty data: guard
+  {
+    const shaA = 'a'.repeat(64);
+    const refA = 'media:' + shaA + '.jpg';
+    const recs = new Map([[shaA + '.jpg', { name: shaA + '.jpg', blob: { size: 4, type: 'image/jpeg' }, sizeBytes: 4 }]]);
+    let openCount = 0;
+    let lastDb = null;
+    let blobIdx = 0;
+    const sb = {
+      console, Map, Set, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error,
+      indexedDB: {
+        open: () => {
+          openCount++;
+          const req = {};
+          setImmediate(() => {
+            const db = {
+              closed: false,
+              objectStoreNames: { contains: () => true },
+              transaction: () => {
+                if (db.closed) throw new Error('InvalidStateError');
+                return { objectStore: () => ({ get: k => { const gr = {}; setImmediate(() => { gr.result = recs.get(k) || null; gr.onsuccess && gr.onsuccess(); }); return gr; } }) };
+              },
+              close: () => { db.closed = true; }
+            };
+            lastDb = db;
+            req.result = db;
+            req.onsuccess && req.onsuccess();
+          });
+          return req;
+        }
+      },
+      URL: { createObjectURL: () => 'blob:mock/' + (++blobIdx), revokeObjectURL: () => {} },
+      FileReader: function() {
+        this.readAsDataURL = b => { setImmediate(() => { this.result = b._d !== undefined ? b._d : 'data:image/jpeg;base64,AA=='; this.onload && this.onload(); }); };
+      },
+      window: null
+    };
+    sb.window = sb;
+    vm.runInNewContext(mediaSrc, sb, { filename: 'dm-media.js' });
+    const M = sb.DM_MEDIA;
+    assert.strictEqual(M.resolveUrl(refA), '');
+    assert.strictEqual(await M.hydrateRef(refA), 'blob:mock/1');
+    assert.strictEqual(M.resolveUrl(refA), 'blob:mock/1');
+    lastDb.closed = true; lastDb.onclose();
+    assert.strictEqual(await M.resolveDataUrl(refA), 'data:image/jpeg;base64,AA==');
+    assert.strictEqual(openCount, 2, 'STR-13: db.onclose must reset connection and reopen');
+    recs.set(shaA + '.jpg', { name: shaA + '.jpg', blob: { size: 5, _d: 'data:' }, sizeBytes: 5 });
+    assert.strictEqual(await M.resolveDataUrl(refA), '', 'STR-27: empty data: rejected');
+    recs.set(shaA + '.jpg', { name: shaA + '.jpg', blob: { size: 0, _d: 'data:image/jpeg;base64,AA==' }, sizeBytes: 0 });
+    assert.strictEqual(await M.resolveDataUrl(refA), '', 'STR-27: size-0 blob rejected');
+    assert(!mediaSrc.includes('.finally('), 'STR-24: dm-media.js must not use .finally()');
+  }
+});
+
+test('P1-i1 UI/Cloze/Backup/Carousel/Shot Editor regressions (STR-3..STR-6, STR-10..STR-12, STR-15..STR-18, STR-20, STR-21, STR-23..STR-27, UI-1..UI-11, UI-15)', async () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(WWW, 'dm-theme.css'), 'utf8');
+  const shell = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const words = fs.readFileSync(path.join(WWW, 'v2-words.js'), 'utf8');
+  const shot = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+
+  // Zero forbidden pre-80 WebView syntax across ALL standalone JS & inline scripts
+  const forbidRx = /\?\.(?!\d)|\?\?|replaceAll|Object\.hasOwn|\.at\(|structuredClone|crypto\.randomUUID|\bflatMap\b|\.finally\(/g;
+  for (const f of ['dm-icons.js', 'dm-media.js', 'v2-store.js', 'v2-words.js', 'v2-shell.js', 'shot-editor.js', 'ocr-helper.js']) {
+    const src = fs.readFileSync(path.join(WWW, f), 'utf8');
+    assert.strictEqual(src.match(forbidRx), null, `forbidden ES syntax in ${f}`);
+  }
+  for (const hf of ['index.html', 'migrate.html']) {
+    const hsrc = fs.readFileSync(path.join(WWW, hf), 'utf8');
+    const sre = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+    let m;
+    while ((m = sre.exec(hsrc)) !== null) {
+      assert.strictEqual(m[1].match(forbidRx), null, `forbidden ES syntax in ${hf} inline script`);
+    }
+  }
+
+  // STR-3, STR-10 (toneOf), STR-23 (:{2,}, safeFrontHint, c1..c999, inferClozeGroups c0)
+  const tokStart = html.indexOf('function isHanzi(');
+  const tokEnd = html.indexOf('function addSentenceSlot(');
+  const clozeStart = html.indexOf('function buildOneClozeRecord(');
+  const clozeEnd = html.indexOf('function commitSavedSceneCard(');
+  const inferStart = html.indexOf('function inferClozeGroups(');
+  const inferEnd = html.indexOf('function setCardsFilter(');
+  assert(tokStart > 0 && tokEnd > tokStart && clozeStart > 0 && clozeEnd > clozeStart && inferStart > 0 && inferEnd > inferStart, 'could not locate cloze functions in index.html');
+  const cSb = {
+    PINYIN_PHRASES: {}, PINYIN_CHARS: {},
+    document: { getElementById: () => null },
+    window: null, Map, Set, Array, Object, Number, String, Math, RegExp
+  };
+  cSb.window = cSb;
+  vm.runInNewContext(fs.readFileSync(path.join(WWW, 'pinyin_dict.js'), 'utf8'), cSb, { filename: 'pinyin_dict.js' });
+  vm.runInNewContext(
+    html.slice(tokStart, tokEnd) + '\n' + html.slice(clozeStart, clozeEnd) + '\n' + html.slice(inferStart, inferEnd),
+    cSb,
+    { filename: 'index-cloze.js' }
+  );
+  // STR-10 toneOf
+  assert.strictEqual(cSb.toneOf('ń'), 2);
+  assert.strictEqual(cSb.toneOf('ḿ'), 2);
+  assert.strictEqual(cSb.toneOf('ň'), 3);
+  assert.strictEqual(cSb.toneOf('ǹ'), 4);
+  assert.strictEqual(cSb.toneOf('ni\u030c'), 3);
+  // STR-3 leading whitespace & stale punctuation index
+  const leadText = ' 我喝咖啡。';
+  const leadToks = cSb.segmentForSlot(leadText, false);
+  const kfIdx = leadToks.findIndex(t => t.text === '咖啡' || t.text === '咖');
+  assert(kfIdx >= 0, 'expected coffee token in untrimmed tokens');
+  const recLead = cSb.buildSentenceRecords({ text: leadText, clozeGroups: { [kfIdx]: 1 }, pinyin: '', hint: '', frontHint: false, mergeAdjacent: true });
+  assert(!recLead[0].targetWord.includes('。'), 'STR-3: leading space must not shift cloze onto period');
+  assert(recLead[0].targetWord.includes('咖'), 'STR-3: leading space must preserve clozed word');
+  // STR-23 hints & ordinal bounds
+  const recHint = cSb.buildSentenceRecords({ text: '我喝咖啡。', clozeGroups: { 2: 1 }, pinyin: '', hint: 'a:::b{x}', frontHint: true, mergeAdjacent: true });
+  assert(!recHint[0].ankiCloze.match(/\{\{c1::[^:]*::.*::/), 'STR-23: ::: must not leave :: in hint');
+  assert(!recHint[0].maskedHtml.includes(':::') && !recHint[0].maskedHtml.includes('{x}'), 'STR-23: maskedHtml must render safeFrontHint');
+  const recHuge = cSb.buildSentenceRecords({ text: '我喝咖啡。', clozeGroups: { 2: 9999 }, pinyin: '', hint: '', frontHint: false, mergeAdjacent: true }, { allowEmptyCloze: true });
+  assert(!recHuge[0].ankiCloze.includes('c9999'), 'STR-23: out-of-range cloze ordinal >999 must be ignored');
+  const infWord = cSb.inferClozeGroups('我喝咖啡。', '{{c0::我}}喝{{c1::咖啡}}。', false);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(infWord)), { '2': 1 }, 'STR-23: inferClozeGroups word mode must ignore c0 and map 咖啡 to index 2');
+  const infChar = cSb.inferClozeGroups('我喝咖啡。', '{{c0::我}}喝{{c1::咖啡}}。', true);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(infChar)), { '2': 1, '3': 1 }, 'STR-23: inferClozeGroups char mode must ignore c0 and map 咖/啡 to indices 2,3');
+
+  // STR-4 + STR-16: parseBackupPayload rejects reserved IDs & non-local missing clozes
+  const p1 = html.match(/function ensureSentenceIds[\s\S]*?function freshId/);
+  const p2 = html.match(/function cleanCardMarkup[\s\S]*?function importBackupJson/);
+  assert(p1 && p2, 'backup validator extractors missing');
+  const pSb = { escHtml: s => String(s || '') };
+  vm.runInNewContext(p1[0].replace(/function freshId$/, '') + '\n' + p2[0].replace(/function importBackupJson$/, ''), pSb);
+  for (const badId of ['__proto__', 'constructor', 'prototype']) {
+    assert.throws(() => pSb.parseBackupPayload({ version: 1, cards: [{ id: badId, createdAt: 1, sentences: [{ id: 's1', plain: '你好', ankiCloze: '{{c1::你好}}' }] }] }), `STR-4: must reject ${badId}`);
+  }
+  assert.throws(() => pSb.parseBackupPayload({ version: 1, cards: [{ id: 'c1', createdAt: 1, sentences: [{ id: 's1', plain: '我喝咖啡。', ankiCloze: '我喝咖啡。' }] }] }), 'STR-16: must reject non-local card missing cloze');
+  assert.throws(() => pSb.parseBackupPayload({ version: 1, cards: [{ id: 'c1', createdAt: 1, sentences: [{ id: 's1', plain: '我喝咖啡。', ankiCloze: '{{c1::::hint}}' }] }] }), 'STR-16: must reject empty-answer cloze');
+
+  // STR-6: commitSavedSceneCard rolls back saveCards when v2InitNewSceneMeta returns false
+  {
+    const commitEnd = html.indexOf('function saveSceneCard(');
+    assert(commitEnd > clozeEnd, 'could not locate saveSceneCard after commitSavedSceneCard');
+    let savedCardsArr = [{ id: 'existing', sentences: [] }];
+    const toasts = [];
+    const cmSb = {
+      loadCards: () => savedCardsArr.slice(),
+      saveCards: arr => { savedCardsArr = arr.slice(); return true; },
+      window: { v2InitNewSceneMeta: () => false },
+      toast: m => toasts.push(m),
+      loadStats: () => ({ todayCount: 0 }),
+      recordMinedToday: () => {},
+      loadSettings: () => ({ dailyGoal: 5 }),
+      getMinePrefs: () => null,
+      clearImage: () => {},
+      renderSentences: () => {},
+      refreshUI: () => {},
+      document: { getElementById: () => ({ value: '', checked: false }) }
+    };
+    vm.runInNewContext(html.slice(clozeEnd, commitEnd), cmSb);
+    const ok = cmSb.commitSavedSceneCard({ id: 'new_local', sentences: [{ id: 's1', plain: '测', ankiCloze: '测' }] }, true);
+    assert.strictEqual(ok, false, 'STR-6: commitSavedSceneCard must return false when meta save fails');
+    assert.deepStrictEqual(savedCardsArr.map(c => c.id), ['existing'], 'STR-6: saveCards must roll back on meta failure');
+    assert(toasts.some(t => /unchanged/i.test(t)), 'STR-6: rollback must toast user');
+  }
+
+  // STR-11, STR-15, STR-18: sanitizeSettings, mergeStatsSafe, loadCards corrupt backup
+  {
+    const sMatch = html.match(/function sanitizeSettings\(raw\) \{[\s\S]*?\n\}/);
+    const mpMatch = html.match(/const DEFAULT_MINE_PREFS = \{[\s\S]*?\n\};\nfunction sanitizeMinePrefs\(raw\) \{[\s\S]*?\n\}/);
+    const msMatch = html.match(/function mergeStatsSafe\(incoming, current, fallbackDate\) \{[\s\S]*?\n\}/);
+    const lcMatch = html.match(/let _corruptCardsWarned = false;\nfunction loadCards\(\) \{[\s\S]*?\n\}/);
+    assert(sMatch && mpMatch && msMatch && lcMatch, 'missing settings/stats/loadCards extractors');
+    const mem = new Map();
+    const toasts = [];
+    const hSb = {
+      STORAGE_KEY: 'dragonmine_cards_v1',
+      localStorage: { getItem: k => mem.has(k) ? mem.get(k) : null, setItem: (k, v) => mem.set(k, String(v)) },
+      ensureSentenceIds: a => a,
+      toast: m => toasts.push(m),
+      Object, Number, Math, String, Array, JSON, RegExp
+    };
+    vm.runInNewContext([mpMatch[0], sMatch[0], msMatch[0], lcMatch[0]].join('\n'), hSb);
+    const cleanSet = hSb.sanitizeSettings({ storyContext: true, exportMode: 'dynamic', exportNewOnly: false, includeTts: false });
+    assert.strictEqual(cleanSet.storyContext, true);
+    assert.strictEqual(cleanSet.exportMode, 'dynamic');
+    assert.strictEqual(cleanSet.exportNewOnly, false);
+    assert.strictEqual(cleanSet.includeTts, false);
+    const mDiff = hSb.mergeStatsSafe({ todayCount: 5, streak: 3, lastDate: '2026-12-28' }, { todayCount: 1, streak: 2, lastDate: '2026-12-29' }, '2026-12-29');
+    assert.strictEqual(mDiff.todayCount, 1, 'STR-15: yesterday todayCount must not overwrite today');
+    assert.strictEqual(mDiff.lastDate, '2026-12-29');
+    const mSame = hSb.mergeStatsSafe({ todayCount: 4, streak: NaN, lastDate: '2026-12-29' }, { todayCount: 2, streak: 2, lastDate: '2026-12-29' }, '2026-12-29');
+    assert.strictEqual(mSame.todayCount, 4, 'STR-15: matching date takes Math.max');
+    assert.strictEqual(mSame.streak, 2, 'STR-15: NaN streak must not poison');
+    mem.set('dragonmine_cards_v1', '{bad cards');
+    assert.deepStrictEqual(Array.from(hSb.loadCards()), []);
+    assert.strictEqual(mem.get('dragonmine_cards_v1_corrupt_backup'), '{bad cards', 'STR-18: corrupt cards backed up');
+    assert(toasts.length === 1 && /damaged/i.test(toasts[0]), 'STR-18: corrupt cards warning toasted');
+  }
+
+  // STR-5 + STR-27: exportBackupJson parses :MISSING= and guards null native response
+  {
+    const exStart = html.indexOf('async function exportBackupJson() {');
+    const exEnd = html.indexOf('function cleanCardMarkup(', exStart);
+    assert(exStart > 0 && exEnd > exStart, 'could not locate exportBackupJson');
+    const toasts = [];
+    let bridgeRet = 'OK:DragonMine_backup_1.json:MISSING=3';
+    const exSb = {
+      _exportingBackup: false,
+      loadCards: () => [{ id: 'c1', sentences: [] }],
+      loadStats: () => ({}),
+      loadSettings: () => ({}),
+      toast: m => toasts.push(m),
+      window: {
+        v2ExportMeta: () => ({}),
+        AndroidBridge: { exportBackupJson: () => bridgeRet }
+      },
+      JSON, Date, Object, Map, Set, String
+    };
+    vm.runInNewContext(html.slice(exStart, exEnd), exSb);
+    await exSb.exportBackupJson();
+    assert(toasts[0].includes('DragonMine_backup_1.json') && toasts[0].includes('3 image(s) missing'), 'STR-5: :MISSING= toast');
+    bridgeRet = null;
+    await exSb.exportBackupJson();
+    assert(toasts[1].includes('Backup error: unknown'), 'STR-27: null native return guarded');
+  }
+
+  // Static UI/WebView/Theme/Carousel/Shot Editor contracts (STR-12, STR-17, STR-20, STR-21, UI-1..UI-11, UI-15)
+  assert(shell.includes('Ctx: Front masked') && shell.includes('metaParts.join('), 'STR-12: Scene Detail reading view must render sdCtx');
+  assert(shell.includes("sentMap.set(s.sceneId + ':' + s.sentenceId") && shell.includes('function goToSentence(sid, sceneId)'), 'STR-9: v2-shell composite sentMap & goToSentence(sid, sceneId)');
+  assert(shell.includes('consumeCorruptMetaWarning'), 'STR-18: v2-shell must surface corrupt meta warning');
+  const backStart = shell.indexOf('function back()');
+  assert(backStart > 0, 'v2-shell must define back()');
+  const backSlice = shell.slice(backStart, backStart + 600);
+  assert(backSlice.indexOf('_closeModalIfOpen') >= 0 && backSlice.indexOf('_closeShotIfOpen') > backSlice.indexOf('_closeModalIfOpen'), 'UI-1: back() must check _closeModalIfOpen before _closeShotIfOpen');
+  assert(words.includes('toggleCollectionItemResult'), 'STR-21: v2-words must use toggleCollectionItemResult');
+  assert(words.includes('!(w.aliases && w.aliases.length) && !w.archivedEncounterCount'), 'STR-20: v2-words must hide delete btn for merged/archived words');
+  assert(html.includes('isMineSavedStateOpen()'), 'STR-17: busyForShare must guard mineSavedState');
+  assert(html.includes('role="dialog" aria-modal="true" aria-label="Carousel notepad"'), 'UI-8: carousel ARIA dialog attributes');
+  assert(html.includes('carResetZoom()') && html.includes('_carSessionGen'), 'UI-5/UI-6: carousel zoom reset & stale OCR guard');
+  assert(html.includes('<meta name="color-scheme" content="light">'), 'static light color-scheme meta preserved');
+  assert(shot.includes('canvas.width !== work.width || canvas.height !== work.height'), 'UI-9: shot-editor must not reallocate canvas on move');
+  assert(shot.includes('paddingLeft') && shot.includes('paddingRight'), 'UI-9: fitCanvas must subtract stage padding');
+  assert(shot.includes('if (!b.width || !b.height) return {x:0,y:0}'), 'UI-10: point(e) zero-rect guard');
+  assert(shot.includes('#101510'), 'UI-15: unified #101510 mask fill');
+  assert(/subtitleOnly:\s*false,\s*hanziOnly:\s*true/.test(shot), 'shot-editor clean OCR invariant preserved');
+  // UI-11: every :root:has(...dark) selector rule in dm-theme.css must NOT mix with [data-theme="dark"] and must have a separate standalone :root[data-theme="dark"] rule
+  const cssBlocks = css.split('}');
+  const standaloneDtCount = cssBlocks.filter(b => {
+    const hdr = (b.split('{')[0] || '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
+    return hdr.includes(':root[data-theme="dark"]') && !hdr.includes(':has(');
+  }).length;
+  assert(standaloneDtCount >= 8, `UI-11: expected >= 8 standalone :root[data-theme="dark"] rules, got ${standaloneDtCount}`);
+  for (let i = 0; i < cssBlocks.length; i++) {
+    const hdr = (cssBlocks[i].split('{')[0] || '').replace(/\/\*[\s\S]*?\*\//g, '');
+    if (hdr.includes(':root:has(> head > meta[name="color-scheme"][content="dark"])')) {
+      assert(!hdr.includes('[data-theme="dark"]'), `UI-11: :has() and [data-theme="dark"] must be separate rules (WebView <105): ${hdr.trim().slice(0, 80)}`);
+    }
+  }
+  assert(!/inset\s*:\s*-/.test(css), 'UI: dm-theme.css must not use negative inset overlaps');
+});
+
+test('P1-i2 regressions: UI-4/NAT-16, UI-7, STR-14, UI-2/UI-3, STR-6/STR-8/STR-15, Dark Ink :has() split & inset fallbacks', async () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(WWW, 'dm-theme.css'), 'utf8');
+  const shell = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const words = fs.readFileSync(path.join(WWW, 'v2-words.js'), 'utf8');
+  const shot = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
+  const eq = (a, b, msg) => assert.deepStrictEqual(JSON.parse(JSON.stringify(a)), b, msg);
+
+  // 1. UI-4 / NAT-16: handleCarouselPick (30-file cap, MIME & 20MB filter, sequential read, onerror/onabort/throw, downscale, _carPickGen, objectURL cleanup)
+  {
+    const zStart = html.indexOf('function carResetZoom(');
+    const zEnd = html.indexOf('function openCarouselPicker(');
+    const rStart = html.indexOf('function readCarouselFileAsDataUrl(');
+    const rEnd = html.indexOf('function carMove(');
+    assert(zStart > 0 && zEnd > zStart && rStart > 0 && rEnd > rStart, 'UI-4: could not locate carousel picker functions');
+    const carCode = html.slice(zStart, zEnd) + '\n' + html.slice(rStart, rEnd);
+
+    const toasts = [];
+    const revoked = [];
+    const removedAttrs = [];
+    let syncCalls = 0;
+    let openCalls = 0;
+    let renderCalls = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const readOrder = [];
+    let canvasSizes = [];
+    let imgMode = 'small';
+    let readerHandler = null;
+    const carImgEl = {
+      src: '',
+      style: { transform: 'scale(2)' },
+      removeAttribute: a => { removedAttrs.push(a); if (a === 'src') carImgEl.src = ''; }
+    };
+    const carDialogEl = { style: { display: 'none' } };
+    const carOcrEl = { disabled: true };
+
+    const sb = {
+      carSlides: [], carIdx: 0, carZoomBtm: false, carScale: 1, carPanX: 0, carPanY: 0,
+      carMainIdx: -1, _carPickGen: 0, _carSessionGen: 0, _carObjectUrls: [],
+      currentImageData: '',
+      Array, Promise, Math, RegExp, String, Number, Error,
+      URL: { revokeObjectURL: u => revoked.push(u) },
+      toast: m => toasts.push(m),
+      renderCarousel: () => { renderCalls++; },
+      document: {
+        getElementById: id => {
+          if (id === 'carouselDialog') return carDialogEl;
+          if (id === 'carImg') return carImgEl;
+          if (id === 'carOcr') return carOcrEl;
+          return null;
+        },
+        createElement: tag => {
+          assert.strictEqual(tag, 'canvas');
+          return {
+            width: 0, height: 0,
+            getContext: () => ({ drawImage: () => {} }),
+            toDataURL: function(mime, q) {
+              canvasSizes.push({ w: this.width, h: this.height, mime, q });
+              return 'data:image/jpeg;base64,SCALED_' + this.width + 'x' + this.height;
+            }
+          };
+        }
+      },
+      FileReader: function() {
+        this.readAsDataURL = file => {
+          readOrder.push(file.name);
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          if (readerHandler) {
+            const done = res => { inFlight--; res(); };
+            readerHandler(this, file, done);
+            return;
+          }
+          if (file._mode === 'throw') { inFlight--; throw new Error('read boom'); }
+          setImmediate(() => {
+            inFlight--;
+            if (file._mode === 'error') { if (this.onerror) this.onerror(); return; }
+            if (file._mode === 'abort') { if (this.onabort) this.onabort(); return; }
+            if (this.onload) this.onload({ target: { result: 'data:image/jpeg;base64,' + file.name } });
+          });
+        };
+      },
+      Image: function() {
+        this.naturalWidth = 0; this.naturalHeight = 0;
+        Object.defineProperty(this, 'src', {
+          set: () => {
+            setImmediate(() => {
+              if (imgMode === 'error') { if (this.onerror) this.onerror(); return; }
+              if (imgMode === 'huge') { this.naturalWidth = 12000; this.naturalHeight = 10000; }
+              else if (imgMode === 'large') { this.naturalWidth = 3200; this.naturalHeight = 1600; }
+              else { this.naturalWidth = 800; this.naturalHeight = 600; }
+              if (this.onload) this.onload();
+            });
+          }
+        });
+      },
+      window: { DM2Nav: { syncBodyLock: () => { syncCalls++; } } }
+    };
+    vm.runInNewContext(carCode, sb, { filename: 'index-carousel-pick.js' });
+    const origOpen = sb.openCarouselModal;
+    sb.openCarouselModal = function(...args) { openCalls++; return origOpen.apply(this, args); };
+
+    // 1a. All-invalid batch (bad MIME + >20MB)
+    const evBad = { target: { value: 'dirty', files: [
+      { name: 'note.txt', type: 'text/plain', size: 10 },
+      { name: 'big.png', type: 'image/png', size: 20 * 1024 * 1024 + 1 }
+    ] } };
+    await sb.handleCarouselPick(evBad);
+    assert.strictEqual(evBad.target.value, '', 'UI-4: file input must be cleared');
+    assert.strictEqual(openCalls, 0, 'UI-4: invalid batch must not open carousel');
+    assert.strictEqual(readOrder.length, 0, 'UI-4: invalid files must not be passed to FileReader');
+    assert(toasts[toasts.length - 1].includes('Choose supported images under 20 MB'), 'UI-4: invalid batch toast');
+
+    // 1b. 35 files: first 30 kept, bad MIME at [0] and >20MB at [1] skipped => 28 valid loaded sequentially
+    toasts.length = 0; readOrder.length = 0; maxInFlight = 0; openCalls = 0;
+    const files35 = [
+      { name: 'bad.txt', type: 'text/plain', size: 5 },
+      { name: 'big.jpg', type: 'image/jpeg', size: 20 * 1024 * 1024 + 1 }
+    ];
+    for (let i = 2; i < 35; i++) files35.push({ name: 'f' + i, type: 'image/jpeg', size: 100 });
+    await sb.handleCarouselPick({ target: { value: 'x', files: files35 } });
+    assert.strictEqual(readOrder.length, 28, 'UI-4: 30-file cap minus 2 skipped = 28 reads');
+    assert.strictEqual(maxInFlight, 1, 'UI-4: carousel files must be read sequentially (maxInFlight=1)');
+    assert.strictEqual(readOrder[0], 'f2');
+    assert.strictEqual(readOrder[27], 'f29');
+    assert.strictEqual(sb.carSlides.length, 28, 'UI-4: 28 slides loaded');
+    assert.strictEqual(openCalls, 1, 'UI-4: carousel opened once');
+    assert.strictEqual(carDialogEl.style.display, 'flex');
+    assert.strictEqual(syncCalls, 1, 'UI-3: openCarouselModal must call syncBodyLock');
+    assert(toasts[0].includes('first 30 used') && toasts[0].includes('2 unsupported/large skipped'), 'UI-4: cap/skip summary toast, got: ' + toasts[0]);
+
+    // 1c. onerror, onabort, and sync throw settle without hanging
+    toasts.length = 0; readOrder.length = 0; openCalls = 0;
+    await sb.handleCarouselPick({ target: { value: '', files: [
+      { name: 'err', type: 'image/png', size: 10, _mode: 'error' },
+      { name: 'abt', type: 'image/png', size: 10, _mode: 'abort' },
+      { name: 'thr', type: 'image/png', size: 10, _mode: 'throw' },
+      { name: 'ok', type: 'image/png', size: 10 }
+    ] } });
+    assert.strictEqual(sb.carSlides.length, 1, 'UI-4: only valid file survives error/abort/throw');
+    assert.strictEqual(sb.carSlides[0], 'data:image/jpeg;base64,ok');
+    assert(toasts[0].includes('3 unreadable'), 'UI-4: unreadable count toast, got: ' + toasts[0]);
+
+    // 1d. All unreadable => no open, explicit toast
+    toasts.length = 0; openCalls = 0;
+    await sb.handleCarouselPick({ target: { value: '', files: [
+      { name: 'err1', type: 'image/png', size: 10, _mode: 'error' }
+    ] } });
+    assert.strictEqual(openCalls, 0);
+    assert.strictEqual(toasts[0], 'Could not read selected image(s)');
+
+    // 1e. Downscale (3200x1600 -> 1600x800 JPEG 0.86), pixel cap (>100M px), and Image.onerror
+    canvasSizes = []; imgMode = 'large'; toasts.length = 0;
+    await sb.handleCarouselPick({ target: { value: '', files: [{ name: 'wide', type: 'image/png', size: 10 }] } });
+    eq(canvasSizes, [{ w: 1600, h: 800, mime: 'image/jpeg', q: 0.86 }], 'UI-4: downscale maxDim=1600 JPEG 0.86');
+    assert.strictEqual(sb.carSlides[0], 'data:image/jpeg;base64,SCALED_1600x800');
+    imgMode = 'huge'; toasts.length = 0; openCalls = 0;
+    await sb.handleCarouselPick({ target: { value: '', files: [{ name: 'huge', type: 'image/png', size: 10 }] } });
+    assert.strictEqual(openCalls, 0, 'UI-4: >100M px image rejected');
+    assert.strictEqual(toasts[0], 'Could not read selected image(s)');
+    imgMode = 'error'; toasts.length = 0; openCalls = 0;
+    await sb.handleCarouselPick({ target: { value: '', files: [{ name: 'badimg', type: 'image/png', size: 10 }] } });
+    assert.strictEqual(openCalls, 0, 'UI-4: Image.onerror rejected cleanly');
+    assert.strictEqual(toasts[0], 'Could not read selected image(s)');
+
+    // 1f. _carPickGen stale-batch discard
+    imgMode = 'small'; toasts.length = 0; readOrder.length = 0; openCalls = 0;
+    let releaseStale = null;
+    readerHandler = (reader, file, done) => {
+      if (file.name === 'stale0') {
+        releaseStale = () => done(() => reader.onload && reader.onload({ target: { result: 'data:image/jpeg;base64,STALE' } }));
+        return;
+      }
+      setImmediate(() => done(() => reader.onload && reader.onload({ target: { result: 'data:image/jpeg;base64,' + file.name } })));
+    };
+    const pStale = sb.handleCarouselPick({ target: { value: '', files: [
+      { name: 'stale0', type: 'image/jpeg', size: 10 },
+      { name: 'stale1', type: 'image/jpeg', size: 10 }
+    ] } });
+    const pFresh = sb.handleCarouselPick({ target: { value: '', files: [
+      { name: 'fresh0', type: 'image/jpeg', size: 10 }
+    ] } });
+    await pFresh;
+    assert.strictEqual(openCalls, 1);
+    assert.strictEqual(sb.carSlides[0], 'data:image/jpeg;base64,fresh0');
+    releaseStale();
+    await pStale;
+    assert(!readOrder.includes('stale1'), 'UI-4: stale batch must exit without reading remaining files');
+    assert.strictEqual(openCalls, 1, 'UI-4: stale batch must not reopen carousel');
+    assert.strictEqual(sb.carSlides[0], 'data:image/jpeg;base64,fresh0', 'UI-4: stale batch must not overwrite slides');
+    assert.strictEqual(toasts.length, 0, 'UI-4: stale batch must not toast');
+
+    // 1g. closeCarousel revokes objectURLs, clears carImg, calls syncBodyLock
+    sb._carObjectUrls = ['blob:mock/car1', 'blob:mock/car2'];
+    const syncBeforeClose = syncCalls;
+    sb.closeCarousel();
+    eq(revoked, ['blob:mock/car1', 'blob:mock/car2'], 'UI-4: closeCarousel must revoke all _carObjectUrls');
+    assert.strictEqual(sb._carObjectUrls.length, 0);
+    assert(removedAttrs.includes('src') && carImgEl.style.transform === '', 'UI-4: closeCarousel must clear carImg');
+    assert.strictEqual(carDialogEl.style.display, 'none');
+    assert.strictEqual(syncCalls, syncBeforeClose + 1, 'UI-3: closeCarousel must call syncBodyLock');
+  }
+
+  // 2. UI-7: carApplyLines (empty middle-slot fill, accurate toast counts, _img.onerror, 100M px cap, stale pickToken)
+  {
+    const caStart = html.indexOf('function carApplyLines(');
+    const caEnd = html.indexOf('(function bindCarPanPinch(');
+    assert(caStart > 0 && caEnd > caStart, 'UI-7: could not locate carApplyLines');
+    const carApplyCode = html.slice(caStart, caEnd);
+
+    function makeCarApply(opts = {}) {
+      const toasts = [];
+      let closeCalls = 0;
+      let renderCalls = 0;
+      let previewCalls = 0;
+      let canvasCalls = 0;
+      let lastImg = null;
+      const noteEl = { value: opts.note || '' };
+      const sb = {
+        _savingScene: false,
+        sentenceSlots: (opts.slots || []).map(t => ({ text: t })),
+        carMainIdx: opts.mainIdx !== undefined ? opts.mainIdx : -1,
+        carSlides: opts.slides || [],
+        _imagePickGen: 0,
+        currentImageData: opts.currentImg || '',
+        currentBackImageData: 'old_back',
+        window: { _editingCardImgId: '', _shotHistory: ['h'], _shotLastSrc: 's', v2SaveMineDraft: () => {}, scheduleMediaGc: () => {} },
+        document: {
+          getElementById: id => id === 'carNote' ? noteEl : null,
+          createElement: () => ({
+            width: 0, height: 0,
+            getContext: () => ({ drawImage: () => {} }),
+            toDataURL: function() { canvasCalls++; return 'data:image/jpeg;base64,MAIN_' + this.width + 'x' + this.height; }
+          })
+        },
+        onSentenceInput: (i, v) => { sb.sentenceSlots[i].text = v; },
+        addSentenceSlot: v => { sb.sentenceSlots.push({ text: v }); },
+        renderSentences: () => { renderCalls++; },
+        closeCarousel: () => { closeCalls++; },
+        toast: m => toasts.push(m),
+        persistMediaDataUrl: async d => 'media:saved:' + d.slice(-8),
+        updateImagePreview: () => { previewCalls++; },
+        Image: function() {
+          lastImg = this;
+          this.naturalWidth = 0; this.naturalHeight = 0;
+          this.width = 0; this.height = 0;
+        },
+        Math, String, Promise, Array
+      };
+      vm.runInNewContext(carApplyCode, sb, { filename: 'index-car-apply.js' });
+      return { sb, toasts, noteEl, getCloseCalls: () => closeCalls, getRenderCalls: () => renderCalls, getPreviewCalls: () => previewCalls, getCanvasCalls: () => canvasCalls, getLastImg: () => lastImg };
+    }
+
+    // 2a. Empty middle-slot fill + 4-line cap
+    const mid = makeCarApply({ slots: ['First', '   ', 'Third'], note: 'MidNew\nFourth\nFifth', mainIdx: -1 });
+    mid.sb.carApplyLines();
+    eq(mid.sb.sentenceSlots.map(s => s.text), ['First', 'MidNew', 'Third', 'Fourth'], 'UI-7: must fill empty middle slot before appending up to 4');
+    assert.strictEqual(mid.toasts[0], 'Added 2 of 3 line(s) (max 4)');
+    assert.strictEqual(mid.noteEl.value, '');
+    assert.strictEqual(mid.getCloseCalls(), 1);
+    assert.strictEqual(mid.getRenderCalls(), 1);
+
+    // 2b. Clean add within cap
+    const clean = makeCarApply({ slots: [''], note: 'L1\nL2', mainIdx: -1 });
+    clean.sb.carApplyLines();
+    eq(clean.sb.sentenceSlots.map(s => s.text), ['L1', 'L2']);
+    assert.strictEqual(clean.toasts[0], 'Added 2 line(s)');
+
+    // 2c. 0 lines & no Main Shot
+    const empty = makeCarApply({ slots: [''], note: ' \n ', mainIdx: -1 });
+    empty.sb.carApplyLines();
+    assert.strictEqual(empty.toasts[0], 'Add at least 1 line or pick a Main Shot');
+    assert.strictEqual(empty.getCloseCalls(), 0);
+
+    // 2d. Main Shot set with 0 text lines (downscales 1920x1080 -> 960x540)
+    const mainOnly = makeCarApply({ slots: ['Existing'], note: '', mainIdx: 0, slides: ['data:image/png;base64,AA=='] });
+    mainOnly.sb.carApplyLines();
+    assert.strictEqual(mainOnly.toasts[0], 'Main Shot set');
+    mainOnly.getLastImg().naturalWidth = 1920; mainOnly.getLastImg().naturalHeight = 1080;
+    await mainOnly.getLastImg().onload();
+    assert.strictEqual(mainOnly.sb.currentImageData, 'media:saved:_960x540', 'UI-7: Main Shot downscaled to maxDim=960');
+    assert.strictEqual(mainOnly.getPreviewCalls(), 1);
+
+    // 2e. Main Shot set with 4-line limit already reached
+    const capMain = makeCarApply({ slots: ['1', '2', '3', '4'], note: 'Overflow', mainIdx: 0, slides: ['data:image/png;base64,BB=='] });
+    capMain.sb.carApplyLines();
+    assert.strictEqual(capMain.toasts[0], 'Main Shot set (4-line limit reached)');
+
+    // 2f. _img.onerror handling
+    const errImg = makeCarApply({ slots: ['1'], note: '', mainIdx: 0, slides: ['data:image/png;base64,BAD'], currentImg: 'keep_me' });
+    errImg.sb.carApplyLines();
+    errImg.getLastImg().onerror();
+    assert.strictEqual(errImg.toasts[errImg.toasts.length - 1], 'Could not read image');
+    assert.strictEqual(errImg.sb.currentImageData, 'keep_me');
+
+    // 2g. Pixel cap (>100M px and 0px)
+    const bigImg = makeCarApply({ slots: ['1'], note: '', mainIdx: 0, slides: ['data:image/png;base64,BIG'], currentImg: 'keep_big' });
+    bigImg.sb.carApplyLines();
+    bigImg.getLastImg().naturalWidth = 10001; bigImg.getLastImg().naturalHeight = 10000;
+    await bigImg.getLastImg().onload();
+    assert.strictEqual(bigImg.toasts[bigImg.toasts.length - 1], 'Image is too large');
+    assert.strictEqual(bigImg.getCanvasCalls(), 0, 'UI-7: >100M px image must not allocate canvas');
+    assert.strictEqual(bigImg.sb.currentImageData, 'keep_big');
+    bigImg.getLastImg().naturalWidth = 0; bigImg.getLastImg().naturalHeight = 100;
+    await bigImg.getLastImg().onload();
+    assert.strictEqual(bigImg.getCanvasCalls(), 0, 'UI-7: 0px image must not allocate canvas');
+
+    // 2h. Stale pickToken guard
+    const stale = makeCarApply({ slots: ['1'], note: '', mainIdx: 0, slides: ['data:image/png;base64,OLD'], currentImg: 'orig' });
+    stale.sb.carApplyLines();
+    stale.sb._imagePickGen++;
+    stale.getLastImg().naturalWidth = 640; stale.getLastImg().naturalHeight = 480;
+    await stale.getLastImg().onload();
+    assert.strictEqual(stale.sb.currentImageData, 'orig', 'UI-7: stale pickToken must not overwrite currentImageData');
+  }
+
+  // 3. STR-14: warnMediaFallback 8s dedup & bootstrapMedia failedCount > 0 toast
+  {
+    const wmStart = html.indexOf('let _mediaFallbackWarnedAt = 0;');
+    const wmEnd = html.indexOf('function addLiveMediaRef(');
+    const bmStart = html.indexOf('window.bootstrapMedia = function() {');
+    const bmEnd = html.indexOf('const _migratedCount = 0;');
+    assert(wmStart > 0 && wmEnd > wmStart && bmStart > 0 && bmEnd > bmStart, 'STR-14: could not locate warnMediaFallback/bootstrapMedia');
+    let nowMs = 10000;
+    const toasts = [];
+    let putMode = 'reject';
+    let migResult = { migratedCount: 0, failedCount: 2, draftReplacement: null };
+    let migCalls = 0;
+    const sb = {
+      Date: { now: () => nowMs },
+      toast: m => toasts.push(m),
+      _imagePickGen: 0,
+      currentImageData: '',
+      currentBackImageData: '',
+      loadCards: () => [],
+      saveCards: () => true,
+      updateImagePreview: () => {},
+      refreshUI: () => {},
+      runPendingMigration: async () => 0,
+      Array, Promise, RegExp, String,
+      window: null
+    };
+    sb.window = sb;
+    sb.DM_MEDIA = {
+      init: async () => {},
+      putDataUrl: async () => {
+        if (putMode === 'reject') throw new Error('idb down');
+        if (putMode === 'empty') return { ref: '' };
+        return { ref: 'media:' + 'a'.repeat(64) + '.jpg' };
+      },
+      migrateLocalStorage: async () => { migCalls++; return migResult; }
+    };
+    vm.runInNewContext(html.slice(wmStart, wmEnd) + '\n' + html.slice(bmStart, bmEnd), sb, { filename: 'index-str14.js' });
+    const sample = 'data:image/png;base64,AA==';
+    assert.strictEqual(await sb.persistMediaDataUrl(sample), sample);
+    nowMs += 1000;
+    assert.strictEqual(await sb.persistMediaDataUrl(sample), sample);
+    assert.strictEqual(toasts.length, 1, 'STR-14: warnMediaFallback must deduplicate within 8000ms');
+    assert(toasts[0].includes('Image storage unavailable'), 'STR-14: fallback toast text');
+    nowMs += 8001;
+    putMode = 'empty';
+    assert.strictEqual(await sb.persistMediaDataUrl(sample), sample);
+    assert.strictEqual(toasts.length, 2, 'STR-14: warnMediaFallback must toast again after 8000ms');
+    putMode = 'ok';
+    assert.strictEqual(await sb.persistMediaDataUrl(sample), 'media:' + 'a'.repeat(64) + '.jpg');
+    assert.strictEqual(toasts.length, 2, 'STR-14: successful persist must not toast fallback');
+
+    // bootstrapMedia failedCount > 0 warning + promise memoization
+    toasts.length = 0;
+    await sb.bootstrapMedia();
+    await sb.bootstrapMedia();
+    assert.strictEqual(migCalls, 1, 'STR-14: bootstrapMedia must memoize _mediaBootstrapPromise');
+    assert.deepStrictEqual(toasts, ['Warning: 2 image(s) could not be moved to storage'], 'STR-14: failedCount > 0 toast');
+
+    // failedCount === 0 stays silent
+    toasts.length = 0;
+    sb._mediaBootstrapPromise = null;
+    migResult = { migratedCount: 1, failedCount: 0, draftReplacement: null };
+    await sb.bootstrapMedia();
+    assert.strictEqual(toasts.length, 0, 'STR-14: failedCount === 0 must not emit warning toast');
+  }
+
+  // 4. UI-2 / UI-3: Escape -> _closeModalIfOpen(), back() order, syncBodyLock carousel flex check, callers
+  {
+    const cmStart = html.indexOf('window._closeModalIfOpen = function() {');
+    const cmEnd = html.indexOf('function carResetZoom(');
+    const sblStart = shell.indexOf('function syncBodyLock() {');
+    const sblEnd = shell.indexOf('function syncDraftDot(');
+    const owStart = words.indexOf('function openWordDetail(');
+    const owEnd = words.indexOf('function closeWordDetail(');
+    assert(cmStart > 0 && cmEnd > cmStart && sblStart > 0 && sblEnd > sblStart && owStart > 0 && owEnd > owStart, 'UI-2/UI-3: missing modal/bodyLock extractors');
+
+    const shotKeyMatch = shot.match(/document\.addEventListener\('keydown',e=>\{[\s\S]*?\}\);/);
+    assert(shotKeyMatch, 'UI-2: shot-editor Escape keydown listener missing');
+    assert(shotKeyMatch[0].includes("e.key==='Escape'") && shotKeyMatch[0].includes('_closeModalIfOpen'), 'UI-2: Escape must route to _closeModalIfOpen');
+
+    const keyListeners = [];
+    let modalCalls = 0, shotCalls = 0, closeCarCalls = 0;
+    const cdEl = { style: { display: 'none' } };
+    const ovEls = {
+      quickMineOverlay: { hidden: true },
+      exportSettingsOverlay: { hidden: true },
+      sceneDetailOverlay: { hidden: true },
+      wordDetailOverlay: { hidden: true },
+      searchStubOverlay: { hidden: true },
+      carouselDialog: cdEl
+    };
+    const bodyClasses = new Set();
+    const uSb = {
+      window: null,
+      closeCarousel: () => { closeCarCalls++; cdEl.style.display = 'none'; },
+      document: {
+        getElementById: id => ovEls[id] || null,
+        addEventListener: (ev, fn) => { if (ev === 'keydown') keyListeners.push(fn); },
+        body: { classList: { toggle: (cls, force) => { if (force) bodyClasses.add(cls); else bodyClasses.delete(cls); } } }
+      }
+    };
+    uSb.window = uSb;
+    uSb._closeShotIfOpen = () => { shotCalls++; return true; };
+    vm.runInNewContext(html.slice(cmStart, cmEnd) + '\n' + shell.slice(sblStart, sblEnd), uSb, { filename: 'ui2-ui3.js' });
+
+    // _closeModalIfOpen closes carousel first before shot editor
+    cdEl.style.display = 'flex';
+    assert.strictEqual(uSb._closeModalIfOpen(), true);
+    assert.strictEqual(closeCarCalls, 1, 'UI-2: _closeModalIfOpen must close open carousel');
+    assert.strictEqual(shotCalls, 0, 'UI-2: _closeModalIfOpen must not close shot editor when carousel was open');
+    assert.strictEqual(uSb._closeModalIfOpen(), true);
+    assert.strictEqual(shotCalls, 1, 'UI-2: _closeModalIfOpen must delegate to _closeShotIfOpen when carousel is closed');
+
+    // Shot editor Escape keydown invokes _closeModalIfOpen (not _closeShotIfOpen directly)
+    const origCloseModal = uSb._closeModalIfOpen;
+    uSb._closeModalIfOpen = () => { modalCalls++; return true; };
+    shotCalls = 0;
+    vm.runInNewContext(shotKeyMatch[0], uSb, { filename: 'shot-esc.js' });
+    keyListeners[0]({ key: 'Enter' });
+    assert.strictEqual(modalCalls, 0, 'UI-2: non-Escape must not invoke _closeModalIfOpen');
+    keyListeners[0]({ key: 'Escape' });
+    assert.strictEqual(modalCalls, 1, 'UI-2: Escape must invoke _closeModalIfOpen');
+    assert.strictEqual(shotCalls, 0, 'UI-2: Escape must not bypass _closeModalIfOpen');
+    uSb._closeModalIfOpen = origCloseModal;
+
+    // syncBodyLock checks carouselDialog.style.display === 'flex'
+    uSb.syncBodyLock();
+    assert.strictEqual(bodyClasses.has('overlay-open'), false, 'UI-3: closed overlays must unlock body');
+    cdEl.style.display = 'block';
+    uSb.syncBodyLock();
+    assert.strictEqual(bodyClasses.has('overlay-open'), false, 'UI-3: carouselDialog display!==flex must not lock body');
+    cdEl.style.display = 'flex';
+    uSb.syncBodyLock();
+    assert.strictEqual(bodyClasses.has('overlay-open'), true, 'UI-3: carouselDialog display===flex must lock body');
+    cdEl.style.display = 'none';
+    ovEls.wordDetailOverlay.hidden = false;
+    uSb.syncBodyLock();
+    assert.strictEqual(bodyClasses.has('overlay-open'), true, 'UI-3: open wordDetailOverlay must lock body');
+
+    // Call-site checks: openCarouselModal, closeCarousel, openWordDetail, back()
+    const openCarSrc = html.slice(html.indexOf('function openCarouselModal('), html.indexOf('function closeCarousel('));
+    const closeCarSrc = html.slice(html.indexOf('function closeCarousel('), html.indexOf('function carMove('));
+    const openWdSrc = words.slice(owStart, owEnd);
+    assert(openCarSrc.includes('DM2Nav.syncBodyLock()'), 'UI-3: openCarouselModal must call syncBodyLock');
+    assert(closeCarSrc.includes('DM2Nav.syncBodyLock()'), 'UI-3: closeCarousel must call syncBodyLock');
+    assert(openWdSrc.includes('DM2Nav.syncBodyLock()'), 'UI-3: openWordDetail must call syncBodyLock');
+    const backSrc = shell.slice(shell.indexOf('function back()'), shell.indexOf('function back()') + 400);
+    assert(backSrc.indexOf('_closeModalIfOpen') > 0 && backSrc.indexOf('_closeShotIfOpen') > backSrc.indexOf('_closeModalIfOpen'), 'UI-2: back() must check _closeModalIfOpen before _closeShotIfOpen');
+  }
+
+  // 5. STR-6 & STR-15: importBackupJson rollback on v2ImportMeta()===false & v1 migrateToV2 + applySettingsToForm
+  {
+    const p1 = html.match(/function ensureSentenceIds[\s\S]*?function freshId/);
+    const p2 = html.match(/function cleanCardMarkup[\s\S]*?function importBackupJson/);
+    const impStart = html.indexOf('function importBackupJson(');
+    const impEnd = html.indexOf('function markAllNew(');
+    const mpMatch = html.match(/const DEFAULT_MINE_PREFS = \{[\s\S]*?\n\};\nfunction sanitizeMinePrefs\(raw\) \{[\s\S]*?\n\}/);
+    const sMatch = html.match(/function sanitizeSettings\(raw\) \{[\s\S]*?\n\}/);
+    const msMatch = html.match(/function mergeStatsSafe\(incoming, current, fallbackDate\) \{[\s\S]*?\n\}/);
+    const afMatch = html.match(/function applySettingsToForm\(s\) \{[\s\S]*?\n\}/);
+    assert(p1 && p2 && impStart > 0 && impEnd > impStart && mpMatch && sMatch && msMatch && afMatch, 'STR-6/STR-15: missing backup import extractors');
+
+    function runImportTest(payloadObj, opts = {}) {
+      const mem = new Map();
+      if (opts.existingSettings) mem.set('dragonmine_settings_v1', opts.existingSettings);
+      let cards = opts.initialCards ? JSON.parse(JSON.stringify(opts.initialCards)) : [{ id: 'old_c1', createdAt: 1, sentences: [] }];
+      const saveCalls = [];
+      const toasts = [];
+      let refreshCalls = 0;
+      let migrateCalls = 0;
+      let finishPromise;
+      const formEls = {
+        goalInput: { value: '' }, remTimeInput: { value: '' }, remToggle: { checked: false },
+        deckNameInput: { value: '' }, exportModeSelect: { value: '' }, exportNewOnlyToggle: { checked: true },
+        storyContextToggle: { checked: false }, ttsToggle: { checked: true }
+      };
+      const sb = {
+        STATS_KEY: 'dragonmine_stats_v1',
+        SETTINGS_KEY: 'dragonmine_settings_v1',
+        localStorage: { getItem: k => mem.has(k) ? mem.get(k) : null, setItem: (k, v) => mem.set(k, String(v)) },
+        document: { getElementById: id => formEls[id] || null },
+        escHtml: s => String(s || ''),
+        loadCards: () => JSON.parse(JSON.stringify(cards)),
+        saveCards: arr => { saveCalls.push(arr.map(c => c.id)); cards = JSON.parse(JSON.stringify(arr)); return true; },
+        todayStr: () => '2026-12-29',
+        toast: m => toasts.push(m),
+        refreshUI: () => { refreshCalls++; },
+        FileReader: function() {
+          this.readAsText = () => {
+            finishPromise = this.onload({ target: { result: JSON.stringify(payloadObj) } });
+          };
+        },
+        window: {
+          v2ImportMeta: opts.importMetaFn || (() => true),
+          v2RecordActivity: () => {},
+          DM2: { migrateToV2: () => { migrateCalls++; } }
+        },
+        JSON, Set, Map, Array, Object, Number, Math, String, RegExp, Date
+      };
+      vm.runInNewContext([
+        p1[0].replace(/function freshId$/, ''),
+        p2[0].replace(/function importBackupJson$/, ''),
+        mpMatch[0], sMatch[0], msMatch[0], afMatch[0],
+        html.slice(impStart, impEnd)
+      ].join('\n'), sb, { filename: 'index-import-backup.js' });
+      const ev = { target: { value: 'picked.json', files: [{ size: 1024 }] } };
+      sb.importBackupJson(ev);
+      return Promise.resolve(finishPromise).then(() => ({ mem, cards, saveCalls, toasts, refreshCalls, migrateCalls, formEls, ev }));
+    }
+
+    // STR-6: v2ImportMeta returns false -> rollback saveCards to prevCards
+    const rb = await runImportTest({
+      version: 2,
+      cards: [{ id: 'new_c1', createdAt: 100, sentences: [{ id: 's1', plain: '你好', ankiCloze: '{{c1::你好}}' }] }],
+      meta: { schemaVersion: 3, wordMeta: {}, sceneMeta: {}, collections: [] }
+    }, { importMetaFn: () => false });
+    eq(rb.saveCalls, [['old_c1', 'new_c1'], ['old_c1']], 'STR-6: importBackupJson must roll back saveCards when v2ImportMeta returns false');
+    eq(rb.cards.map(c => c.id), ['old_c1']);
+    assert.strictEqual(rb.refreshCalls, 0, 'STR-6: canceled import must not refreshUI');
+    assert(rb.toasts.some(t => /Could not restore metadata\. Backup import canceled\./.test(t)), 'STR-6: rollback toast missing');
+    assert.strictEqual(rb.ev.target.value, '', 'STR-6: file input reset in finally');
+
+    // STR-15: v1 backup (no meta) triggers DM2.migrateToV2() and ignores v2-only settings
+    const v1 = await runImportTest({
+      version: 1,
+      cards: [{ id: 'v1_c', createdAt: 1, sentences: [{ id: 's1', plain: '你好', ankiCloze: '{{c1::你好}}' }] }],
+      settings: { dailyGoal: 12 },
+      stats: { todayCount: 3, streak: 2, lastDate: '2026-12-29' }
+    });
+    assert.strictEqual(v1.migrateCalls, 1, 'STR-15: v1 backup import must call DM2.migrateToV2()');
+    assert.strictEqual(v1.mem.has('dragonmine_settings_v1'), false, 'STR-15: parseBackupPayload only reads settings on v2 payloads');
+
+    // STR-15b: v2 backup without meta triggers DM2.migrateToV2() + applies sanitized settings to form + merges stats
+    const v2NoMeta = await runImportTest({
+      version: 2,
+      cards: [{ id: 'v2_c', createdAt: 1, sentences: [{ id: 's1', plain: '你好', ankiCloze: '{{c1::你好}}' }] }],
+      settings: { dailyGoal: 12, remHour: 8, remMinute: 5, remEnabled: true, deckName: 'MyDeck', exportMode: 'dynamic', exportNewOnly: false, storyContext: true, includeTts: false },
+      stats: { todayCount: 3, streak: 2, lastDate: '2026-12-29' }
+    });
+    assert.strictEqual(v2NoMeta.migrateCalls, 1, 'STR-15: v2 backup without meta must call DM2.migrateToV2()');
+    assert.strictEqual(v2NoMeta.formEls.goalInput.value, 12);
+    assert.strictEqual(v2NoMeta.formEls.remTimeInput.value, '08:05');
+    assert.strictEqual(v2NoMeta.formEls.remToggle.checked, true);
+    assert.strictEqual(v2NoMeta.formEls.deckNameInput.value, 'MyDeck');
+    assert.strictEqual(v2NoMeta.formEls.exportModeSelect.value, 'dynamic');
+    assert.strictEqual(v2NoMeta.formEls.exportNewOnlyToggle.checked, false);
+    assert.strictEqual(v2NoMeta.formEls.storyContextToggle.checked, true);
+    assert.strictEqual(v2NoMeta.formEls.ttsToggle.checked, false);
+    assert(v2NoMeta.mem.has('dragonmine_settings_v1'), 'STR-15: sanitized settings persisted');
+    assert(v2NoMeta.mem.has('dragonmine_stats_v1'), 'STR-15: merged stats persisted');
+
+    // STR-15c: existing SETTINGS_KEY must not be overwritten on import
+    const keepSet = '{"dailyGoal":7,"deckName":"KeepMe"}';
+    const v2Keep = await runImportTest({
+      version: 2,
+      cards: [{ id: 'v2_c2', createdAt: 1, sentences: [{ id: 's1', plain: '你好', ankiCloze: '{{c1::你好}}' }] }],
+      settings: { dailyGoal: 99, deckName: 'Overwrite' }
+    }, { existingSettings: keepSet });
+    assert.strictEqual(v2Keep.mem.get('dragonmine_settings_v1'), keepSet, 'STR-15: existing settings must not be overwritten');
+    assert.strictEqual(v2Keep.formEls.deckNameInput.value, '', 'STR-15: applySettingsToForm must not run when settings already exist');
+  }
+
+  // 6. STR-8: UI callers pass removedSentenceIds/validSentenceIds and guard optional it.sceneId on legacy-0 deletes
+  {
+    // 6a. deleteSceneSafe in v2-shell.js
+    const dsStart = shell.indexOf('function deleteSceneSafe(');
+    const dsEnd = shell.indexOf('function editSceneImage(');
+    assert(dsStart > 0 && dsEnd > dsStart, 'STR-8: could not locate deleteSceneSafe');
+    const deletedMetaCalls = [];
+    const dsCards = [{ id: 'sc_1', sentences: [{ id: 's1_a' }, { id: 's1_b' }] }];
+    const dsSb = {
+      global: {
+        loadCards: () => dsCards.slice(),
+        saveCards: () => true,
+        refreshUI: () => {},
+        scheduleMediaGc: () => {}
+      },
+      confirm: () => true,
+      S: () => ({ deleteSceneMeta: (id, sents) => deletedMetaCalls.push({ id, sents }), recordActivity: () => {} }),
+      sdEditMode: true,
+      back: () => {},
+      toastMsg: () => {}
+    };
+    vm.runInNewContext(shell.slice(dsStart, dsEnd), dsSb, { filename: 'shell-del-scene.js' });
+    dsSb.deleteSceneSafe('sc_1');
+    eq(deletedMetaCalls, [{ id: 'sc_1', sents: ['s1_a', 's1_b'] }], 'STR-8: deleteSceneSafe must pass removedSentIds');
+
+    // 6b. clearExportedCards in index.html
+    const ceStart = html.indexOf('function clearExportedCards(');
+    const ceEnd = html.indexOf('async function exportBackupJson(');
+    assert(ceStart > 0 && ceEnd > ceStart, 'STR-8: could not locate clearExportedCards');
+    const pruneCalls = [];
+    const ceCards = [
+      { id: 'exp_c', exported: true, sentences: [{ id: 'exp_s1' }] },
+      { id: 'kept_c', exported: false, sentences: [{ id: 'kept_s1' }] }
+    ];
+    const ceSb = {
+      loadCards: () => ceCards.slice(),
+      saveCards: () => true,
+      confirm: () => true,
+      toast: () => {},
+      refreshUI: () => {},
+      window: { v2PruneMissingSceneMeta: (scIds, sIds) => pruneCalls.push({ scIds, sIds }), scheduleMediaGc: () => {} }
+    };
+    vm.runInNewContext(html.slice(ceStart, ceEnd), ceSb, { filename: 'index-clear-exp.js' });
+    ceSb.clearExportedCards();
+    eq(pruneCalls, [{ scIds: ['kept_c'], sIds: ['kept_s1'] }], 'STR-8: clearExportedCards must pass validSceneIds and validSentenceIds');
+
+    // 6c. deleteSdSentence / pruneDeletedSentenceFromCollections (v2-shell.js) & deleteCardLine (index.html) guard it.sceneId
+    const pdsStart = shell.indexOf('function pruneDeletedSentenceFromCollections(');
+    const pdsEnd = shell.indexOf('function renderSdInlineEditorHtml(');
+    const dclStart = html.indexOf('function deleteCardLine(');
+    const dclEnd = html.indexOf('function renderReview(');
+    assert(pdsStart > 0 && pdsEnd > pdsStart && dclStart > 0 && dclEnd > dclStart, 'STR-8: could not locate sentence delete callers');
+    const shellDelSrc = shell.slice(pdsStart, pdsEnd);
+    const idxDelSrc = html.slice(dclStart, dclEnd);
+    assert(shellDelSrc.includes('it.sceneId'), 'STR-8: v2-shell deleteSdSentence must guard optional it.sceneId');
+    assert(idxDelSrc.includes('it.sceneId'), 'STR-8: index.html deleteCardLine must guard optional it.sceneId');
+
+    function makeMockStore(cols) {
+      let state = { collections: JSON.parse(JSON.stringify(cols)) };
+      return {
+        getState: () => state,
+        api: {
+          getCollections: () => JSON.parse(JSON.stringify(state.collections)),
+          loadMeta: () => JSON.parse(JSON.stringify(state)),
+          saveMeta: m => { state = JSON.parse(JSON.stringify(m)); return true; },
+          removeCollectionItem: (colId, type, id) => {
+            const col = state.collections.find(c => c.id === colId);
+            if (col) col.items = col.items.filter(it => !(it.type === type && it.id === id));
+            return { ok: true };
+          },
+          recordActivity: () => {}
+        }
+      };
+    }
+
+    const dualCols = [
+      { id: 'c_dual', items: [
+        { type: 'sentence', id: 'legacy-0', sceneId: 'sc_a' },
+        { type: 'sentence', id: 'legacy-0', sceneId: 'sc_b' }
+      ] },
+      { id: 'c_only_b', items: [
+        { type: 'sentence', id: 'legacy-0', sceneId: 'sc_b' }
+      ] }
+    ];
+    // Run v2-shell deleteSdSentence on sc_a / legacy-0
+    const msShell = makeMockStore(dualCols);
+    const sdDelCards = [{ id: 'sc_a', sentences: [{ id: 'legacy-0' }, { id: 'keep-1' }] }];
+    const sdDelSb = {
+      global: { loadCards: () => JSON.parse(JSON.stringify(sdDelCards)), saveCards: () => true, refreshUI: () => {} },
+      confirm: () => true,
+      S: () => msShell.api,
+      sdEditTarget: null, sdEditSlot: null,
+      renderSceneDetail: () => {},
+      toastMsg: () => {},
+      Array
+    };
+    vm.runInNewContext(shellDelSrc, sdDelSb, { filename: 'shell-del-sent.js' });
+    sdDelSb.deleteSdSentence('sc_a', 'legacy-0');
+    eq(msShell.getState().collections.find(c => c.id === 'c_only_b').items.map(i => i.sceneId), ['sc_b'], 'STR-8: deleteSdSentence must preserve sc_b collection item');
+    eq(msShell.getState().collections.find(c => c.id === 'c_dual').items.map(i => i.sceneId), ['sc_b'], 'STR-8: deleteSdSentence must remove only sc_a legacy-0 in shared collection');
+
+    // Run index.html deleteCardLine on sc_a / legacy-0
+    const msIdx = makeMockStore(dualCols);
+    const clCards = [{ id: 'sc_a', sentences: [{ id: 'legacy-0' }, { id: 'keep-1' }] }];
+    const clSb = {
+      loadCards: () => JSON.parse(JSON.stringify(clCards)),
+      saveCards: () => true,
+      editLineTarget: null, editLineSlot: null,
+      refreshUI: () => {},
+      toast: () => {},
+      window: { DM2: msIdx.api },
+      Array
+    };
+    vm.runInNewContext(idxDelSrc, clSb, { filename: 'index-del-line.js' });
+    clSb.deleteCardLine(0, 0);
+    eq(msIdx.getState().collections.find(c => c.id === 'c_only_b').items.map(i => i.sceneId), ['sc_b'], 'STR-8: deleteCardLine must preserve sc_b collection item');
+    eq(msIdx.getState().collections.find(c => c.id === 'c_dual').items.map(i => i.sceneId), ['sc_b'], 'STR-8: deleteCardLine must remove only sc_a legacy-0 in shared collection');
+  }
+
+  // 7. Verifier E2E Mobile P1: dm-theme.css rule parser checks :has() split & inset: explicit fallbacks
+  {
+    function parseCssRules(src) {
+      // Strip comments while preserving string literals
+      let clean = '';
+      for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (ch === '"' || ch === "'") {
+          const q = ch;
+          clean += ch;
+          for (i++; i < src.length; i++) {
+            clean += src[i];
+            if (src[i] === '\\' && i + 1 < src.length) { clean += src[++i]; continue; }
+            if (src[i] === q) break;
+          }
+        } else if (ch === '/' && src[i + 1] === '*') {
+          const end = src.indexOf('*/', i + 2);
+          i = end < 0 ? src.length : end + 1;
+        } else {
+          clean += ch;
+        }
+      }
+      const rules = [];
+      const stack = [];
+      let buf = '';
+      for (let i = 0; i < clean.length; i++) {
+        const ch = clean[i];
+        if (ch === '"' || ch === "'") {
+          const q = ch;
+          buf += ch;
+          for (i++; i < clean.length; i++) {
+            buf += clean[i];
+            if (clean[i] === '\\' && i + 1 < clean.length) { buf += clean[++i]; continue; }
+            if (clean[i] === q) break;
+          }
+        } else if (ch === '{') {
+          stack.push({ header: buf.trim(), body: '' });
+          buf = '';
+        } else if (ch === '}') {
+          const top = stack.pop();
+          if (top) {
+            top.body += buf;
+            if (!top.header.startsWith('@')) {
+              rules.push({ selector: top.header, body: top.body });
+            }
+          }
+          buf = '';
+        } else {
+          buf += ch;
+        }
+      }
+      return rules;
+    }
+
+    function splitSelectors(selList) {
+      const out = [];
+      let cur = '', pDepth = 0;
+      for (let i = 0; i < selList.length; i++) {
+        const ch = selList[i];
+        if (ch === '"' || ch === "'") {
+          const q = ch; cur += ch;
+          for (i++; i < selList.length; i++) {
+            cur += selList[i];
+            if (selList[i] === '\\' && i + 1 < selList.length) { cur += selList[++i]; continue; }
+            if (selList[i] === q) break;
+          }
+        } else if (ch === '(') { pDepth++; cur += ch; }
+        else if (ch === ')') { pDepth = Math.max(0, pDepth - 1); cur += ch; }
+        else if (ch === ',' && pDepth === 0) { if (cur.trim()) out.push(cur.trim()); cur = ''; }
+        else cur += ch;
+      }
+      if (cur.trim()) out.push(cur.trim());
+      return out;
+    }
+
+    function parseDeclarations(body) {
+      const props = [];
+      let cur = '', pDepth = 0;
+      for (let i = 0; i < body.length; i++) {
+        const ch = body[i];
+        if (ch === '"' || ch === "'") {
+          const q = ch; cur += ch;
+          for (i++; i < body.length; i++) {
+            cur += body[i];
+            if (body[i] === '\\' && i + 1 < body.length) { cur += body[++i]; continue; }
+            if (body[i] === q) break;
+          }
+        } else if (ch === '(') { pDepth++; cur += ch; }
+        else if (ch === ')') { pDepth = Math.max(0, pDepth - 1); cur += ch; }
+        else if (ch === ';' && pDepth === 0) {
+          const cIdx = cur.indexOf(':');
+          if (cIdx > 0) props.push(cur.slice(0, cIdx).trim().toLowerCase());
+          cur = '';
+        } else cur += ch;
+      }
+      const cIdx = cur.indexOf(':');
+      if (cIdx > 0) props.push(cur.slice(0, cIdx).trim().toLowerCase());
+      return props;
+    }
+
+    const rules = parseCssRules(css);
+    assert(rules.length > 50, 'CSS parser should extract dm-theme.css rules, got ' + rules.length);
+    const hasSel = ':root:has(> head > meta[name="color-scheme"][content="dark"])';
+    const dtSel = ':root[data-theme="dark"]';
+    const standaloneDarkTargets = new Set();
+    const hasDarkTargets = [];
+
+    for (const r of rules) {
+      const sels = splitSelectors(r.selector);
+      const mixesHasAndDataTheme = r.selector.includes(':has(') && r.selector.includes('[data-theme="dark"]');
+      assert(!mixesHasAndDataTheme, 'CSS P1: selector list must not mix :has() with [data-theme="dark"]: ' + r.selector.slice(0, 120));
+      if (sels.every(s => s.startsWith(dtSel)) && sels.length > 0 && !r.selector.includes(':has(')) {
+        const key = sels.map(s => s.slice(dtSel.length).trim()).sort().join(',');
+        standaloneDarkTargets.add(key);
+      }
+      if (r.selector.includes(hasSel)) {
+        const key = sels.filter(s => s.includes(hasSel)).map(s => s.slice(hasSel.length).trim()).sort().join(',');
+        hasDarkTargets.push(key);
+      }
+      const props = parseDeclarations(r.body);
+      for (let pi = 0; pi < props.length; pi++) {
+        if (props[pi] === 'inset') {
+          const prev = new Set(props.slice(0, pi));
+          for (const side of ['top', 'right', 'bottom', 'left']) {
+            assert(prev.has(side), `CSS P1: inset: in "${r.selector}" must be preceded by explicit ${side}: fallback`);
+          }
+        }
+      }
+    }
+    assert(standaloneDarkTargets.size >= 8, 'CSS P1: expected >= 8 standalone :root[data-theme="dark"] rule blocks, got ' + standaloneDarkTargets.size);
+    for (const tgt of hasDarkTargets) {
+      assert(standaloneDarkTargets.has(tgt), `CSS P1: :root:has(...) rule for "${tgt}" must have a matching standalone :root[data-theme="dark"] rule block`);
+    }
+  }
+});
+
+Promise.all(asyncPending).then(() => {
+  console.log(`\nSummary: ${passed} passed, ${process.exitCode ? 'with failures' : '0 failed'}`);
+});

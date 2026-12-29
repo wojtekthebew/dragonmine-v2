@@ -11,14 +11,13 @@
   let sdHideTargets = false;
   let sdEditTarget = null; // { sceneId, sentenceId, isNew }
   let sdEditSlot = null;
-  let spotlightIdx = 0;
 
   const tabState = {
     home: { scrollTop: 0 },
     scenes: { scrollTop: 0, query: '', filter: 'all', layout: 'list' },
     words: { scrollTop: 0, query: '', filter: 'all', sort: 'recent', focusWord: '' },
     sentences: { scrollTop: 0, query: '', focusSentenceId: '' },
-    collections: { scrollTop: 0 }
+    collections: { scrollTop: 0, activeCollectionId: null, showCreate: false, renaming: false, addQuery: '' }
   };
 
   function S() { return global.DM2; }
@@ -27,6 +26,12 @@
   function escA(v) { return S().escAttr(v); }
   function toastMsg(m) { if (typeof global.toast === 'function') global.toast(m); }
   function ico(name, size, cls) { return typeof global.DMIcon === 'function' ? global.DMIcon(name, size, cls) : ''; }
+  function mediaUrl(x) {
+    if (!x || typeof x !== 'string') return '';
+    if (global.DM_MEDIA && typeof global.DM_MEDIA.resolveUrl === 'function') return global.DM_MEDIA.resolveUrl(x);
+    if (/^[\s\u0000-\u001f\u180e\u200b-\u200d\ufeff]*m[\t\n\r]*e[\t\n\r]*d[\t\n\r]*i[\t\n\r]*a[\t\n\r]*:/i.test(x)) return '';
+    return x;
+  }
   function sceneFallbackChar(sc) {
     const t = String((sc && sc._title) || '').trim();
     const m = t.match(/[\u4e00-\u9fff]/);
@@ -94,7 +99,12 @@
       navStack.push({ type: 'word', id: W().getActiveWord(), scrollTop: wd.scrollTop || 0 });
     } else {
       saveCurrentTabScroll();
-      navStack.push({ type: 'tab', tab: activeTab, scrollTop: tabState[activeTab].scrollTop || 0 });
+      navStack.push({
+        type: 'tab',
+        tab: activeTab,
+        scrollTop: tabState[activeTab].scrollTop || 0,
+        collectionId: activeTab === 'collections' ? (tabState.collections.activeCollectionId || null) : null
+      });
     }
     if (navStack.length > 40) navStack.shift();
   }
@@ -104,7 +114,9 @@
       const el = document.getElementById(id);
       return el && !el.hidden;
     });
-    document.body.classList.toggle('overlay-open', anyOpen);
+    const cd = document.getElementById('carouselDialog');
+    const carOpen = !!(cd && cd.style && cd.style.display === 'flex');
+    document.body.classList.toggle('overlay-open', anyOpen || carOpen);
   }
 
   function syncDraftDot() {
@@ -187,16 +199,32 @@
 
   function openQuickMine() {
     const ov = document.getElementById('quickMineOverlay');
-    if (ov) { ov.hidden = false; syncBodyLock(); }
+    if (ov) {
+      if (typeof global.resetMineSavedState === 'function') global.resetMineSavedState();
+      if (typeof global.applyMinePrefsToForm === 'function') {
+        const hasDraft = !!(S() && typeof S().hasMineDraft === 'function' && S().hasMineDraft());
+        global.applyMinePrefsToForm({ uiOnly: hasDraft });
+      }
+      if (typeof global.updateQuickMineDismissLabel === 'function') global.updateQuickMineDismissLabel();
+      ov.hidden = false;
+      syncBodyLock();
+      if (typeof global._flushPendingSharedText === 'function') global._flushPendingSharedText();
+    }
   }
   function closeQuickMine() {
     const ov = document.getElementById('quickMineOverlay');
     if (ov && !ov.hidden) {
+      if (global._savingScene) return true;
+      if (typeof global._closeShotIfOpen === 'function') global._closeShotIfOpen();
+      const wasSaved = typeof global.isMineSavedStateOpen === 'function' && !!global.isMineSavedStateOpen();
+      const wasDirty = !wasSaved && !!(S() && typeof S().hasMineDraft === 'function' && S().hasMineDraft());
+      if (typeof global.resetMineSavedState === 'function') global.resetMineSavedState();
       if (S() && S().saveMineDraftNow) S().saveMineDraftNow();
       ov.hidden = true;
       syncBodyLock();
       syncDraftDot();
       if (activeTab === 'home') renderHome();
+      if (wasDirty && typeof toastMsg === 'function') toastMsg('Draft saved');
       return true;
     }
     return false;
@@ -233,8 +261,8 @@
   }
 
   function back() {
-    if (global._closeShotIfOpen && global._closeShotIfOpen()) return true;
     if (global._closeModalIfOpen && global._closeModalIfOpen()) return true;
+    if (global._closeShotIfOpen && global._closeShotIfOpen()) return true;
     if (closeGlobalSearch()) return true;
     if (closeExportSettings()) return true;
     if (closeQuickMine()) return true;
@@ -268,6 +296,11 @@
           return true;
         }
         if (prev.type === 'tab') {
+          if (prev.tab === 'collections') {
+            tabState.collections.activeCollectionId = prev.collectionId || null;
+            tabState.collections.renaming = false;
+            tabState.collections.addQuery = '';
+          }
           hideDetailOverlays();
           switchTab(prev.tab, { skipHistory: true, restoreScrollTop: prev.scrollTop || 0 });
           return true;
@@ -289,9 +322,21 @@
         return true;
       }
       if (prev.type === 'tab') {
+        if (prev.tab === 'collections') {
+          tabState.collections.activeCollectionId = prev.collectionId || null;
+          tabState.collections.renaming = false;
+          tabState.collections.addQuery = '';
+        }
         switchTab(prev.tab, { skipHistory: true, restoreScrollTop: prev.scrollTop || 0 });
         return true;
       }
+    }
+    if (activeTab === 'collections' && tabState.collections.activeCollectionId) {
+      tabState.collections.activeCollectionId = null;
+      tabState.collections.renaming = false;
+      tabState.collections.addQuery = '';
+      renderCollections();
+      return true;
     }
     if (activeTab !== 'home') {
       switchTab('home', { skipHistory: true });
@@ -317,7 +362,7 @@
     const recentWords = words.slice(0, 4);
     const recentSents = sents.slice(0, 3);
 
-    let html = '';
+    let html = '<div class="home-grid"><div class="home-col-primary">';
 
     if (hasDraft) {
       html +=
@@ -328,12 +373,13 @@
     }
 
     if (hero) {
+      const heroImgUrl = mediaUrl(hero.image);
       html +=
         '<article>' +
-          '<button type="button" class="home-hero-plate" data-open-scene="' + escA(hero.id) + '" aria-label="Open scene ' + escA(hero._title) + '" style="border:none;padding:0;cursor:pointer;text-align:left">' +
-            (hero.image
-              ? '<img src="' + hero.image + '" alt="' + escA(hero._title) + '">'
-              : '<div class="no-img" style="width:100%;height:100%;font-size:48px">' + escH(sceneFallbackChar(hero)) + '</div>') +
+          '<button type="button" class="home-hero-plate" data-open-scene="' + escA(hero.id) + '" aria-label="Open scene ' + escA(hero._title) + '">' +
+            (heroImgUrl
+              ? '<img src="' + escA(heroImgUrl) + '" alt="' + escA(hero._title) + '">'
+              : '<span class="no-img" style="width:100%;height:100%;font-size:48px">' + escH(sceneFallbackChar(hero)) + '</span>') +
           '</button>' +
           '<div class="home-hero-body">' +
             '<div class="home-hero-meta">' +
@@ -342,10 +388,10 @@
             '</div>' +
             (heroSent
               ? '<div class="home-hero-line-row">' +
-                  '<div class="home-hero-zh" lang="zh-Hans" data-open-scene="' + escA(hero.id) + '" style="cursor:pointer">' +
+                  '<button type="button" class="home-hero-zh home-hero-zh-btn" lang="zh-Hans" data-open-scene="' + escA(hero.id) + '">' +
                     normalizeRevealHtml(heroSent.revealHtml, heroSent.plain) +
-                  '</div>' +
-                  '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-6px -8px 0 0" data-speak="' + escA(heroSent.plain) + '" aria-label="Speak sentence">' + ico('volume', 17) + '</button>' +
+                  '</button>' +
+                  '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(heroSent.plain) + '" aria-label="Speak sentence">' + ico('volume', 17) + '</button>' +
                 '</div>' +
                 (heroSent.pinyinHtml ? '<div class="home-hero-py">' + heroSent.pinyinHtml + '</div>' : '') +
                 ((heroSent.hint || hero.meaning) ? '<div class="home-hero-gloss">' + escH(heroSent.hint || hero.meaning) + '</div>' : '')
@@ -360,31 +406,33 @@
         '</article>';
     } else {
       html +=
-        '<section class="ed-section" style="padding:28px var(--pad-x);border-bottom:1px solid var(--line)">' +
-          '<div style="font-family:var(--font-display);font-size:1.75rem;font-weight:700;color:var(--text);line-height:1.15">Begin Your Library</div>' +
-          '<p style="font-size:0.875rem;color:var(--text-2);margin-top:8px;line-height:1.5">Capture screenshots from Chinese games, dramas, or books to read dialogue in context and build Anki cards.</p>' +
-          '<div style="margin-top:16px">' +
+        '<section class="ed-section home-empty-section">' +
+          '<div class="home-empty-title">Begin Your Library</div>' +
+          '<p class="home-empty-copy">Capture screenshots from Chinese games, dramas, or books to read dialogue in context and build Anki cards.</p>' +
+          '<div class="home-empty-cta">' +
             '<button type="button" class="btn btn-primary" onclick="openQuickMine()">' + ico('mine', 16) + '<span>Capture scene</span></button>' +
           '</div>' +
         '</section>';
     }
 
+    html += '</div><div class="home-col-secondary">';
+
     // 2x2 hairline-ruled Recent words cross-grid
     html +=
-      '<section class="ed-section" style="padding:16px 0 0">' +
-        '<div class="ed-head" style="padding:0 var(--pad-x) 10px">' +
+      '<section class="ed-section home-section-pad">' +
+        '<div class="ed-head">' +
           '<h2 class="ed-title">Recent words</h2>' +
           '<button type="button" class="text-link-muted" onclick="switchTab(\'words\')">All words ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
         (recentWords.length
           ? '<div class="home-word-grid">' + recentWords.map(w =>
               '<button type="button" class="home-word-card" data-open-word="' + escA(w.headword) + '">' +
-                '<div class="hw-top">' +
+                '<span class="hw-top">' +
                   '<span class="hw-zi" lang="zh-Hans">' + escH(w.headword) + '</span>' +
                   '<span class="hw-count">' + w.encounterCount + '×</span>' +
-                '</div>' +
-                (w.pinyinHtml ? '<div class="hw-py">' + w.pinyinHtml + '</div>' : '') +
-                (w.meaning ? '<div class="hw-mean">' + escH(w.meaning) + '</div>' : '') +
+                '</span>' +
+                (w.pinyinHtml ? '<span class="hw-py">' + w.pinyinHtml + '</span>' : '') +
+                (w.meaning ? '<span class="hw-mean">' + escH(w.meaning) + '</span>' : '') +
               '</button>'
             ).join('') + '</div>'
           : '<div class="mini" style="padding:0 var(--pad-x) 16px">Words appear automatically from your mined cloze targets.</div>') +
@@ -393,19 +441,19 @@
     // Quiet Saved Sentences below the fold
     if (recentSents.length) {
       html +=
-        '<section class="ed-section" style="padding:16px var(--pad-x) 4px">' +
-          '<div class="ed-head" style="padding-bottom:6px">' +
+        '<section class="ed-section home-section-pad-x">' +
+          '<div class="ed-head">' +
             '<h2 class="ed-title">Saved sentences</h2>' +
             '<button type="button" class="text-link-muted" onclick="switchTab(\'sentences\')">All ' + ico('arrowRight', 13) + '</button>' +
           '</div>' +
           recentSents.map(s =>
-            '<div class="dialogue-row">' +
+            '<div class="dialogue-row dialogue-row--flush">' +
               '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">' +
-                '<div style="flex:1;min-width:0;cursor:pointer" data-open-scene="' + escA(s.sceneId) + '">' +
-                  '<div class="dialogue-zh" lang="zh-Hans" style="font-size:1.0625rem">' + escH(s.plain) + '</div>' +
-                  (s.pinyinHtml ? '<div class="dialogue-py">' + s.pinyinHtml + '</div>' : '') +
-                  '<div class="mini" style="margin-top:3px">' + escH(s.sceneTitle) + '</div>' +
-                '</div>' +
+                '<button type="button" class="row-btn-plain" style="flex:1;min-width:0" data-open-scene="' + escA(s.sceneId) + '">' +
+                  '<span class="dialogue-zh" style="display:block;font-size:1.0625rem" lang="zh-Hans">' + escH(s.plain) + '</span>' +
+                  (s.pinyinHtml ? '<span class="dialogue-py" style="display:block">' + s.pinyinHtml + '</span>' : '') +
+                  '<span class="mini" style="display:block;margin-top:3px">' + escH(s.sceneTitle) + '</span>' +
+                '</button>' +
                 '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
               '</div>' +
             '</div>'
@@ -415,23 +463,24 @@
 
     // Quiet Collections rows below the fold
     html +=
-      '<section class="ed-section" style="padding:16px var(--pad-x) 12px">' +
-        '<div class="ed-head" style="padding-bottom:6px">' +
+      '<section class="ed-section home-section-pad-x" style="padding-bottom:12px">' +
+        '<div class="ed-head">' +
           '<h2 class="ed-title">Collections</h2>' +
           '<button type="button" class="text-link-muted" onclick="switchTab(\'collections\')">All ' + ico('arrowRight', 13) + '</button>' +
         '</div>' +
-        '<div class="sent-row" onclick="openScenesWithFilter(\'new\')" style="display:flex;justify-content:space-between;align-items:center">' +
+        '<button type="button" class="sent-row col-row-btn" onclick="openScenesWithFilter(\'new\')">' +
           '<span class="status-inline"><span class="status-sq" data-st="ready" aria-hidden="true"></span><span>Ready for Anki</span></span>' +
-          '<span class="mini" style="font-variant-numeric:tabular-nums">' + ready + '</span>' +
-        '</div>' +
+          '<span class="mini col-row-meta">' + ready + '</span>' +
+        '</button>' +
         (cols.slice(0, 3).map(c =>
-          '<div class="sent-row" onclick="switchTab(\'collections\')" style="display:flex;justify-content:space-between;align-items:center">' +
-            '<span>' + escH(c.name) + '</span>' +
-            '<span class="mini" style="font-variant-numeric:tabular-nums">' + c.items.length + '</span>' +
-          '</div>'
+          '<button type="button" class="sent-row col-row-btn" data-open-col="' + escA(c.id) + '">' +
+            '<span class="col-row-name">' + escH(c.name) + '</span>' +
+            '<span class="mini col-row-meta">' + countCollectionItems(c) + ' ' + ico('arrowRight', 12) + '</span>' +
+          '</button>'
         ).join('')) +
       '</section>';
 
+    html += '</div></div>';
     el.innerHTML = html;
   }
 
@@ -453,6 +502,11 @@
     });
   }
 
+  function syncScenesSearchClearBtn() {
+    const clr = document.getElementById('scenesSearchClear');
+    if (clr) clr.hidden = !(tabState.scenes.query && tabState.scenes.query.length > 0);
+  }
+
   let scenesBound = false;
   function bindScenesTabOnce(el) {
     if (scenesBound || !el) return;
@@ -460,6 +514,7 @@
     el.addEventListener('input', e => {
       if (e.target && e.target.id === 'scenesSearchIn') {
         tabState.scenes.query = e.target.value;
+        syncScenesSearchClearBtn();
         renderScenesListOnly();
       }
     });
@@ -468,6 +523,14 @@
       if (flt) {
         tabState.scenes.filter = flt.getAttribute('data-scene-filter');
         renderScenesFilterBar();
+        renderScenesListOnly();
+        return;
+      }
+      if (e.target.closest('#scenesSearchClear')) {
+        tabState.scenes.query = '';
+        const inp = document.getElementById('scenesSearchIn');
+        if (inp) { inp.value = ''; inp.focus(); }
+        syncScenesSearchClearBtn();
         renderScenesListOnly();
         return;
       }
@@ -509,11 +572,12 @@
     const existingInput = document.getElementById('scenesSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="toolbar-open" style="padding:12px var(--pad-x) 0">' +
-          '<div style="display:flex;gap:8px;margin-bottom:8px;align-items:center">' +
-            '<div class="search-field" style="flex:1;min-width:0">' +
+        '<div class="toolbar-open ledger-sticky">' +
+          '<div class="words-search-row">' +
+            '<div class="search-field">' +
               '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
               '<input id="scenesSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search scenes, Hanzi...">' +
+              '<button type="button" id="scenesSearchClear" class="search-clear" aria-label="Clear scene search"' + (st.query ? '' : ' hidden') + '>' + ico('close', 14) + '</button>' +
             '</div>' +
             '<button type="button" id="scenesLayoutBtn" class="btn btn-ghost btn-sm" style="flex-shrink:0;white-space:nowrap">' + layoutBtnHtml(st.layout) + '</button>' +
           '</div>' +
@@ -523,6 +587,7 @@
     } else if (document.activeElement !== existingInput && existingInput.value !== (st.query || '')) {
       existingInput.value = st.query || '';
     }
+    syncScenesSearchClearBtn();
     const layoutBtn = document.getElementById('scenesLayoutBtn');
     if (layoutBtn) layoutBtn.innerHTML = layoutBtnHtml(st.layout);
     renderScenesFilterBar();
@@ -545,39 +610,41 @@
     if (layout === 'grid') {
       box.innerHTML = '<div class="scene-grid">' + list.map(sc => {
         const firstPlain = sc.sentences && sc.sentences[0] && sc.sentences[0].plain ? sc.sentences[0].plain : '';
-        return '<div class="scene-tile" data-open-scene="' + escA(sc.id) + '" style="cursor:pointer">' +
-          '<div class="scene-media" style="aspect-ratio:16/9;overflow:hidden;background:var(--bg-elev)">' +
-            (sc.image
-              ? '<img src="' + sc.image + '" alt="' + escA(sc._title) + '" style="width:100%;height:100%;object-fit:cover;display:block">'
-              : '<div class="no-img" style="height:100%">' + escH(sceneFallbackChar(sc)) + '</div>') +
-          '</div>' +
-          '<div class="scene-tile-body" style="padding:8px 10px 10px">' +
-            '<div class="scene-tile-title" style="font-size:0.8125rem;font-weight:600;color:var(--text)">' + escH(sc._title) + '</div>' +
-            (firstPlain ? '<div lang="zh-Hans" style="font-family:var(--font-hanzi);font-size:0.78125rem;color:var(--text-2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escH(firstPlain) + '</div>' : '') +
-            '<div style="margin-top:4px">' + sceneStatusInline(sc, true) + '</div>' +
-          '</div>' +
-        '</div>';
+        const imgUrl = mediaUrl(sc.image);
+        return '<button type="button" class="scene-tile" data-open-scene="' + escA(sc.id) + '">' +
+          '<span class="scene-media">' +
+            (imgUrl
+              ? '<img src="' + escA(imgUrl) + '" alt="' + escA(sc._title) + '">'
+              : '<span class="no-img">' + escH(sceneFallbackChar(sc)) + '</span>') +
+          '</span>' +
+          '<span class="scene-tile-body">' +
+            '<span class="scene-tile-title">' + escH(sc._title) + '</span>' +
+            (firstPlain ? '<span class="scene-tile-zh" lang="zh-Hans">' + escH(firstPlain) + '</span>' : '') +
+            '<span class="scene-tile-st">' + sceneStatusInline(sc, true) + '</span>' +
+          '</span>' +
+        '</button>';
       }).join('') + '</div>';
       return;
     }
     box.innerHTML = list.map(sc => {
       const firstPlain = sc.sentences && sc.sentences[0] && sc.sentences[0].plain ? sc.sentences[0].plain : '';
       const nLines = (sc.sentences || []).length;
-      return '<figure class="plate-figure" data-open-scene="' + escA(sc.id) + '" style="margin:0;cursor:pointer">' +
-        '<div class="plate-img-wrap">' +
-          (sc.image
-            ? '<img src="' + sc.image + '" alt="' + escA(sc._title) + '">'
-            : '<div class="no-img" style="height:100%;font-size:42px">' + escH(sceneFallbackChar(sc)) + '</div>') +
-        '</div>' +
-        '<figcaption class="plate-caption">' +
-          '<div class="plate-cap-head">' +
-            '<span class="plate-cap-title">' + escH(sc._title) + '</span>' +
+      const imgUrl = mediaUrl(sc.image);
+      return '<button type="button" class="scene-ledger-row" data-open-scene="' + escA(sc.id) + '">' +
+        '<span class="scene-ledger-thumb">' +
+          (imgUrl
+            ? '<img src="' + escA(imgUrl) + '" alt="' + escA(sc._title) + '">'
+            : '<span class="no-img">' + escH(sceneFallbackChar(sc)) + '</span>') +
+        '</span>' +
+        '<span class="scene-ledger-body">' +
+          '<span class="scene-ledger-head">' +
+            '<span class="scene-ledger-title">' + escH(sc._title) + '</span>' +
             sceneStatusInline(sc, true) +
-          '</div>' +
-          (firstPlain ? '<div class="plate-cap-zh" lang="zh-Hans">' + escH(firstPlain) + '</div>' : '') +
-          '<div class="plate-cap-meta">' + nLines + (nLines === 1 ? ' line' : ' lines') + ' · ' + escH(S().fmtDate(sc.createdAt)) + '</div>' +
-        '</figcaption>' +
-      '</figure>';
+          '</span>' +
+          (firstPlain ? '<span class="scene-ledger-zh" lang="zh-Hans">' + escH(firstPlain) + '</span>' : '') +
+          '<span class="scene-ledger-meta">' + nLines + (nLines === 1 ? ' line' : ' lines') + ' · ' + escH(S().fmtDate(sc.createdAt)) + '</span>' +
+        '</span>' +
+      '</button>';
     }).join('');
   }
 
@@ -638,7 +705,8 @@
     const hmm = (document.getElementById('sdHmmIn').value || '').trim();
     const notes = (document.getElementById('sdNotesIn').value || '').trim();
     const frontHint = !!(document.getElementById('sdFrontHintChk') && document.getElementById('sdFrontHintChk').checked);
-    const ctxMode = document.getElementById('sdContextSel') ? document.getElementById('sdContextSel').value : 'off';
+    const rawCtx = document.getElementById('sdContextSel') ? document.getElementById('sdContextSel').value : 'default';
+    const ctxMode = ['off', 'front', 'back'].includes(rawCtx) ? rawCtx : 'default';
     const localOnly = !!(document.getElementById('sdLocalChk') && document.getElementById('sdLocalChk').checked);
 
     if (!localOnly && !S().sceneHasAllClozes(scView)) {
@@ -652,20 +720,21 @@
       const prevMeaning = c.meaning || '';
       const prevHmm = c.hmm || '';
       const prevFh = !!c.sceneFrontHint;
-      const prevCtx = c.contextMode || 'off';
+      const prevCtx = ['off', 'front', 'back'].includes(c.contextMode) ? c.contextMode : 'default';
       const ankiChanged = (title !== prevMeaning) || (hmm !== prevHmm) || (frontHint !== prevFh) || (ctxMode !== prevCtx);
       c.meaning = title;
       c.hmm = hmm;
       c.sceneFrontHint = frontHint;
-      c.contextMode = ['off', 'front', 'back'].includes(ctxMode) ? ctxMode : 'off';
+      if (ctxMode === 'default') delete c.contextMode;
+      else c.contextMode = ctxMode;
       if (ankiChanged) {
         (c.sentences || []).forEach(s => {
-          if (prevFh && !s.frontHint && s.hint === prevMeaning) s.hint = '';
           if (s.hint) return;
           const cue = c.sceneFrontHint ? c.meaning : '';
-          const safeCue = cue.replace(/::/g, ':').replace(/[{}]/g, '');
+          const safeCue = cue.replace(/:{2,}/g, ':').replace(/[{}]/g, '');
           s.ankiCloze = (s.ankiCloze || '').replace(/\{\{c(\d+)::([^}]*?)\}\}/g, (_, n, body) => '{{c' + n + '::' + body.split('::')[0] + (safeCue ? '::' + safeCue : '') + '}}');
           s.maskedHtml = (s.maskedHtml || '').replace(/<span class="blank">.*?<\/span>/g, () => '<span class="blank">' + (cue ? '[ ' + escH(cue) + ' ]' : '[ ___ ]') + '</span>');
+          s.widgetTeaser = (s.ankiCloze || s.plain || '').replace(/\{\{c\d+::([^}]*?)\}\}/g, () => ' ' + (cue ? '[' + cue + ']' : '[ ___ ]') + ' ').trim();
         });
         c.exported = false;
       }
@@ -696,15 +765,17 @@
     const idx = cards.findIndex(x => x.id === sceneId);
     if (idx < 0) return;
     const sc = cards[idx];
+    const removedSentIds = (sc.sentences || []).map(s => s && s.id).filter(Boolean);
     const nSent = (sc.sentences || []).length;
     if (!confirm('Delete this scene and its ' + nSent + ' associated sentence(s)? This cannot be undone.')) return;
     cards.splice(idx, 1);
     if (!global.saveCards(cards)) return;
-    S().deleteSceneMeta(sceneId);
+    S().deleteSceneMeta(sceneId, removedSentIds);
     S().recordActivity('Deleted scene (' + nSent + ' sentences)');
     sdEditMode = false;
     back();
     if (typeof global.refreshUI === 'function') global.refreshUI();
+    if (typeof global.scheduleMediaGc === 'function') global.scheduleMediaGc();
     toastMsg('Scene deleted');
   }
 
@@ -769,9 +840,13 @@
 
   function onSdEditInput(val) {
     if (!sdEditSlot) return;
-    sdEditSlot.text = val;
-    sdEditSlot.clozedIdx = [];
-    sdEditSlot.clozeGroups = {};
+    if (typeof global.updateSlotTextPreservingClozes === 'function') {
+      global.updateSlotTextPreservingClozes(sdEditSlot, val);
+    } else {
+      sdEditSlot.text = val;
+      sdEditSlot.clozedIdx = [];
+      sdEditSlot.clozeGroups = {};
+    }
     if (!sdEditSlot.pinyinEdited) sdEditSlot.pinyin = global.autoPinyin(val);
     renderSdEditChips();
   }
@@ -848,6 +923,43 @@
     toastMsg(msg);
   }
 
+  function pruneDeletedSentenceFromCollections(sceneId, sentenceId) {
+    if (!sentenceId || !S()) return;
+    try {
+      if (typeof S().loadMeta === 'function' && typeof S().saveMeta === 'function') {
+        const meta = S().loadMeta();
+        if (meta && Array.isArray(meta.collections)) {
+          let changed = false;
+          meta.collections.forEach(col => {
+            if (!col || !Array.isArray(col.items)) return;
+            let colChanged = false;
+            col.items = col.items.filter(it => {
+              if (!it || it.type !== 'sentence' || it.id !== sentenceId) return true;
+              const keep = !!(it.sceneId && (!sceneId || it.sceneId !== sceneId));
+              if (!keep) colChanged = true;
+              return keep;
+            });
+            if (colChanged) {
+              col.updatedAt = Date.now();
+              changed = true;
+            }
+          });
+          if (changed) S().saveMeta(meta);
+          return;
+        }
+      }
+      if (typeof S().getCollections === 'function' && typeof S().removeCollectionItem === 'function') {
+        S().getCollections().forEach(col => {
+          if (col && Array.isArray(col.items) && col.items.some(it => it && it.type === 'sentence' && it.id === sentenceId && (!it.sceneId || (sceneId && it.sceneId === sceneId)))) {
+            if (!col.items.some(it => it && it.type === 'sentence' && it.id === sentenceId && it.sceneId && (!sceneId || it.sceneId !== sceneId))) {
+              S().removeCollectionItem(col.id, 'sentence', sentenceId);
+            }
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
   function deleteSdSentence(sceneId, sentenceId) {
     const cards = global.loadCards();
     const card = cards.find(x => x.id === sceneId);
@@ -858,6 +970,7 @@
     card.sentences.splice(sIdx, 1);
     card.exported = false;
     if (!global.saveCards(cards)) return;
+    pruneDeletedSentenceFromCollections(card.id, sentenceId);
     if (sdEditTarget && sdEditTarget.sceneId === sceneId && sdEditTarget.sentenceId === sentenceId) {
       sdEditTarget = null;
       sdEditSlot = null;
@@ -874,13 +987,13 @@
       global.renderBlankBarHtml(sdEditSlot, 'setSdEditActiveGroup', 'toggleSdEditCharMode', null) +
       '<div class="chips" id="sdEditChips"></div>' +
       '<div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:8px">' +
-        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (sdEditSlot.splitClozes ? 'checked ' : '') + 'onchange="window._sdToggleSplit(this.checked)"> Split clozes</label>' +
-        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (sdEditSlot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="window._sdToggleMerge(this.checked)"> Merge adjacent</label>' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;min-height:44px"><input type="checkbox" ' + (sdEditSlot.splitClozes ? 'checked ' : '') + 'onchange="window._sdToggleSplit(this.checked)"> Split clozes</label>' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;min-height:44px"><input type="checkbox" ' + (sdEditSlot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="window._sdToggleMerge(this.checked)"> Merge adjacent</label>' +
       '</div>' +
       '<div id="sdEditPreview"></div>' +
       '<input id="sdEditPy" type="text" placeholder="Pinyin" value="' + escA(sdEditSlot.pinyin) + '" oninput="window._sdSetPy(this.value)" style="margin-bottom:8px">' +
       '<input id="sdEditHint" type="text" placeholder="Line hint / meaning (optional)" value="' + escA(sdEditSlot.hint || '') + '" oninput="window._sdSetHint(this.value)" style="margin-bottom:8px">' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;margin-bottom:10px"><input type="checkbox" ' + (sdEditSlot.frontHint ? 'checked ' : '') + 'onchange="window._sdSetFh(this.checked)"> Show hint inside [ ___ ] on Front</label>' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;min-height:44px;margin-bottom:6px"><input type="checkbox" ' + (sdEditSlot.frontHint ? 'checked ' : '') + 'onchange="window._sdSetFh(this.checked)"> Show hint inside [ ___ ] on Front</label>' +
       '<div class="row-gap">' +
         '<button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="cancelSdEditSentence()">Cancel</button>' +
         '<button type="button" class="btn btn-primary btn-sm" style="flex:1" onclick="saveSdEditSentence()">' + (isNew ? 'Add Sentence' : 'Save Sentence') + '</button>' +
@@ -895,6 +1008,9 @@
     if (!sc) { hideDetailOverlays(); switchTab(activeTab, { skipHistory: true }); return; }
     const hasOrig = sc.backImage && sc.backImage !== sc.image;
     const shownImg = (sceneImgMode === 'original' && hasOrig) ? sc.backImage : sc.image;
+    const shownImgUrl = mediaUrl(shownImg);
+    const sdCtx = ['off', 'front', 'back'].includes(sc.contextMode) ? sc.contextMode : 'default';
+    const ctxLabel = sdCtx === 'front' ? 'Ctx: Front masked' : (sdCtx === 'back' ? 'Ctx: Back only' : (sdCtx === 'off' ? 'Ctx: Off' : 'Ctx: Default'));
     const firstPlain = sc.sentences && sc.sentences[0] ? sc.sentences[0].plain : '';
     const wordSet = new Set();
     (sc.sentences || []).forEach(s => {
@@ -906,26 +1022,34 @@
     const words = Array.from(wordSet);
     const ocrText = (sc.sentences || []).map(s => s.plain || '').filter(Boolean).join('\n');
 
-    const readingHtml =
+    const metaParts = [
+      (sc.sentences || []).length + ((sc.sentences || []).length === 1 ? ' line' : ' lines'),
+      words.length + (words.length === 1 ? ' word' : ' words'),
+      S().fmtDate(sc.createdAt),
+      ctxLabel
+    ];
+    if (sc.sceneFrontHint) metaParts.push('Front hint');
+
+    const titleBlockHtml =
       '<div class="sd-title-block">' +
         '<h2 class="sd-title">' + escH(sc._title || 'Untitled Scene') + '</h2>' +
         '<div class="sd-meta-line">' +
-          escH([(sc.sentences || []).length + ((sc.sentences || []).length === 1 ? ' line' : ' lines'), words.length + (words.length === 1 ? ' word' : ' words'), S().fmtDate(sc.createdAt)].join(' · ')) +
+          escH(metaParts.join(' · ')) +
         '</div>' +
         ((sc.meaning && sc.meaning !== sc._title) ? '<p style="font-size:0.875rem;color:var(--text-2);margin-top:6px;line-height:1.45">' + escH(sc.meaning) + '</p>' : '') +
         (sc.hmm ? '<div class="memory-cue"><strong>Memory cue:</strong> ' + escH(sc.hmm) + '</div>' : '') +
         (sc._notes ? '<p style="font-size:0.8125rem;color:var(--muted);margin-top:8px;line-height:1.45"><strong style="color:var(--text-2);font-weight:600">Note:</strong> ' + escH(sc._notes) + '</p>' : '') +
-      '</div>' +
+      '</div>';
 
-      '<section class="ed-section" style="padding:14px var(--pad-x) 4px">' +
-        '<div class="ed-head" style="padding-bottom:6px">' +
+    const readingHtml =
+      '<section class="ed-section sd-section-pad">' +
+        '<div class="ed-head sd-ed-head">' +
           '<h3 class="ed-title">Dialogue (' + (sc.sentences || []).length + ')</h3>' +
           '<button type="button" class="text-link-muted" id="sdHideTargetsBtn">' +
             ico(sdHideTargets ? 'eye' : 'eyeOff', 14) + '<span>' + (sdHideTargets ? 'Show targets' : 'Hide targets') + '</span>' +
           '</button>' +
         '</div>' +
         (sc.sentences || []).map((s, idx) => {
-          const sid = s.id || (sc.id + '_s' + idx);
           const tWords = S().extractSentenceWords(s);
           return '<div class="dialogue-row">' +
             '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
@@ -955,20 +1079,20 @@
       '</section>' +
 
       (words.length
-        ? '<section class="ed-section" style="padding:14px var(--pad-x) 8px">' +
-            '<div class="ed-head" style="padding-bottom:6px">' +
+        ? '<section class="ed-section" style="padding:12px var(--pad-x) 8px">' +
+            '<div class="ed-head" style="padding:0 0 6px">' +
               '<h3 class="ed-title">Words in this scene (' + words.length + ')</h3>' +
             '</div>' +
             words.map(hw => {
               const wObj = wordMap.get(hw);
-              return '<div class="sent-row" data-open-word="' + escA(hw) + '" style="display:flex;justify-content:space-between;align-items:baseline;gap:10px">' +
-                '<div style="min-width:0;flex:1">' +
+              return '<button type="button" class="sent-row row-btn-plain sd-word-row" data-open-word="' + escA(hw) + '">' +
+                '<span style="min-width:0;flex:1">' +
                   '<span lang="zh-Hans" style="font-family:var(--font-hanzi-serif);font-size:1.1875rem;font-weight:700;color:var(--text)">' + escH(hw) + '</span>' +
                   ((wObj && wObj.pinyinHtml) ? ' <span style="font-size:0.8125rem;margin-left:6px">' + wObj.pinyinHtml + '</span>' : '') +
-                  ((wObj && wObj.meaning) ? '<div class="mini" style="margin-top:2px">' + escH(wObj.meaning) + '</div>' : '') +
-                '</div>' +
+                  ((wObj && wObj.meaning) ? '<span class="mini" style="display:block;margin-top:2px">' + escH(wObj.meaning) + '</span>' : '') +
+                '</span>' +
                 (wObj ? '<span class="mini" style="font-variant-numeric:tabular-nums;flex-shrink:0">' + wObj.encounterCount + '×</span>' : '') +
-              '</div>';
+              '</button>';
             }).join('') +
           '</section>'
         : '') +
@@ -982,7 +1106,7 @@
       '<div class="edit-panel">' +
         '<div class="edit-panel-head">' +
           '<span style="font-size:0.8125rem;font-weight:700;color:var(--text)">Editing scene</span>' +
-          (sc.image ? '<button type="button" class="btn btn-ghost btn-xs" onclick="editSceneImage(\'' + escA(sc.id) + '\')">' + ico('edit', 13) + '<span>Edit Image</span></button>' : '') +
+          (sc.image ? '<button type="button" class="btn btn-ghost btn-xs" data-sd-action="edit-img">' + ico('edit', 13) + '<span>Edit Image</span></button>' : '') +
         '</div>' +
 
         '<div style="margin-bottom:14px">' +
@@ -993,18 +1117,22 @@
           '<label for="sdNotesIn" class="mini" style="display:block;margin-bottom:4px;font-weight:600">Personal Notes</label>' +
           '<textarea id="sdNotesIn" rows="3" placeholder="Game/episode context, notes..." style="margin-bottom:10px">' + escH(sc._notes) + '</textarea>' +
           '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
-            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);cursor:pointer"><input id="sdFrontHintChk" type="checkbox"' + (sc.sceneFrontHint ? ' checked' : '') + '> Meaning in [ ___ ] on Front</label>' +
+            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);cursor:pointer;min-height:44px"><input id="sdFrontHintChk" type="checkbox"' + (sc.sceneFrontHint ? ' checked' : '') + '> Meaning in [ ___ ] on Front</label>' +
             '<select id="sdContextSel" style="width:auto;font-size:12px;padding:6px 26px 6px 8px">' +
-              '<option value="off"' + ((sc.contextMode || 'off') === 'off' ? ' selected' : '') + '>Context: Off</option>' +
-              '<option value="front"' + (sc.contextMode === 'front' ? ' selected' : '') + '>Context: Front masked</option>' +
-              '<option value="back"' + (sc.contextMode === 'back' ? ' selected' : '') + '>Context: Back only</option>' +
+              '<option value="default"' + (sdCtx === 'default' ? ' selected' : '') + '>Context: Use export setting</option>' +
+              '<option value="off"' + (sdCtx === 'off' ? ' selected' : '') + '>Context: Off</option>' +
+              '<option value="front"' + (sdCtx === 'front' ? ' selected' : '') + '>Context: Front masked</option>' +
+              '<option value="back"' + (sdCtx === 'back' ? ' selected' : '') + '>Context: Back only</option>' +
             '</select>' +
           '</div>' +
           '<label class="toggle-row" style="padding:6px 0"><span>Local only (skip Anki export)</span><input id="sdLocalChk" type="checkbox" style="width:18px;height:18px"' + (sc._localOnly ? ' checked' : '') + '></label>' +
           '<div class="row-gap" style="margin-top:10px;flex-wrap:wrap">' +
-            '<button type="button" class="btn btn-primary btn-sm" style="flex:1" onclick="saveSceneMetaDetail(\'' + escA(sc.id) + '\')">Save Changes</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" onclick="toggleArchiveScene(\'' + escA(sc.id) + '\')">' + (sc._archived ? 'Unarchive' : 'Archive') + '</button>' +
-            '<button type="button" class="btn btn-danger btn-sm" onclick="deleteSceneSafe(\'' + escA(sc.id) + '\')">Delete</button>' +
+            '<button type="button" class="btn btn-primary btn-sm" style="flex:1" data-sd-action="save-meta">Save Changes</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-sd-action="toggle-archive">' + (sc._archived ? 'Unarchive' : 'Archive') + '</button>' +
+          '</div>' +
+          '<div class="danger-zone">' +
+            '<span class="mini">Permanently remove scene</span>' +
+            '<button type="button" class="btn btn-danger btn-sm btn-split-danger" data-sd-action="delete-scene">Delete</button>' +
           '</div>' +
         '</div>' +
 
@@ -1024,7 +1152,7 @@
               '<div class="mini" style="margin-top:2px">' + (tWords.length ? 'Target: ' + escH(tWords.join(', ')) : 'No cloze yet') + (s.hint ? ' · ' + escH(s.hint) : '') + '</div>' +
               '<div class="row-gap" style="margin-top:6px">' +
                 '<button type="button" class="btn btn-ghost btn-xs" data-sd-edit="' + escA(sid) + '">Edit line</button>' +
-                ((sc.sentences || []).length > 1 ? '<button type="button" class="btn btn-danger btn-xs" data-sd-del="' + escA(sid) + '">Delete</button>' : '') +
+                ((sc.sentences || []).length > 1 ? '<button type="button" class="btn btn-danger btn-xs btn-split-danger" data-sd-del="' + escA(sid) + '">Delete</button>' : '') +
               '</div>' +
             '</div>';
           }).join('') +
@@ -1034,29 +1162,36 @@
 
     ov.innerHTML =
       '<div class="overlay-head">' +
-        '<button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0;border-color:transparent;background:transparent;box-shadow:none;padding-left:2px" onclick="window._handleAndroidBack()">' + ico('back', 16) + '<span>Scenes</span></button>' +
+        '<button type="button" class="btn btn-ghost btn-sm overlay-back-btn" onclick="window._handleAndroidBack()">' + ico('back', 16) + '<span>Scenes</span></button>' +
         '<div style="flex:1;min-width:0"></div>' +
         '<div style="display:flex;gap:4px;flex-shrink:0;align-items:center">' +
           (firstPlain ? '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="border-color:transparent" data-speak="' + escA(firstPlain) + '" aria-label="Speak first sentence">' + ico('volume', 17) + '</button>' : '') +
           '<button type="button" id="sdEditToggleBtn" class="btn btn-edit btn-sm" aria-pressed="' + sdEditMode + '">' + (sdEditMode ? 'Done' : 'Edit') + '</button>' +
         '</div>' +
       '</div>' +
-      '<div style="max-width:var(--max-w);margin:0 auto">' +
-        '<div class="sd-hero-photo">' +
-          (shownImg
-            ? '<img src="' + shownImg + '" alt="' + escA(sc._title) + '">'
-            : '<div class="no-img" style="width:100%;height:100%;font-size:52px">' + escH(sceneFallbackChar(sc)) + '</div>') +
+      '<div class="sd-wrap">' +
+        '<div class="sd-layout">' +
+          '<div class="sd-left-col">' +
+            '<div class="sd-hero-photo">' +
+              (shownImgUrl
+                ? '<img src="' + escA(shownImgUrl) + '" alt="' + escA(sc._title) + '">'
+                : '<div class="no-img" style="width:100%;height:100%;font-size:52px">' + escH(sceneFallbackChar(sc)) + '</div>') +
+            '</div>' +
+            '<div class="sd-photo-bar">' +
+              (hasOrig
+                ? '<div class="seg-inline" role="group" aria-label="Image subtitle mode">' +
+                    '<button type="button" class="' + (sceneImgMode === 'original' ? 'active' : '') + '" data-sd-img-mode="original">Original</button>' +
+                    '<button type="button" class="' + (sceneImgMode === 'masked' ? 'active' : '') + '" data-sd-img-mode="masked">Masked</button>' +
+                  '</div>'
+                : '<span class="mini">' + escH(S().fmtDate(sc.createdAt)) + '</span>') +
+              sceneStatusInline(sc, false) +
+            '</div>' +
+            (sdEditMode ? '' : titleBlockHtml) +
+          '</div>' +
+          '<div class="sd-right-col">' +
+            (sdEditMode ? editHtml : readingHtml) +
+          '</div>' +
         '</div>' +
-        '<div class="sd-photo-bar">' +
-          (hasOrig
-            ? '<div class="seg-inline" role="group" aria-label="Image subtitle mode">' +
-                '<button type="button" class="' + (sceneImgMode === 'original' ? 'active' : '') + '" onclick="toggleSceneImgMode(\'original\')">Original</button>' +
-                '<button type="button" class="' + (sceneImgMode === 'masked' ? 'active' : '') + '" onclick="toggleSceneImgMode(\'masked\')">Masked</button>' +
-              '</div>'
-            : '<span class="mini">' + escH(S().fmtDate(sc.createdAt)) + '</span>') +
-          sceneStatusInline(sc, false) +
-        '</div>' +
-        (sdEditMode ? editHtml : readingHtml) +
       '</div>';
 
     if (sdEditMode && sdEditTarget && sdEditSlot) renderSdEditChips();
@@ -1071,6 +1206,17 @@
       if (!activeSceneId) return;
       if (e.target.closest('#sdEditToggleBtn')) { toggleSdEditMode(); return; }
       if (e.target.closest('#sdHideTargetsBtn')) { toggleSdHideTargets(); return; }
+      const imgModeBtn = e.target.closest('[data-sd-img-mode]');
+      if (imgModeBtn) { toggleSceneImgMode(imgModeBtn.getAttribute('data-sd-img-mode')); return; }
+      const actBtn = e.target.closest('[data-sd-action]');
+      if (actBtn) {
+        const act = actBtn.getAttribute('data-sd-action');
+        if (act === 'edit-img') editSceneImage(activeSceneId);
+        else if (act === 'save-meta') saveSceneMetaDetail(activeSceneId);
+        else if (act === 'toggle-archive') toggleArchiveScene(activeSceneId);
+        else if (act === 'delete-scene') deleteSceneSafe(activeSceneId);
+        return;
+      }
       const addBtn = e.target.closest('[data-sd-add]');
       if (addBtn) { startSdAddSentence(activeSceneId); return; }
       const editBtn = e.target.closest('[data-sd-edit]');
@@ -1081,6 +1227,11 @@
   }
 
   // ===== SENTENCES (PERSISTENT SEARCH INPUT) =====
+  function syncSentsSearchClearBtn() {
+    const clr = document.getElementById('sentsSearchClear');
+    if (clr) clr.hidden = !(tabState.sentences.query && tabState.sentences.query.length > 0);
+  }
+
   let sentsBound = false;
   function bindSentsTabOnce(el) {
     if (sentsBound || !el) return;
@@ -1089,6 +1240,17 @@
       if (e.target && e.target.id === 'sentsSearchIn') {
         tabState.sentences.query = e.target.value;
         tabState.sentences.focusSentenceId = '';
+        syncSentsSearchClearBtn();
+        renderSentencesListOnly();
+      }
+    });
+    el.addEventListener('click', e => {
+      if (e.target.closest('#sentsSearchClear')) {
+        tabState.sentences.query = '';
+        tabState.sentences.focusSentenceId = '';
+        const inp = document.getElementById('sentsSearchIn');
+        if (inp) { inp.value = ''; inp.focus(); }
+        syncSentsSearchClearBtn();
         renderSentencesListOnly();
       }
     });
@@ -1102,20 +1264,22 @@
     const existingInput = document.getElementById('sentsSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="toolbar-open" style="padding:12px var(--pad-x) 10px;border-bottom:1px solid var(--line)">' +
-          '<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">' +
+        '<div class="toolbar-open ledger-sticky sents-toolbar">' +
+          '<div class="sents-toolbar-head">' +
             '<span class="ed-title">Sentences</span>' +
             '<span id="sentsCountLbl" class="mini" style="font-variant-numeric:tabular-nums">0</span>' +
           '</div>' +
           '<div class="search-field">' +
             '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
             '<input id="sentsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Filter Hanzi, Pinyin, word, scene...">' +
+            '<button type="button" id="sentsSearchClear" class="search-clear" aria-label="Clear sentence search"' + (st.query ? '' : ' hidden') + '>' + ico('close', 14) + '</button>' +
           '</div>' +
         '</div>' +
-        '<div id="sentsResultsBox" style="padding:0 var(--pad-x)"></div>';
+        '<div id="sentsResultsBox"></div>';
     } else if (document.activeElement !== existingInput && existingInput.value !== (st.query || '')) {
       existingInput.value = st.query || '';
     }
+    syncSentsSearchClearBtn();
     renderSentencesListOnly();
   }
 
@@ -1134,14 +1298,15 @@
     const lbl = document.getElementById('sentsCountLbl');
     if (lbl) lbl.textContent = all.length + (all.length === 1 ? ' line' : ' lines');
     if (!all.length) {
-      box.innerHTML = '<div class="mini" style="padding:24px 0;text-align:center">No matching sentences yet.</div>';
+      box.innerHTML = '<div class="mini" style="padding:24px var(--pad-x);text-align:center">No matching sentences yet.</div>';
       return;
     }
-    box.innerHTML = all.map(s =>
-      '<div class="dialogue-row" style="' + (st.focusSentenceId === s.sentenceId ? 'box-shadow:inset 2px 0 0 var(--primary);padding-left:10px;' : '') + '">' +
+    box.innerHTML = all.map(s => {
+      const isFocused = st.focusSentenceId === s.sentenceId && (!st.focusSceneId || st.focusSceneId === s.sceneId);
+      return '<div class="dialogue-row' + (isFocused ? ' is-focused' : '') + '" data-sentence-id="' + escA(s.sentenceId) + '" data-scene-id="' + escA(s.sceneId) + '">' +
         '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
           '<div style="flex:1;min-width:0">' +
-            '<div class="dialogue-zh" lang="zh-Hans" data-open-scene="' + escA(s.sceneId) + '" style="cursor:pointer">' + escH(s.plain) + '</div>' +
+            '<button type="button" class="dialogue-zh row-btn-plain" lang="zh-Hans" data-open-scene="' + escA(s.sceneId) + '">' + escH(s.plain) + '</button>' +
             (s.pinyinHtml ? '<div class="dialogue-py">' + s.pinyinHtml + '</div>' : '') +
             (s.hint ? '<div class="dialogue-hint">' + escH(s.hint) + '</div>' : '') +
           '</div>' +
@@ -1153,48 +1318,450 @@
           '</div>' +
           '<button type="button" class="text-link-muted" data-open-scene="' + escA(s.sceneId) + '">' + escH(s.sceneTitle) + ' ' + ico('arrowRight', 12) + '</button>' +
         '</div>' +
-      '</div>'
-    ).join('');
+      '</div>';
+    }).join('');
   }
 
   // ===== COLLECTIONS =====
+  let collectionsBound = false;
+
+  function openCollection(colId, opts) {
+    opts = opts || {};
+    const id = typeof colId === 'string' ? colId.trim() : '';
+    const col = id ? S().getCollectionById(id) : null;
+    if (!col) { toastMsg('Collection not found'); return; }
+    closeGlobalSearch();
+    if (activeTab === 'collections' && tabState.collections.activeCollectionId === col.id) return;
+    if (!opts.skipHistory) pushCurrentView();
+    tabState.collections.activeCollectionId = col.id;
+    tabState.collections.renaming = false;
+    tabState.collections.addQuery = '';
+    tabState.collections.showCreate = false;
+    switchTab('collections', { skipHistory: true, resetScroll: true });
+  }
+
+  function getCollectionCounts(col) {
+    const items = (col && Array.isArray(col.items)) ? col.items : [];
+    const seenWords = new Set();
+    let otherCount = 0;
+    items.forEach(it => {
+      if (!it || !it.id) return;
+      if (it.type === 'word') {
+        const hw = S().resolveHeadword(it.id);
+        if (hw) seenWords.add(hw);
+      } else {
+        otherCount++;
+      }
+    });
+    const wordCount = seenWords.size;
+    return { wordCount: wordCount, otherCount: otherCount, total: wordCount + otherCount };
+  }
+
+  function countCollectionItems(col) {
+    return getCollectionCounts(col).total;
+  }
+
+  function formatCollectionMeta(col) {
+    const c = getCollectionCounts(col);
+    if (c.otherCount > 0) return c.wordCount + (c.wordCount === 1 ? ' word' : ' words') + ' · ' + c.total + ' total';
+    return c.wordCount + (c.wordCount === 1 ? ' word' : ' words');
+  }
+
+  function buildCollectionItemSets(col) {
+    const wordSet = new Set();
+    (col.items || []).forEach(it => {
+      if (it && it.type === 'word') wordSet.add(S().resolveHeadword(it.id));
+    });
+    return wordSet;
+  }
+
+  function renderCollectionAddWordResults(col) {
+    const listEl = document.getElementById('colAddWordList');
+    if (!listEl || !col) return;
+    const q = (tabState.collections.addQuery || '').trim();
+    if (!q) {
+      listEl.innerHTML = '<div class="mini col-add-hint">Type Hanzi, Pinyin, or meaning to add words.</div>';
+      return;
+    }
+    const qLower = q.toLowerCase();
+    const existing = buildCollectionItemSets(col);
+    const matches = S().getWordsIndex({ includeArchived: true }).filter(w => {
+      if (existing.has(w.headword)) return false;
+      return w.headword.toLowerCase().includes(qLower)
+        || (w.aliases || []).some(a => a.toLowerCase().includes(qLower))
+        || (w.meaning || '').toLowerCase().includes(qLower)
+        || (w.notes || '').toLowerCase().includes(qLower)
+        || S().matchesPinyinQuery(w.pinyinSearch, q);
+    }).slice(0, 6);
+    if (!matches.length) {
+      listEl.innerHTML = '<div class="mini col-add-hint">No unadded matching words.</div>';
+      return;
+    }
+    listEl.innerHTML = matches.map(w =>
+      '<button type="button" class="sent-row col-row-btn col-add-row" data-col-add-word="' + escA(w.headword) + '">' +
+        '<span class="col-item-main">' +
+          '<span class="col-item-head">' +
+            '<span class="col-item-zh" lang="zh-Hans">' + escH(w.headword) + '</span>' +
+            (w.pinyin ? '<span class="mini col-item-py">' + escH(w.pinyin) + '</span>' : '') +
+          '</span>' +
+          (w.meaning ? '<span class="mini col-item-sub">' + escH(w.meaning) + '</span>' : '') +
+        '</span>' +
+        '<span class="col-add-cta">' + ico('plus', 13) + '<span>Add</span></span>' +
+      '</button>'
+    ).join('');
+  }
+
+  function renderCollectionItemsBox(col) {
+    const box = document.getElementById('colItemsBox');
+    const metaLbl = document.getElementById('colMetaLbl');
+    if (metaLbl && col) metaLbl.textContent = formatCollectionMeta(col);
+    if (!box || !col) return;
+    const rawItems = Array.isArray(col.items) ? col.items : [];
+    const wordMap = new Map();
+    S().getWordsIndex({ includeArchived: true }).forEach(w => wordMap.set(w.headword, w));
+    const sceneMap = new Map();
+    S().getScenes().forEach(s => sceneMap.set(s.id, s));
+    const sentMap = new Map();
+    const sentBareMap = new Map();
+    S().getAllSentences().forEach(s => {
+      sentMap.set(s.sceneId + ':' + s.sentenceId, s);
+      if (!sentBareMap.has(s.sentenceId)) sentBareMap.set(s.sentenceId, s);
+    });
+
+    const seenWords = new Set();
+    const rows = [];
+    rawItems.forEach(it => {
+      if (!it || !it.id) return;
+      if (it.type === 'word') {
+        const hw = S().resolveHeadword(it.id);
+        if (!hw || seenWords.has(hw)) return;
+        seenWords.add(hw);
+        const w = wordMap.get(hw);
+        const safeStatus = (w && S().WORD_STATUSES.includes(w.status)) ? w.status : 'new';
+        const statusLbl = (S().WORD_STATUS_LABELS && Object.prototype.hasOwnProperty.call(S().WORD_STATUS_LABELS, safeStatus)) ? S().WORD_STATUS_LABELS[safeStatus] : 'New';
+        rows.push(
+          '<div class="col-item-row">' +
+            '<button type="button" class="col-item-open" data-open-word="' + escA(hw) + '">' +
+              '<span class="col-item-head">' +
+                '<span class="col-item-zh" lang="zh-Hans">' + escH(hw) + '</span>' +
+                (w && w.pinyinHtml ? '<span class="col-item-py">' + w.pinyinHtml + '</span>' : (w && w.pinyin ? '<span class="mini col-item-py">' + escH(w.pinyin) + '</span>' : '')) +
+              '</span>' +
+              (w && w.meaning ? '<span class="col-item-sub">' + escH(w.meaning) + '</span>' : '<span class="mini col-item-sub">Word</span>') +
+            '</button>' +
+            '<span class="col-item-side">' +
+              (w ? '<span class="word-row-status status-text--' + safeStatus + '"><span class="status-mark status-mark--' + safeStatus + '" aria-hidden="true"></span><span>' + escH(statusLbl) + '</span></span>' : '') +
+              '<button type="button" class="btn btn-ghost btn-icon btn-sm col-remove-btn" data-col-remove-type="word" data-col-remove-id="' + escA(hw) + '" aria-label="Remove ' + escA(hw) + ' from collection">' + ico('close', 14) + '</button>' +
+            '</span>' +
+          '</div>'
+        );
+      } else if (it.type === 'scene') {
+        const sc = sceneMap.get(it.id);
+        rows.push(
+          '<div class="col-item-row">' +
+            (sc
+              ? '<button type="button" class="col-item-open" data-open-scene="' + escA(sc.id) + '">' +
+                  '<span class="col-item-title">' + escH(sc._title) + '</span>' +
+                  '<span class="col-item-sub">' + sceneStatusInline(sc, true) + '</span>' +
+                '</button>'
+              : '<div class="col-item-open col-item-missing">' +
+                  '<span class="col-item-title">Scene (' + escH(it.id) + ')</span>' +
+                  '<span class="mini col-item-sub">No longer in library</span>' +
+                '</div>') +
+            '<button type="button" class="btn btn-ghost btn-icon btn-sm col-remove-btn" data-col-remove-type="scene" data-col-remove-id="' + escA(it.id) + '" aria-label="Remove scene from collection">' + ico('close', 14) + '</button>' +
+          '</div>'
+        );
+      } else if (it.type === 'sentence') {
+        const s = (it.sceneId && sentMap.get(it.sceneId + ':' + it.id)) || sentBareMap.get(it.id);
+        rows.push(
+          '<div class="col-item-row">' +
+            (s
+              ? '<button type="button" class="col-item-open" data-go-sentence="' + escA(s.sentenceId) + '" data-go-scene="' + escA(s.sceneId) + '">' +
+                  '<span class="col-item-zh" lang="zh-Hans">' + escH(s.plain) + '</span>' +
+                  '<span class="mini col-item-sub">' + escH(s.sceneTitle) + (s.archived ? ' · Archived' : '') + '</span>' +
+                '</button>'
+              : '<div class="col-item-open col-item-missing">' +
+                  '<span class="col-item-title">Sentence (' + escH(it.id) + ')</span>' +
+                  '<span class="mini col-item-sub">No longer in library</span>' +
+                '</div>') +
+            '<button type="button" class="btn btn-ghost btn-icon btn-sm col-remove-btn" data-col-remove-type="sentence" data-col-remove-id="' + escA(it.id) + '" aria-label="Remove sentence from collection">' + ico('close', 14) + '</button>' +
+          '</div>'
+        );
+      }
+    });
+
+    if (!rows.length) {
+      box.innerHTML = '<div class="mini col-empty">No items in this collection yet. Search above to add words, or assign them from Word Detail.</div>';
+      return;
+    }
+    box.innerHTML = rows.join('');
+  }
+
+  function submitCreateCollection() {
+    const inp = document.getElementById('colCreateIn');
+    const raw = inp ? inp.value : '';
+    const clean = Array.from(raw.trim()).slice(0, 120).join('').trim();
+    if (!clean) { toastMsg('Enter a collection name'); return; }
+    const existed = S().getCollections().some(c => c.name.toLowerCase() === clean.toLowerCase());
+    const col = S().createCollection(clean);
+    if (!col) { toastMsg('Could not create collection'); return; }
+    tabState.collections.showCreate = false;
+    toastMsg(existed ? 'Opened existing collection' : 'Created collection');
+    openCollection(col.id);
+  }
+
+  function submitRenameCollection() {
+    const colId = tabState.collections.activeCollectionId;
+    const inp = document.getElementById('colRenameIn');
+    const val = inp ? inp.value : '';
+    const res = S().renameCollection(colId, val);
+    if (!res || !res.ok) {
+      toastMsg((res && res.error) ? res.error : 'Could not rename collection');
+      return;
+    }
+    tabState.collections.renaming = false;
+    toastMsg('Renamed collection');
+    renderCollections();
+  }
+
+  function popTrailingCollectionsList() {
+    let poppedScroll = null;
+    while (navStack.length) {
+      const top = navStack[navStack.length - 1];
+      if (top && top.type === 'tab' && top.tab === 'collections' && !top.collectionId) {
+        navStack.pop();
+        if (typeof top.scrollTop === 'number' && Number.isFinite(top.scrollTop)) {
+          poppedScroll = Math.max(0, top.scrollTop);
+        }
+      } else {
+        break;
+      }
+    }
+    return poppedScroll;
+  }
+
+  function bindCollectionsTabOnce(el) {
+    if (collectionsBound) return;
+    collectionsBound = true;
+    el.addEventListener('click', e => {
+      if (e.target.closest('[data-col-toggle-create]')) {
+        tabState.collections.showCreate = !tabState.collections.showCreate;
+        renderCollections();
+        if (tabState.collections.showCreate) {
+          const inp = document.getElementById('colCreateIn');
+          if (inp) inp.focus();
+        }
+        return;
+      }
+      if (e.target.closest('[data-col-create-submit]')) {
+        submitCreateCollection();
+        return;
+      }
+      if (e.target.closest('[data-col-back]')) {
+        const poppedScroll = popTrailingCollectionsList();
+        tabState.collections.activeCollectionId = null;
+        tabState.collections.renaming = false;
+        tabState.collections.addQuery = '';
+        renderCollections();
+        if (poppedScroll !== null) {
+          tabState.collections.scrollTop = poppedScroll;
+          restoreScrollY(poppedScroll);
+        }
+        return;
+      }
+      if (e.target.closest('[data-col-rename]')) {
+        tabState.collections.renaming = true;
+        renderCollections();
+        const inp = document.getElementById('colRenameIn');
+        if (inp) { inp.focus(); if (inp.select) inp.select(); }
+        return;
+      }
+      if (e.target.closest('[data-col-rename-cancel]')) {
+        tabState.collections.renaming = false;
+        renderCollections();
+        return;
+      }
+      if (e.target.closest('[data-col-rename-save]')) {
+        submitRenameCollection();
+        return;
+      }
+      if (e.target.closest('[data-col-delete]')) {
+        const col = S().getCollectionById(tabState.collections.activeCollectionId);
+        if (!col) return;
+        const ok = global.confirm('Delete collection "' + col.name + '"? The ' + countCollectionItems(col) + ' item(s) inside will stay in your library.');
+        if (!ok) return;
+        const res = S().deleteCollection(col.id);
+        if (!res || !res.ok) { toastMsg((res && res.error) ? res.error : 'Could not delete collection'); return; }
+        const poppedScroll = popTrailingCollectionsList();
+        tabState.collections.activeCollectionId = null;
+        tabState.collections.renaming = false;
+        tabState.collections.addQuery = '';
+        toastMsg('Deleted collection');
+        renderCollections();
+        if (poppedScroll !== null) {
+          tabState.collections.scrollTop = poppedScroll;
+          restoreScrollY(poppedScroll);
+        }
+        if (typeof global.refreshUI === 'function') global.refreshUI();
+        return;
+      }
+      const addBtn = e.target.closest('[data-col-add-word]');
+      if (addBtn) {
+        e.stopPropagation();
+        const col = S().getCollectionById(tabState.collections.activeCollectionId);
+        if (!col) return;
+        const hw = addBtn.getAttribute('data-col-add-word') || '';
+        const existing = buildCollectionItemSets(col);
+        if (!hw || existing.has(S().resolveHeadword(hw))) return;
+        let added = false;
+        if (typeof S().toggleCollectionItemResult === 'function') {
+          const r = S().toggleCollectionItemResult(col.id, 'word', hw);
+          added = !!(r && r.ok && r.added);
+        } else {
+          added = !!S().toggleCollectionItem(col.id, 'word', hw);
+        }
+        if (added) {
+          toastMsg('Added to collection');
+          const fresh = S().getCollectionById(col.id);
+          if (fresh) {
+            renderCollectionItemsBox(fresh);
+            renderCollectionAddWordResults(fresh);
+          }
+        }
+        return;
+      }
+      const rmBtn = e.target.closest('[data-col-remove-type]');
+      if (rmBtn) {
+        e.stopPropagation();
+        const col = S().getCollectionById(tabState.collections.activeCollectionId);
+        if (!col) return;
+        const type = rmBtn.getAttribute('data-col-remove-type') || '';
+        const rawId = rmBtn.getAttribute('data-col-remove-id') || '';
+        const res = S().removeCollectionItem(col.id, type, rawId);
+        if (!res || !res.ok) { toastMsg((res && res.error) ? res.error : 'Could not remove item'); return; }
+        toastMsg('Removed from collection');
+        const fresh = S().getCollectionById(col.id);
+        if (fresh) {
+          renderCollectionItemsBox(fresh);
+          renderCollectionAddWordResults(fresh);
+        }
+      }
+    });
+    el.addEventListener('input', e => {
+      if (e.target && e.target.id === 'colAddWordIn') {
+        tabState.collections.addQuery = e.target.value;
+        const col = S().getCollectionById(tabState.collections.activeCollectionId);
+        if (col) renderCollectionAddWordResults(col);
+      }
+    });
+    el.addEventListener('keydown', e => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.target && e.target.id === 'colCreateIn' && e.key === 'Enter') {
+        e.preventDefault();
+        submitCreateCollection();
+      } else if (e.target && e.target.id === 'colRenameIn' && e.key === 'Enter') {
+        e.preventDefault();
+        submitRenameCollection();
+      } else if (e.target && e.target.id === 'colRenameIn' && e.key === 'Escape') {
+        e.preventDefault();
+        tabState.collections.renaming = false;
+        renderCollections();
+      }
+    });
+  }
+
   function renderCollections() {
     const el = document.getElementById('tab-collections');
     if (!el) return;
+    bindCollectionsTabOnce(el);
+    const st = tabState.collections;
+
+    if (st.activeCollectionId) {
+      const col = S().getCollectionById(st.activeCollectionId);
+      if (col) {
+        el.innerHTML =
+          '<section class="ed-section col-detail-head ledger-sticky">' +
+            '<button type="button" class="text-link-muted col-back-link" data-col-back>' + ico('back', 15) + '<span>Collections</span></button>' +
+            '<div class="col-detail-title-row">' +
+              '<div style="min-width:0;flex:1">' +
+                '<h2 class="col-detail-title">' + escH(col.name) + '</h2>' +
+                '<div id="colMetaLbl" class="mini col-detail-meta">' + escH(formatCollectionMeta(col)) + '</div>' +
+              '</div>' +
+              '<div class="col-detail-acts">' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-col-rename>' + ico('edit', 13) + '<span>Rename</span></button>' +
+                '<button type="button" class="btn btn-danger btn-xs btn-split-danger" data-col-delete>' + ico('trash', 13) + '<span>Delete</span></button>' +
+              '</div>' +
+            '</div>' +
+            (st.renaming
+              ? '<div class="col-inline-form">' +
+                  '<input id="colRenameIn" type="text" maxlength="120" value="' + escA(col.name) + '" placeholder="Collection name">' +
+                  '<button type="button" class="btn btn-primary btn-sm" data-col-rename-save>Save</button>' +
+                  '<button type="button" class="btn btn-ghost btn-sm" data-col-rename-cancel>Cancel</button>' +
+                '</div>'
+              : '') +
+          '</section>' +
+          '<section class="ed-section col-add-wrap">' +
+            '<div class="search-field">' +
+              '<span class="search-ico" aria-hidden="true">' + ico('search', 14) + '</span>' +
+              '<input id="colAddWordIn" type="search" placeholder="Add a word (Hanzi, Pinyin, meaning)..." value="' + escA(st.addQuery || '') + '">' +
+            '</div>' +
+            '<div id="colAddWordList"></div>' +
+          '</section>' +
+          '<section class="ed-section col-items-section">' +
+            '<div id="colItemsBox"></div>' +
+          '</section>';
+        renderCollectionAddWordResults(col);
+        renderCollectionItemsBox(col);
+        return;
+      }
+      st.activeCollectionId = null;
+      st.renaming = false;
+      st.addQuery = '';
+    }
+
     const scenes = S().getScenes();
     const ready = scenes.filter(s => !s._archived && !s.exported && !s._localOnly).length;
     const local = scenes.filter(s => !s._archived && s._localOnly).length;
     const arch = scenes.filter(s => s._archived).length;
     const cols = S().getCollections();
     el.innerHTML =
-      '<section class="ed-section" style="padding:16px var(--pad-x) 4px">' +
-        '<div class="ed-head" style="padding-bottom:6px"><h2 class="ed-title">Library buckets</h2></div>' +
-        '<div class="sent-row" onclick="openScenesWithFilter(\'new\')" style="display:flex;justify-content:space-between;align-items:center">' +
+      '<section class="ed-section" style="padding:14px var(--pad-x) 4px">' +
+        '<div class="ed-head" style="padding:0 0 6px"><h2 class="ed-title">Library buckets</h2></div>' +
+        '<button type="button" class="sent-row col-row-btn" onclick="openScenesWithFilter(\'new\')">' +
           '<span class="status-inline"><span class="status-sq" data-st="ready" aria-hidden="true"></span><span>Ready for Anki</span></span>' +
-          '<span class="mini" style="font-variant-numeric:tabular-nums">' + ready + ' scene(s) ' + ico('arrowRight', 12) + '</span>' +
-        '</div>' +
-        '<div class="sent-row" onclick="openScenesWithFilter(\'local\')" style="display:flex;justify-content:space-between;align-items:center">' +
+          '<span class="mini col-row-meta">' + ready + ' scene(s) ' + ico('arrowRight', 12) + '</span>' +
+        '</button>' +
+        '<button type="button" class="sent-row col-row-btn" onclick="openScenesWithFilter(\'local\')">' +
           '<span class="status-inline"><span class="status-sq" data-st="local" aria-hidden="true"></span><span>Local-only notes</span></span>' +
-          '<span class="mini" style="font-variant-numeric:tabular-nums">' + local + ' scene(s) ' + ico('arrowRight', 12) + '</span>' +
-        '</div>' +
-        '<div class="sent-row" onclick="openScenesWithFilter(\'archived\')" style="display:flex;justify-content:space-between;align-items:center">' +
+          '<span class="mini col-row-meta">' + local + ' scene(s) ' + ico('arrowRight', 12) + '</span>' +
+        '</button>' +
+        '<button type="button" class="sent-row col-row-btn" onclick="openScenesWithFilter(\'archived\')">' +
           '<span class="status-inline"><span class="status-sq" data-st="archived" aria-hidden="true"></span><span>Archived scenes</span></span>' +
-          '<span class="mini" style="font-variant-numeric:tabular-nums">' + arch + ' scene(s) ' + ico('arrowRight', 12) + '</span>' +
+          '<span class="mini col-row-meta">' + arch + ' scene(s) ' + ico('arrowRight', 12) + '</span>' +
+        '</button>' +
+      '</section>' +
+      '<section class="ed-section" style="padding:14px var(--pad-x) 4px">' +
+        '<div class="ed-head" style="padding:0 0 6px">' +
+          '<h2 class="ed-title">Custom collections</h2>' +
+          '<button type="button" id="colCreateToggleBtn" class="btn btn-ghost btn-xs" data-col-toggle-create>' +
+            (st.showCreate ? '<span>Cancel</span>' : (ico('plus', 13) + '<span>New</span>')) +
+          '</button>' +
         '</div>' +
-      '</section>' +
-      '<section class="ed-section" style="padding:16px var(--pad-x) 4px">' +
-        '<div class="ed-head" style="padding-bottom:6px"><h2 class="ed-title">Custom collections</h2><span class="mini" style="font-variant-numeric:tabular-nums">' + cols.length + '</span></div>' +
+        (st.showCreate
+          ? '<div id="colCreateForm" class="col-inline-form">' +
+              '<input id="colCreateIn" type="text" maxlength="120" placeholder="Collection name (e.g. Chapter 1, Tavern)">' +
+              '<button type="button" class="btn btn-primary btn-sm" data-col-create-submit>Create</button>' +
+            '</div>'
+          : '') +
         (cols.length
-          ? cols.map(c => {
-              const wordCount = c.items.filter(it => it.type === 'word').length;
-              return '<div class="sent-row" style="cursor:default;display:flex;justify-content:space-between;align-items:center">' +
-                '<strong style="font-size:0.9375rem;color:var(--text)">' + escH(c.name) + '</strong>' +
-                '<span class="mini" style="font-variant-numeric:tabular-nums">' + wordCount + ' word(s) · ' + c.items.length + ' total</span>' +
-              '</div>';
-            }).join('')
-          : '<div class="mini" style="padding:10px 0">Assign words to collections inside Word Detail (Edit mode).</div>') +
+          ? '<div class="col-custom-grid">' + cols.map(c =>
+              '<button type="button" class="sent-row col-row-btn" data-open-col="' + escA(c.id) + '">' +
+                '<strong class="col-row-name">' + escH(c.name) + '</strong>' +
+                '<span class="mini col-row-meta">' + escH(formatCollectionMeta(c)) + ' ' + ico('arrowRight', 13) + '</span>' +
+              '</button>'
+            ).join('') + '</div>'
+          : '<div class="mini col-empty">No custom collections yet. Tap + New to group words by chapter, game, or topic.</div>') +
       '</section>' +
-      '<section class="ed-section" style="padding:16px var(--pad-x)">' +
+      '<section class="ed-section" style="padding:14px var(--pad-x)">' +
         '<button type="button" class="text-link" onclick="openExportSettings()">' + ico('export', 15) + '<span>Open Export &amp; Backup</span>' + ico('arrowRight', 13) + '</button>' +
       '</section>';
   }
@@ -1204,7 +1771,7 @@
     if (document.getElementById('globalSearchIn')) return;
     ov.innerHTML =
       '<div class="overlay-head">' +
-        '<button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0;border-color:transparent;background:transparent;box-shadow:none;padding-left:2px" onclick="closeGlobalSearch()">' + ico('back', 16) + '<span>Close</span></button>' +
+        '<button type="button" class="btn btn-ghost btn-sm overlay-back-btn" onclick="closeGlobalSearch()">' + ico('back', 16) + '<span>Close</span></button>' +
         '<div class="search-field" style="flex:1;min-width:0">' +
           '<span class="search-ico" aria-hidden="true">' + ico('search', 15) + '</span>' +
           '<input id="globalSearchIn" type="search" placeholder="Search scenes, words, Pinyin...">' +
@@ -1223,7 +1790,11 @@
     const term = (q || '').trim();
     const tLower = term.toLowerCase();
     const scenes = term
-      ? S().getScenes().filter(s => (s._title + ' ' + (s.meaning || '') + ' ' + (s.hmm || '') + ' ' + s._notes).toLowerCase().includes(tLower)).slice(0, 8)
+      ? S().getScenes().filter(s => {
+          const blob = [s._title, s.meaning || '', s.hmm || '', s._notes || '', ...(s.sentences || []).map(x => (x.plain || '') + ' ' + (x.targetWord || '') + ' ' + (x.hint || ''))].join(' ').toLowerCase();
+          if (blob.includes(tLower)) return true;
+          return (s.sentences || []).some(x => S().matchesPinyinQuery(x.pinyin || '', term));
+        }).slice(0, 8)
       : [];
     const words = term
       ? S().getWordsIndex().filter(w =>
@@ -1236,7 +1807,7 @@
       : [];
     const sents = term
       ? S().getAllSentences().filter(s =>
-          (s.plain + ' ' + s.targetWord + ' ' + s.hint).toLowerCase().includes(tLower)
+          (s.plain + ' ' + s.targetWord + ' ' + s.sceneTitle + ' ' + s.hint).toLowerCase().includes(tLower)
           || S().matchesPinyinQuery(s.pinyin, term)
         ).slice(0, 8)
       : [];
@@ -1251,23 +1822,23 @@
       if (words.length) {
         html += '<section style="margin-bottom:14px"><div class="lbl">Words (' + words.length + ')</div>' +
           words.map(w =>
-            '<div class="sent-row" data-open-word="' + escA(w.headword) + '" style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">' +
-              '<div><strong lang="zh-Hans" style="font-family:var(--font-hanzi-serif);font-size:1.125rem;color:var(--text)">' + escH(w.headword) + '</strong>' + (w.pinyin ? ' <span class="mini" style="margin-left:6px">' + escH(w.pinyin) + '</span>' : '') + '</div>' +
+            '<button type="button" class="sent-row row-btn-plain" data-open-word="' + escA(w.headword) + '">' +
+              '<span><strong lang="zh-Hans" style="font-family:var(--font-hanzi-serif);font-size:1.125rem;color:var(--text)">' + escH(w.headword) + '</strong>' + (w.pinyin ? ' <span class="mini" style="margin-left:6px">' + escH(w.pinyin) + '</span>' : '') + '</span>' +
               '<span class="mini" style="font-variant-numeric:tabular-nums">' + w.encounterCount + '×</span>' +
-            '</div>'
+            '</button>'
           ).join('') + '</section>';
       }
       if (scenes.length) {
         html += '<section style="margin-bottom:14px"><div class="lbl">Scenes (' + scenes.length + ')</div>' +
-          scenes.map(s => '<div class="sent-row" data-open-scene="' + escA(s.id) + '"><strong>' + escH(s._title) + '</strong></div>').join('') + '</section>';
+          scenes.map(s => '<button type="button" class="sent-row row-btn-plain" data-open-scene="' + escA(s.id) + '"><strong>' + escH(s._title) + '</strong></button>').join('') + '</section>';
       }
       if (sents.length) {
         html += '<section style="margin-bottom:14px"><div class="lbl">Sentences (' + sents.length + ')</div>' +
-          sents.map(s => '<div class="sent-row" lang="zh-Hans" data-go-sentence="' + escA(s.sentenceId) + '">' + escH(s.plain) + '</div>').join('') + '</section>';
+          sents.map(s => '<button type="button" class="sent-row row-btn-plain" lang="zh-Hans" data-go-sentence="' + escA(s.sentenceId) + '" data-go-scene="' + escA(s.sceneId) + '">' + escH(s.plain) + '</button>').join('') + '</section>';
       }
       if (cols.length) {
         html += '<section style="margin-bottom:14px"><div class="lbl">Collections (' + cols.length + ')</div>' +
-          cols.map(c => '<div class="sent-row" onclick="closeGlobalSearch();switchTab(\'collections\')"><strong>' + escH(c.name) + '</strong> <span class="mini">(' + c.items.length + ')</span></div>').join('') + '</section>';
+          cols.map(c => '<button type="button" class="sent-row col-row-btn" data-open-col="' + escA(c.id) + '"><span><strong>' + escH(c.name) + '</strong> <span class="mini">(' + countCollectionItems(c) + ')</span></span>' + ico('arrowRight', 12) + '</button>').join('') + '</section>';
       }
       if (!scenes.length && !words.length && !sents.length && !cols.length) {
         html = '<div class="mini" style="padding:12px 0">No matches found.</div>';
@@ -1296,18 +1867,45 @@
     }
   }
 
-  function goToSentence(sid) {
+  function goToSentence(sid, sceneId) {
+    const targetId = typeof sid === 'string' ? sid : '';
+    const targetSceneId = typeof sceneId === 'string' ? sceneId : '';
+    tabState.sentences.query = '';
+    tabState.sentences.focusSentenceId = targetId;
+    tabState.sentences.focusSceneId = targetSceneId;
+    const inp = document.getElementById('sentsSearchIn');
+    if (inp) inp.value = '';
+    syncSentsSearchClearBtn();
     closeGlobalSearch();
-    tabState.sentences.focusSentenceId = sid;
-    switchTab('sentences');
+    switchTab('sentences', { keepScroll: true });
+    if (!targetId) return;
+    const scrollFn = () => {
+      const box = document.getElementById('sentsResultsBox');
+      const rows = box ? Array.from(box.querySelectorAll('[data-sentence-id]')) : [];
+      const match = (targetSceneId ? rows.find(el => el.getAttribute('data-sentence-id') === targetId && el.getAttribute('data-scene-id') === targetSceneId) : null)
+        || rows.find(el => el.getAttribute('data-sentence-id') === targetId);
+      if (match && typeof match.scrollIntoView === 'function') {
+        const reduced = !!(global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        match.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+        return;
+      }
+      const allS = S().getAllSentences();
+      const rec = (targetSceneId ? allS.find(s => s.sentenceId === targetId && s.sceneId === targetSceneId) : null)
+        || allS.find(s => s.sentenceId === targetId);
+      if (rec && rec.archived) toastMsg('Sentence is in an archived scene');
+      else toastMsg('Sentence not found');
+    };
+    if (typeof global.requestAnimationFrame === 'function') {
+      global.requestAnimationFrame(() => global.requestAnimationFrame(scrollFn));
+    } else {
+      setTimeout(scrollFn, 30);
+    }
   }
 
   function bindGlobalClicksOnce() {
     if (global._dm2ClicksBound) return;
     global._dm2ClicksBound = true;
     document.addEventListener('click', e => {
-      const cyc = e.target.closest('[data-cycle-spotlight]');
-      if (cyc) { spotlightIdx++; renderHome(); return; }
       const speakEl = e.target.closest('[data-speak]');
       if (speakEl) {
         e.stopPropagation();
@@ -1317,7 +1915,7 @@
       const goSent = e.target.closest('[data-go-sentence]');
       if (goSent) {
         e.stopPropagation();
-        goToSentence(goSent.getAttribute('data-go-sentence'));
+        goToSentence(goSent.getAttribute('data-go-sentence'), goSent.getAttribute('data-go-scene') || '');
         return;
       }
       const openWordEl = e.target.closest('[data-open-word]');
@@ -1327,12 +1925,28 @@
         if (W() && W().openWordDetail) W().openWordDetail(openWordEl.getAttribute('data-open-word'));
         return;
       }
+      const openColEl = e.target.closest('[data-open-col]');
+      if (openColEl) {
+        e.stopPropagation();
+        closeGlobalSearch();
+        openCollection(openColEl.getAttribute('data-open-col'));
+        return;
+      }
       const openSceneEl = e.target.closest('[data-open-scene]');
       if (openSceneEl) {
         e.stopPropagation();
         closeGlobalSearch();
         openSceneDetail(openSceneEl.getAttribute('data-open-scene'));
       }
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const el = e.target && e.target.closest ? e.target.closest('[data-open-col]') : null;
+      if (!el || el.tagName === 'BUTTON') return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeGlobalSearch();
+      openCollection(el.getAttribute('data-open-col'));
     });
   }
 
@@ -1375,6 +1989,7 @@
   global._sdSetFh = v => { if (sdEditSlot) { sdEditSlot.frontHint = v; renderSdEditPreview(); } };
   global.goToWord = goToWord;
   global.goToSentence = goToSentence;
+  global.openCollection = openCollection;
   global._handleAndroidBack = back;
   global.v2Refresh = function() {
     syncDraftDot();
@@ -1395,10 +2010,21 @@
     bindGlobalClicksOnce();
     bindSceneDetailOnce();
     S().migrateToV2();
+    if (typeof S().consumeCorruptMetaWarning === 'function' && S().consumeCorruptMetaWarning()) {
+      toastMsg('Saved metadata was damaged and backed up to dragonmine_meta_v2_corrupt_backup');
+    }
     S().restoreMineDraft();
-    switchTab('home', { skipHistory: true });
+    if (typeof global.updateQuickMineDismissLabel === 'function') global.updateQuickMineDismissLabel();
+    if (typeof global.updateMineAdvSummary === 'function') global.updateMineAdvSummary();
+    let initialTab = 'home';
+    try {
+      const savedTab = global.localStorage.getItem('dragonmine_active_tab');
+      if (savedTab && TABS.includes(savedTab)) initialTab = savedTab;
+    } catch (_) {}
+    switchTab(initialTab, { skipHistory: true });
     if (typeof global.refreshUI === 'function') global.refreshUI();
     if (typeof global.onNativeLaunch === 'function') global.onNativeLaunch();
+    if (typeof global.bootstrapMedia === 'function') global.bootstrapMedia();
   }
 
   if (document.readyState === 'loading') {

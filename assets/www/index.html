@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="color-scheme" content="light">
 <script>
-(function(){try{var t=localStorage.getItem('dragonmine_theme_v1');if(t==='dark'||t==='light'){document.querySelector('meta[name="color-scheme"]').content=t;}}catch(e){}})();
+(function(){try{var t=localStorage.getItem('dragonmine_theme_v1');if(t==='dark'||t==='light'){document.querySelector('meta[name="color-scheme"]').content=t;document.documentElement.dataset.theme=t;}}catch(e){}})();
 </script>
 <title>DragonMine</title>
 <link rel="stylesheet" href="dm-theme.css">
@@ -38,30 +38,43 @@
 
 <div id="quickMineOverlay" class="overlay-sheet" hidden>
   <div class="overlay-head">
-    <strong style="display:inline-flex;align-items:center;gap:7px;color:var(--text);font-size:15px"><span data-dm-ico="mine" data-dm-size="16"></span><span>Quick Mine</span></strong>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="closeQuickMine()"><span>Done</span><span data-dm-ico="close" data-dm-size="14"></span></button>
+    <strong class="overlay-head-brand"><span data-dm-ico="mine" data-dm-size="16"></span><span>Quick Mine</span></strong>
+    <button type="button" id="quickMineDismissBtn" class="btn btn-ghost btn-sm" onclick="closeQuickMine()"><span id="quickMineDismissLbl">Close</span><span data-dm-ico="close" data-dm-size="14"></span></button>
   </div>
-  <div class="wrap" style="padding-top:10px">
+  <div class="wrap mine-ov-wrap">
   <!-- TAB 1: MINE -->
   <section id="tab-mine" class="panel active">
+    <div id="mineFormWrap">
+    <div class="mine-col-side">
     <div class="card">
       <div class="lbl">Screenshot <span id="imgInfo">Auto-compressed</span></div>
       <div class="img-drop" onclick="document.getElementById('imgInput').click()">
-        <img id="imgPreview" style="display:none">
+        <img id="imgPreview" style="display:none" alt="Selected screenshot">
+        <span id="imgOrigBadge" class="img-orig-badge" hidden>Original saved for Back</span>
         <div id="imgEmpty" class="img-placeholder">
           <b>Tap to attach screenshot</b>
           Or share an image directly from Gallery or video
         </div>
       </div>
-      <button id="pendingShotBtn" class="btn btn-ghost btn-sm" hidden onclick="usePendingShot()">Use shared screenshot</button>
+      <button type="button" id="pendingShotBtn" class="btn btn-ghost btn-sm" hidden onclick="usePendingShot()">Use shared screenshot</button>
       <input id="imgInput" type="file" accept="image/*" style="display:none" onchange="handleImagePick(event)">
-      <div class="row-gap" id="imgClearRow" style="display:none">
-        <button type="button" class="btn btn-ghost btn-sm" id="editShot"><span data-dm-ico="edit" data-dm-size="14"></span><span>Edit shot</span></button>
-        <button type="button" class="btn btn-jade btn-sm" id="ocrShotBtn" onclick="runMineOcr()"><span data-dm-ico="ocr" data-dm-size="14"></span><span>OCR</span></button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="clearImage()">Remove</button>
+      <div class="row-gap img-clear-row" id="imgClearRow" style="display:none">
+        <div class="img-clear-row-line">
+          <button type="button" class="btn btn-ghost btn-sm" id="editShot"><span data-dm-ico="edit" data-dm-size="14"></span><span>Edit shot</span></button>
+          <div class="seg-inline mine-ocr-mode" role="group" aria-label="OCR region">
+            <button type="button" id="ocrModeSubBtn" class="active" aria-pressed="true" onclick="setMineOcrMode('subtitle')">Subtitle</button>
+            <button type="button" id="ocrModeFullBtn" aria-pressed="false" onclick="setMineOcrMode('full')">Full</button>
+          </div>
+        </div>
+        <div class="img-clear-row-line">
+          <button type="button" class="btn btn-jade btn-sm" id="ocrShotBtn" onclick="runMineOcr()"><span data-dm-ico="ocr" data-dm-size="14"></span><span>OCR</span></button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="clearImage()">Remove</button>
+        </div>
       </div>
     </div>
+    </div>
 
+    <div class="mine-col-main">
     <div class="card">
       <div class="lbl">Sentences <span>Tap word chips to cloze</span></div>
       <div id="sentencesList"></div>
@@ -73,17 +86,40 @@
     </div>
 
     <div class="card">
-      <div class="lbl">Meaning &amp; cue</div>
-      <input id="meaningInput" type="text" placeholder="Meaning / context (e.g. Don't rush yet!)" oninput="if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="margin-bottom:10px">
-      <input id="hmmInput" type="text" placeholder="Optional HMM cue (Actor / Prop / Set)" oninput="if(window.v2SaveMineDraft)window.v2SaveMineDraft()">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
-        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer"><input type="checkbox" id="sceneFrontHintChk" onchange="if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Show meaning inside [ ___ ] on Front</label>
-        <select id="sceneContextSelect" onchange="if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="width:auto;font-size:12px;padding:4px 8px"><option value="off">Context: Off</option><option value="front">Context: Front masked</option><option value="back">Context: Back only</option></select>
-      </div>
-      <label class="toggle-row" style="padding:8px 0 0;font-size:13px"><span>Local only (skip Anki export; clozes optional)</span><input id="mineLocalOnlyChk" type="checkbox" onchange="if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="width:18px;height:18px"></label>
+      <div class="lbl">Meaning <span id="mineLocalPill" class="mine-local-pill" hidden>Local only</span></div>
+      <input id="meaningInput" type="text" placeholder="Meaning / context (e.g. Don't rush yet!)" oninput="renderAllSlotPreviews();if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateQuickMineDismissLabel()">
     </div>
 
-    <button type="button" class="btn btn-gold btn-block" onclick="saveSceneCard()"><span data-dm-ico="check" data-dm-size="15"></span><span>Save Scene Card</span></button>
+    <details id="mineAdvDetails" class="disclosure-block mine-adv-details">
+      <summary>
+        <span class="mine-adv-sum-text">
+          <span>Advanced card options</span>
+          <span id="mineAdvSummaryHint" class="mine-adv-hint"></span>
+        </span>
+        <span data-dm-ico="chevronDown" data-dm-size="15"></span>
+      </summary>
+      <div class="disclosure-body mine-adv-body">
+        <div id="mineAdvLines"></div>
+        <div class="mine-adv-card-opts">
+          <input id="hmmInput" type="text" placeholder="Optional HMM cue (Actor / Prop / Set)" oninput="if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateQuickMineDismissLabel();updateMineAdvSummary()">
+          <label class="mine-adv-check"><input type="checkbox" id="sceneFrontHintChk" onchange="saveMinePref('sceneFrontHint',this.checked);renderAllSlotPreviews();if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateMineAdvSummary()"><span>Show meaning inside [ ___ ] on Front</span></label>
+          <select id="sceneContextSelect" onchange="saveMinePref('contextMode',this.value);if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateMineAdvSummary()">
+            <option value="default" selected>Context: Use export setting</option>
+            <option value="off">Context: Off</option>
+            <option value="front">Context: Front masked</option>
+            <option value="back">Context: Back only</option>
+          </select>
+          <label class="toggle-row mine-adv-toggle"><span>Local only (skip Anki export; clozes optional)</span><input id="mineLocalOnlyChk" type="checkbox" onchange="saveMinePref('localOnly',this.checked);if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateMineAdvSummary()" style="width:18px;height:18px"></label>
+        </div>
+      </div>
+    </details>
+    </div>
+
+    <div class="mine-save-dock">
+      <button type="button" id="saveSceneBtn" class="btn btn-gold btn-block" onclick="saveSceneCard()"><span data-dm-ico="check" data-dm-size="15"></span><span>Save Scene Card</span></button>
+    </div>
+    </div>
+    <div id="mineSavedState" class="mine-saved-state" hidden></div>
   </section>
 
   </div>
@@ -93,9 +129,9 @@
     <div class="card" style="padding:10px 12px">
       <input id="cardsSearch" type="text" placeholder="Search hanzi, meaning, or HMM..." oninput="renderReview()" style="margin-bottom:8px">
       <div class="row-gap" style="margin-top:0">
-        <button class="btn btn-ghost btn-sm" id="flt-all" onclick="setCardsFilter('all')" style="flex:1">All</button>
-        <button class="btn btn-gold btn-sm" id="flt-new" onclick="setCardsFilter('new')" style="flex:1">New</button>
-        <button class="btn btn-ghost btn-sm" id="flt-exp" onclick="setCardsFilter('exported')" style="flex:1">Exported</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="flt-all" onclick="setCardsFilter('all')" style="flex:1">All</button>
+        <button type="button" class="btn btn-gold btn-sm" id="flt-new" onclick="setCardsFilter('new')" style="flex:1">New</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="flt-exp" onclick="setCardsFilter('exported')" style="flex:1">Exported</button>
       </div>
     </div>
     <div id="reviewCardBox"></div>
@@ -103,7 +139,7 @@
 
 <div id="exportSettingsOverlay" class="overlay-sheet" hidden>
   <div class="overlay-head">
-    <strong style="display:inline-flex;align-items:center;gap:7px;color:var(--text);font-size:15px"><span data-dm-ico="export" data-dm-size="16"></span><span>Export &amp; Settings</span></strong>
+    <strong class="overlay-head-brand"><span data-dm-ico="export" data-dm-size="16"></span><span>Export &amp; Settings</span></strong>
     <button type="button" class="btn btn-ghost btn-sm" onclick="closeExportSettings()"><span>Done</span><span data-dm-ico="close" data-dm-size="14"></span></button>
   </div>
   <div class="wrap" style="padding-top:10px">
@@ -121,24 +157,27 @@
           <option value="dynamic">Dynamic Rotating Card (1 card rotates lines randomly)</option>
         </select>
       </div>
-      <div class="toggle-row">
+      <label class="toggle-row">
         <span>Export only new (unexported) cards</span>
         <input id="exportNewOnlyToggle" type="checkbox" checked style="width:20px;height:20px">
-      </div>
-      <div class="toggle-row">
-        <span>Include other lines as story context</span>
+      </label>
+      <label class="toggle-row">
+        <span>Include other lines as story context (default for scenes)</span>
         <input id="storyContextToggle" type="checkbox" style="width:20px;height:20px">
-      </div>
-      <div class="toggle-row">
+      </label>
+      <label class="toggle-row">
         <span>Include AnkiDroid <code>{{tts zh_CN}}</code></span>
         <input id="ttsToggle" type="checkbox" checked style="width:20px;height:20px">
-      </div>
+      </label>
       <button type="button" class="btn btn-gold btn-block" onclick="exportToAnki()" style="margin-top:8px"><span data-dm-ico="export" data-dm-size="15"></span><span>Export .apkg to AnkiDroid</span></button>
       <button type="button" class="btn btn-ghost btn-sm" onclick="markAllNew()" style="width:100%;margin-top:8px">Mark all cards as New</button>
       <div class="row-gap" style="margin-top:8px">
         <button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="exportBackupJson()">Backup JSON</button>
         <button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="document.getElementById('backupFileIn').click()">Restore JSON</button>
-        <button type="button" class="btn btn-danger btn-sm" style="flex:1" onclick="clearExportedCards()">Clear exported</button>
+      </div>
+      <div class="danger-zone">
+        <span class="mini">Remove already-exported scenes</span>
+        <button type="button" class="btn btn-danger btn-sm btn-split-danger" onclick="clearExportedCards()">Clear exported</button>
       </div>
       <input id="backupFileIn" type="file" accept=".json,application/json" style="display:none" onchange="importBackupJson(event)">
     </div>
@@ -151,14 +190,14 @@
           <input id="goalInput" type="number" min="1" max="50" value="5">
         </div>
         <div style="flex:1">
-          <div style="font-size:12px;color:var(--muted);margin-bottom:4px">Reminder (WIB)</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:4px">Reminder</div>
           <input id="remTimeInput" type="time" value="20:00">
         </div>
       </div>
-      <div class="toggle-row">
+      <label class="toggle-row">
         <span>Daily notification if goal unmet</span>
         <input id="remToggle" type="checkbox" checked style="width:20px;height:20px">
-      </div>
+      </label>
       <button type="button" class="btn btn-ghost btn-sm" onclick="saveSettings()" style="width:100%;margin-top:8px">Save Goal &amp; Reminder</button>
     </div>
 
@@ -183,33 +222,37 @@
   <button type="button" id="nav-collections" onclick="switchTab('collections')"><span class="nav-ico" data-dm-ico="collections" data-dm-size="19"></span><span>Collections</span></button>
 </nav>
 
-<div id="carouselDialog" style="display:none;position:fixed;inset:0;background:var(--bg);z-index:95;flex-direction:column">
-  <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)">
-    <div style="display:flex;align-items:center;gap:8px"><strong style="color:var(--text);font-size:14px">Carousel + Notepad</strong><span id="carCounter" style="font-size:12px;color:var(--muted)">1 / 1</span></div>
-    <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick="closeCarousel()" aria-label="Close carousel"><span data-dm-ico="close" data-dm-size="15"></span></button>
-  </div>
-  <div style="display:flex;gap:6px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--line);align-items:center">
-    <button type="button" class="btn btn-ghost btn-icon btn-sm" id="carPrev" onclick="carMove(-1)" aria-label="Previous slide"><span data-dm-ico="back" data-dm-size="15"></span></button>
-    <button type="button" class="btn btn-ghost btn-icon btn-sm" id="carNext" onclick="carMove(1)" aria-label="Next slide"><span data-dm-ico="arrowRight" data-dm-size="15"></span></button>
-    <button type="button" class="btn btn-jade btn-sm" id="carOcr" onclick="carRunOcr()"><span data-dm-ico="ocr" data-dm-size="14"></span><span>OCR</span></button>
-    <button type="button" class="btn btn-ghost btn-sm" id="carZoomBtn" onclick="carToggleZoom()">Zoom Btm</button>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="carZoomStep(-0.4)">-</button>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="carZoomStep(0.4)">+</button>
-    <button type="button" class="btn btn-ghost btn-sm" id="carMainBtn" onclick="carSetMain()"><span data-dm-ico="star" data-dm-size="14"></span><span>Main Shot</span></button>
-  </div>
-  <div id="carStage" style="flex:1;min-height:180px;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;background:var(--ink);position:relative;border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
-    <img id="carImg" draggable="false" style="max-width:100%;max-height:100%;transform-origin:center center;user-select:none;-webkit-user-select:none;pointer-events:none" />
-    <div style="position:absolute;inset:8px;border:1px dashed var(--line-strong);border-radius:2px;pointer-events:none"></div>
-  </div>
-  <div style="padding:10px 12px;border-top:1px solid var(--line);background:var(--bg-elev)">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-      <span style="font-size:12px;color:var(--text);font-weight:700">Notepad (1 line per row)</span>
-      <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px"><input type="checkbox" id="carHanziOnly" checked> Hanzi only</label>
+<div id="carouselDialog" role="dialog" aria-modal="true" aria-label="Carousel notepad" style="display:none">
+  <div class="car-frame">
+    <div class="car-head">
+      <div class="car-head-title"><strong>Carousel + Notepad</strong><span id="carCounter">1 / 1</span></div>
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick="closeCarousel()" aria-label="Close carousel"><span data-dm-ico="close" data-dm-size="15"></span></button>
     </div>
-    <textarea id="carNote" rows="4" placeholder="Swipe slides above, copy or OCR lines here..."></textarea>
-    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px">
-      <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('carNote').value=''">Clear</button>
-      <button type="button" class="btn btn-gold btn-sm" id="carDoneBtn" onclick="carApplyLines()"><span>Add lines to Scene</span><span data-dm-ico="arrowRight" data-dm-size="14"></span></button>
+    <div class="car-toolbar">
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" id="carPrev" onclick="carMove(-1)" aria-label="Previous slide"><span data-dm-ico="back" data-dm-size="15"></span></button>
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" id="carNext" onclick="carMove(1)" aria-label="Next slide"><span data-dm-ico="arrowRight" data-dm-size="15"></span></button>
+      <button type="button" class="btn btn-jade btn-sm" id="carOcr" onclick="carRunOcr()"><span data-dm-ico="ocr" data-dm-size="14"></span><span>OCR</span></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="carZoomBtn" onclick="carToggleZoom()">Zoom Btm</button>
+      <button type="button" class="btn btn-ghost btn-sm car-zoom-step" onclick="carZoomStep(-0.4)" aria-label="Zoom out">-</button>
+      <button type="button" class="btn btn-ghost btn-sm car-zoom-step" onclick="carZoomStep(0.4)" aria-label="Zoom in">+</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="carMainBtn" onclick="carSetMain()"><span data-dm-ico="star" data-dm-size="14"></span><span>Main Shot</span></button>
+    </div>
+    <div class="car-body">
+      <div id="carStage" class="car-stage">
+        <img id="carImg" alt="Selected screenshot slide" draggable="false">
+        <div class="car-crop-guide" aria-hidden="true"></div>
+      </div>
+      <div class="car-note-pane">
+        <div class="car-note-head">
+          <span>Notepad (1 line per row)</span>
+          <label class="car-hanzi-lbl"><input type="checkbox" id="carHanziOnly" checked><span>Hanzi only</span></label>
+        </div>
+        <textarea id="carNote" rows="4" placeholder="Swipe slides above, copy or OCR lines here..."></textarea>
+        <div class="car-note-acts">
+          <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('carNote').value=''">Clear</button>
+          <button type="button" class="btn btn-gold btn-sm" id="carDoneBtn" onclick="carApplyLines()"><span>Add lines to Scene</span><span data-dm-ico="arrowRight" data-dm-size="14"></span></button>
+        </div>
+      </div>
     </div>
   </div>
 </div>
@@ -220,9 +263,9 @@
     <div class="shot-tools"><button type="button" class="btn btn-ghost" data-tool="crop">Crop</button><button type="button" class="btn btn-ghost" data-tool="cover">Cover</button><button type="button" class="btn btn-ghost" data-tool="blur">Blur</button><button type="button" class="btn btn-ghost" data-tool="draw">Draw</button></div>
     <div class="shot-stage"><canvas id="shotCanvas" aria-label="Screenshot editing area"></canvas></div>
     <p id="shotHint"></p>
-    <label class="shot-brush">Brush size <input type="range" id="shotWidth" min="6" max="44" value="18"></label>
+    <label class="shot-brush" id="shotBrushWrap">Brush size <input type="range" id="shotWidth" min="6" max="44" value="18"></label>
     <div class="shot-foot"><button type="button" class="btn btn-ghost" id="shotUndo">Undo</button><button type="button" class="btn btn-ghost" id="shotBtmStrip">Btm strip</button><button type="button" class="btn btn-ghost" id="shotCrop" hidden>Apply crop</button><button type="button" class="btn btn-gold" id="shotUse">Use image</button></div>
-    <div class="shot-note"><div class="shot-note-head"><span>Sticky note (temp)</span><div class="shot-note-acts"><button type="button" class="btn btn-gold btn-sm" id="shotNoteOcr"><span data-dm-ico="ocr" data-dm-size="14"></span><span>OCR</span></button><button type="button" class="btn btn-ghost btn-sm" id="shotNoteClear">Clear</button><button type="button" class="btn btn-ghost btn-sm" id="shotNoteSend"><span>Add to lines</span><span data-dm-ico="arrowRight" data-dm-size="13"></span></button></div></div><textarea id="shotNote" rows="3" placeholder="Paste Chinese text from Gemini selector here before covering or blurring..."></textarea></div>
+    <div class="shot-note"><div class="shot-note-head"><span>Sticky note (temp)</span><div class="shot-note-acts"><button type="button" class="btn btn-gold btn-sm" id="shotNoteOcr"><span data-dm-ico="ocr" data-dm-size="14"></span><span>OCR</span></button><button type="button" class="btn btn-ghost btn-sm" id="shotNoteClear">Clear</button><button type="button" class="btn btn-ghost btn-sm" id="shotNoteSend"><span>Add to lines</span><span data-dm-ico="arrowRight" data-dm-size="13"></span></button></div></div><textarea id="shotNote" rows="3" placeholder="Run OCR or paste Chinese dialogue here before masking..."></textarea></div>
   </div>
 </section>
 <script src="dm-icons.js"></script>
@@ -236,7 +279,94 @@ document.querySelectorAll('[data-dm-ico]').forEach(function(el) {
 <script src="pinyin_dict.js"></script>
 <script>
 const STORAGE_KEY = 'dragonmine_cards_v1';
-function runPendingMigration() {
+let _imagePickGen = 0;
+window._getImagePickGen = () => _imagePickGen;
+let _savingScene = false;
+window._savingScene = false;
+let _pendingSharedText = '';
+let _unlockOcrBtnAfterSave = null;
+let _exportingBackup = false;
+let _mediaGcTimer = null;
+
+function mediaUrl(x) {
+  if (!x || typeof x !== 'string') return '';
+  if (window.DM_MEDIA && typeof window.DM_MEDIA.resolveUrl === 'function') return window.DM_MEDIA.resolveUrl(x);
+  if (/^[\s\u0000-\u001f\u180e\u200b-\u200d\ufeff]*m[\t\n\r]*e[\t\n\r]*d[\t\n\r]*i[\t\n\r]*a[\t\n\r]*:/i.test(x)) return '';
+  return x;
+}
+
+let _mediaFallbackWarnedAt = 0;
+function warnMediaFallback() {
+  const now = Date.now();
+  if (now - _mediaFallbackWarnedAt < 8000) return;
+  _mediaFallbackWarnedAt = now;
+  if (typeof toast === 'function') toast('Image storage unavailable — keeping temporary inline copy');
+}
+window._warnMediaFallback = warnMediaFallback;
+
+async function persistMediaDataUrl(dataUrl) {
+  if (!dataUrl || typeof dataUrl !== 'string') return '';
+  if (!/^data:image\//i.test(dataUrl)) return dataUrl;
+  if (window.DM_MEDIA && typeof window.DM_MEDIA.putDataUrl === 'function') {
+    try {
+      const res = await window.DM_MEDIA.putDataUrl(dataUrl);
+      if (res && res.ref) return res.ref;
+    } catch (_) {}
+    warnMediaFallback();
+  }
+  return dataUrl;
+}
+
+function addLiveMediaRef(set, val) {
+  if (typeof val !== 'string' || !val) return;
+  if (window.DM_MEDIA && typeof window.DM_MEDIA.isMediaRef === 'function') {
+    if (window.DM_MEDIA.isMediaRef(val)) set.add(val);
+  } else if (/^media:[0-9a-f]{64}\.(?:jpg|png|webp|gif)$/.test(val)) {
+    set.add(val);
+  }
+}
+
+window.collectLiveMediaRefs = function() {
+  const live = new Set();
+  const cards = loadCards();
+  for (const c of cards) {
+    if (!c) continue;
+    addLiveMediaRef(live, c.image);
+    addLiveMediaRef(live, c.backImage);
+  }
+  try {
+    const rawDraft = localStorage.getItem('dragonmine_draft_v2');
+    if (rawDraft) {
+      const d = JSON.parse(rawDraft);
+      if (d && typeof d === 'object') {
+        addLiveMediaRef(live, d.image);
+        addLiveMediaRef(live, d.backImage);
+      }
+    }
+  } catch (_) {}
+  addLiveMediaRef(live, currentImageData);
+  addLiveMediaRef(live, currentBackImageData);
+  addLiveMediaRef(live, window._pendingShot);
+  if (Array.isArray(window._shotDraft)) {
+    addLiveMediaRef(live, window._shotDraft[0]);
+    addLiveMediaRef(live, window._shotDraft[1]);
+    addLiveMediaRef(live, window._shotDraft[3]);
+  }
+  addLiveMediaRef(live, window._shotLastSrc);
+  return live;
+};
+
+window.scheduleMediaGc = function(delayMs) {
+  clearTimeout(_mediaGcTimer);
+  _mediaGcTimer = setTimeout(function() {
+    if (!window.DM_MEDIA || typeof window.DM_MEDIA.gc !== 'function') return;
+    try {
+      window.DM_MEDIA.gc(window.collectLiveMediaRefs()).catch(function() {});
+    } catch (_) {}
+  }, typeof delayMs === 'number' ? delayMs : 800);
+};
+
+async function runPendingMigration() {
   try {
     if (!window.AndroidBridge || !window.AndroidBridge.consumeMigrationJson) return 0;
     const raw = window.AndroidBridge.consumeMigrationJson();
@@ -245,23 +375,84 @@ function runPendingMigration() {
     let added = 0;
     if (m.cards) {
       const oldCards = JSON.parse(m.cards);
-      const curCards = JSON.parse(localStorage.getItem('dragonmine_cards_v1') || '[]');
       if (Array.isArray(oldCards) && oldCards.length) {
-        const ids = new Set(curCards.map(c => c.id));
+        const initRaw = JSON.parse(localStorage.getItem('dragonmine_cards_v1') || '[]');
+        const initCur = Array.isArray(initRaw) ? initRaw : [];
+        const hasExplicitId = v => typeof v === 'string' && v.trim().length > 0;
+        const initIds = new Set(initCur.filter(c => c && hasExplicitId(c.id)).map(c => c.id));
+        const reservedIds = new Set(initIds);
+        for (let i = 0; i < oldCards.length; i++) {
+          const c = oldCards[i];
+          if (c && typeof c === 'object' && !Array.isArray(c) && hasExplicitId(c.id)) {
+            reservedIds.add(c.id);
+          }
+        }
+        const seenOld = new Set();
+        const syntheticBaseIds = new WeakMap();
+        const toAdd = [];
+        for (let i = 0; i < oldCards.length; i++) {
+          const c = oldCards[i];
+          if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+          if (!hasExplicitId(c.id)) {
+            const ts = (String(c.createdAt || c.date || 0).replace(/[^a-zA-Z0-9_-]/g, '') || '0').slice(0, 32);
+            const baseId = 'dm_mig_' + i + '_' + ts;
+            let fallbackId = baseId;
+            let suffix = 1;
+            while (reservedIds.has(fallbackId) || seenOld.has(fallbackId)) {
+              fallbackId = baseId + '_' + (suffix++);
+            }
+            c.id = fallbackId;
+            reservedIds.add(fallbackId);
+            syntheticBaseIds.set(c, baseId);
+          }
+          if (!initIds.has(c.id) && !seenOld.has(c.id)) {
+            seenOld.add(c.id);
+            toAdd.push(c);
+          }
+        }
+        let totalFailed = 0;
+        if (toAdd.length && window.DM_MEDIA && typeof window.DM_MEDIA.ingestCardImages === 'function') {
+          const putCache = new Map();
+          for (let i = 0; i < toAdd.length; i++) {
+            try {
+              const res = await window.DM_MEDIA.ingestCardImages(toAdd[i], putCache);
+              if (res && res.failed > 0) totalFailed += res.failed;
+            } catch (_) {
+              totalFailed++;
+            }
+          }
+        }
+        const curRaw = JSON.parse(localStorage.getItem('dragonmine_cards_v1') || '[]');
+        const curCards = Array.isArray(curRaw) ? curRaw : [];
+        const ids = new Set(curCards.map(c => c && c.id));
         const merged = curCards.slice();
-        oldCards.forEach(c => { if (c && !ids.has(c.id)) { merged.push(c); added++; } });
-        localStorage.setItem('dragonmine_cards_v1', JSON.stringify(merged));
+        toAdd.forEach(c => {
+          if (!c) return;
+          if (syntheticBaseIds.has(c) && ids.has(c.id)) {
+            const baseId = syntheticBaseIds.get(c);
+            let suffix = 1;
+            let nextId = baseId + '_' + (suffix++);
+            while (ids.has(nextId) || reservedIds.has(nextId)) {
+              nextId = baseId + '_' + (suffix++);
+            }
+            c.id = nextId;
+            reservedIds.add(nextId);
+          }
+          if (!ids.has(c.id)) {
+            merged.push(c);
+            ids.add(c.id);
+            added++;
+          }
+        });
+        localStorage.setItem('dragonmine_cards_v1', JSON.stringify(ensureSentenceIds(merged)));
+        if (totalFailed > 0) toast('Some legacy images could not be moved yet');
       }
     }
     if (m.stats) {
       try {
         const oldS = JSON.parse(m.stats);
         const curS = JSON.parse(localStorage.getItem('dragonmine_stats_v1') || '{}');
-        const mergedS = {
-          streak: Math.max(oldS.streak || 0, curS.streak || 0),
-          todayCount: Math.max(oldS.todayCount || 0, curS.todayCount || 0),
-          lastDate: (oldS.lastDate && (!curS.lastDate || oldS.lastDate >= curS.lastDate)) ? oldS.lastDate : (curS.lastDate || '')
-        };
+        const mergedS = mergeStatsSafe(oldS, curS, todayStr());
         localStorage.setItem('dragonmine_stats_v1', JSON.stringify(mergedS));
       } catch (_) {
         if (!localStorage.getItem('dragonmine_stats_v1')) localStorage.setItem('dragonmine_stats_v1', m.stats);
@@ -274,7 +465,90 @@ function runPendingMigration() {
     return added;
   } catch (e) { return 0; }
 }
-const _migratedCount = runPendingMigration();
+
+function mergeStatsSafe(incoming, current, fallbackDate) {
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const safeInt = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0) ? Math.floor(v) : 0;
+  const inc = (incoming && typeof incoming === 'object') ? incoming : {};
+  const cur = (current && typeof current === 'object') ? current : {};
+  const incDate = (typeof inc.lastDate === 'string' && dateRe.test(inc.lastDate)) ? inc.lastDate : '';
+  const curDate = (typeof cur.lastDate === 'string' && dateRe.test(cur.lastDate)) ? cur.lastDate : '';
+  const winDate = (incDate && (!curDate || incDate >= curDate)) ? incDate : (curDate || fallbackDate || '');
+  let todayCount = 0;
+  if (incDate === winDate && curDate === winDate) todayCount = Math.max(safeInt(inc.todayCount), safeInt(cur.todayCount));
+  else if (incDate === winDate) todayCount = safeInt(inc.todayCount);
+  else if (curDate === winDate) todayCount = safeInt(cur.todayCount);
+  return {
+    streak: Math.max(safeInt(inc.streak), safeInt(cur.streak)),
+    todayCount: todayCount,
+    lastDate: winDate
+  };
+}
+
+window.bootstrapMedia = function() {
+  if (window._mediaBootstrapPromise) return window._mediaBootstrapPromise;
+  window._mediaBootstrapPromise = (async function() {
+    let needsRefresh = false;
+    const startPickGen = _imagePickGen;
+    if (window.DM_MEDIA && typeof window.DM_MEDIA.init === 'function') {
+      try {
+        await window.DM_MEDIA.init();
+        needsRefresh = true;
+      } catch (_) {}
+    }
+    try {
+      const added = await runPendingMigration();
+      if (added > 0) {
+        if (window.DM2 && window.DM2.migrateToV2) window.DM2.migrateToV2();
+        needsRefresh = true;
+      }
+    } catch (_) {}
+    if (window.DM_MEDIA && typeof window.DM_MEDIA.migrateLocalStorage === 'function') {
+      try {
+        const res = await window.DM_MEDIA.migrateLocalStorage(loadCards, saveCards);
+        if (res && res.migratedCount > 0) needsRefresh = true;
+        if (res && res.failedCount > 0) {
+          toast('Warning: ' + res.failedCount + ' image(s) could not be moved to storage');
+        }
+        const dr = res && res.draftReplacement;
+        if (dr) {
+          let draftChanged = false;
+          if (!window._editingCardImgId && startPickGen === _imagePickGen) {
+            if (dr.origImg && dr.nextImg && currentImageData === dr.origImg) {
+              currentImageData = dr.nextImg;
+              draftChanged = true;
+            }
+            if (dr.origBack && dr.nextBack && currentBackImageData === dr.origBack) {
+              currentBackImageData = dr.nextBack;
+              draftChanged = true;
+            }
+            if (dr.origImg && dr.nextImg && window._shotLastSrc === dr.origImg) {
+              window._shotLastSrc = dr.nextImg;
+            }
+          }
+          if (Array.isArray(window._shotDraft)) {
+            if (dr.origImg && dr.nextImg && window._shotDraft[0] === dr.origImg) {
+              window._shotDraft[0] = dr.nextImg;
+            }
+            if (dr.origBack && dr.nextBack && window._shotDraft[1] === dr.origBack) {
+              window._shotDraft[1] = dr.nextBack;
+            }
+            if (dr.origImg && dr.nextImg && window._shotDraft[3] === dr.origImg) {
+              window._shotDraft[3] = dr.nextImg;
+            }
+          }
+          if (draftChanged) needsRefresh = true;
+        }
+      } catch (_) {}
+    }
+    if (needsRefresh) {
+      if (currentImageData) updateImagePreview();
+      refreshUI();
+    }
+  })();
+  return window._mediaBootstrapPromise;
+};
+const _migratedCount = 0;
 const STATS_KEY = 'dragonmine_stats_v1';
 const SETTINGS_KEY = 'dragonmine_settings_v1';
 
@@ -285,7 +559,7 @@ let cardsFilter = 'all';
 let editLineTarget = null;
 let editLineSlot = null;
 let editInfoCardIdx = -1;
-let cardBackShown = {};
+let cardBackShown = Object.create(null);
 window._getMineDraftVars = () => ({ currentImageData, currentBackImageData, sentenceSlots });
 window._setMineDraftVars = d => {
   if (!d) return;
@@ -319,8 +593,29 @@ function ensureSentenceIds(cards) {
 function freshId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('');
 }
+let _corruptCardsWarned = false;
 function loadCards() {
-  try { return ensureSentenceIds(JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')); } catch (e) { return []; }
+  let raw = '';
+  try {
+    raw = localStorage.getItem(STORAGE_KEY) || '';
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) throw Error('Cards not array');
+    return ensureSentenceIds(parsed);
+  } catch (e) {
+    if (raw && raw.trim()) {
+      try {
+        if (!localStorage.getItem(STORAGE_KEY + '_corrupt_backup')) {
+          localStorage.setItem(STORAGE_KEY + '_corrupt_backup', raw);
+        }
+      } catch (_) {}
+      if (!_corruptCardsWarned && typeof toast === 'function') {
+        _corruptCardsWarned = true;
+        toast('Saved scenes were damaged and backed up to ' + STORAGE_KEY + '_corrupt_backup');
+      }
+    }
+    return [];
+  }
 }
 function saveCards(cards) {
   try {
@@ -332,13 +627,244 @@ function saveCards(cards) {
     return false;
   }
 }
+function sanitizeSettings(raw) {
+  const p = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const goal = (typeof p.dailyGoal === 'number' && Number.isFinite(p.dailyGoal) && p.dailyGoal >= 1) ? Math.min(50, Math.floor(p.dailyGoal)) : 5;
+  const remH = (typeof p.remHour === 'number' && Number.isFinite(p.remHour) && p.remHour >= 0 && p.remHour <= 23) ? Math.floor(p.remHour) : 20;
+  const remM = (typeof p.remMinute === 'number' && Number.isFinite(p.remMinute) && p.remMinute >= 0 && p.remMinute <= 59) ? Math.floor(p.remMinute) : 0;
+  return {
+    dailyGoal: goal,
+    remHour: remH,
+    remMinute: remM,
+    remEnabled: p.remEnabled !== false,
+    deckName: (typeof p.deckName === 'string' && p.deckName.trim()) ? p.deckName.trim().slice(0, 120) : 'DragonMine Chinese',
+    exportMode: p.exportMode === 'dynamic' ? 'dynamic' : 'separate',
+    exportNewOnly: p.exportNewOnly !== false,
+    storyContext: p.storyContext === true,
+    includeTts: p.includeTts !== false,
+    minePrefs: sanitizeMinePrefs(p.minePrefs)
+  };
+}
 function loadSettings() {
   try {
-    return Object.assign({ dailyGoal: 5, remHour: 20, remMinute: 0, remEnabled: true, deckName: 'DragonMine Chinese' }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
+    return sanitizeSettings(JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
   } catch (e) {
-    return { dailyGoal: 5, remHour: 20, remMinute: 0, remEnabled: true, deckName: 'DragonMine Chinese' };
+    return sanitizeSettings({});
   }
 }
+
+const DEFAULT_MINE_PREFS = {
+  advOpen: false,
+  ocrMode: 'subtitle',
+  splitClozes: false,
+  mergeAdjacent: true,
+  sceneFrontHint: false,
+  contextMode: 'default',
+  localOnly: false
+};
+function sanitizeMinePrefs(raw) {
+  const p = (raw && typeof raw === 'object') ? raw : {};
+  return {
+    advOpen: p.advOpen === true,
+    ocrMode: p.ocrMode === 'full' ? 'full' : 'subtitle',
+    splitClozes: p.splitClozes === true,
+    mergeAdjacent: p.mergeAdjacent !== false,
+    sceneFrontHint: p.sceneFrontHint === true,
+    contextMode: ['default', 'off', 'front', 'back'].includes(p.contextMode) ? p.contextMode : 'default',
+    localOnly: p.localOnly === true
+  };
+}
+function getMinePrefs() {
+  return sanitizeMinePrefs(loadSettings().minePrefs);
+}
+function saveMinePref(key, val) {
+  if (!Object.prototype.hasOwnProperty.call(DEFAULT_MINE_PREFS, key)) return;
+  const s = loadSettings();
+  const next = sanitizeMinePrefs(s.minePrefs);
+  next[key] = val;
+  s.minePrefs = sanitizeMinePrefs(next);
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch (_) {}
+}
+function syncMineOcrModeUI(mode) {
+  const m = mode === 'full' ? 'full' : 'subtitle';
+  const subBtn = document.getElementById('ocrModeSubBtn');
+  const fullBtn = document.getElementById('ocrModeFullBtn');
+  if (subBtn) {
+    subBtn.classList.toggle('active', m === 'subtitle');
+    subBtn.setAttribute('aria-pressed', String(m === 'subtitle'));
+  }
+  if (fullBtn) {
+    fullBtn.classList.toggle('active', m === 'full');
+    fullBtn.setAttribute('aria-pressed', String(m === 'full'));
+  }
+}
+function setMineOcrMode(mode) {
+  const m = mode === 'full' ? 'full' : 'subtitle';
+  saveMinePref('ocrMode', m);
+  syncMineOcrModeUI(m);
+}
+function isMineSavedStateOpen() {
+  const el = document.getElementById('mineSavedState');
+  return !!(el && !el.hidden);
+}
+function updateQuickMineDismissLabel() {
+  const lbl = document.getElementById('quickMineDismissLbl');
+  const btn = document.getElementById('quickMineDismissBtn');
+  if (!lbl) return;
+  const savedOpen = isMineSavedStateOpen();
+  const dirty = !savedOpen && !!(window.DM2 && typeof window.DM2.hasMineDraft === 'function' && window.DM2.hasMineDraft());
+  lbl.textContent = dirty ? 'Save Draft' : 'Close';
+  if (btn) btn.setAttribute('aria-label', dirty ? 'Save draft and close Quick Mine' : 'Close Quick Mine');
+}
+function updateMineAdvSummary() {
+  const hintEl = document.getElementById('mineAdvSummaryHint');
+  const localPill = document.getElementById('mineLocalPill');
+  const loc = !!(document.getElementById('mineLocalOnlyChk') && document.getElementById('mineLocalOnlyChk').checked);
+  if (localPill) localPill.hidden = !loc;
+  if (!hintEl) return;
+  const parts = [];
+  if (loc) parts.push('Local only');
+  const ctxEl = document.getElementById('sceneContextSelect');
+  if (ctxEl && ctxEl.value && ctxEl.value !== 'default') parts.push('Ctx: ' + ctxEl.value);
+  const fhEl = document.getElementById('sceneFrontHintChk');
+  if (fhEl && fhEl.checked) parts.push('Front hint');
+  const hmmEl = document.getElementById('hmmInput');
+  if (hmmEl && hmmEl.value.trim()) parts.push('HMM');
+  const slots = Array.isArray(sentenceSlots) ? sentenceSlots : [];
+  let hasSplit = false, hasNoMerge = false, hasLineHint = false, hasLineFh = false;
+  const extraGroups = new Set();
+  slots.forEach(s => {
+    if (!s) return;
+    if (s.splitClozes) hasSplit = true;
+    if (s.mergeAdjacent === false) hasNoMerge = true;
+    if ((s.hint || '').trim()) hasLineHint = true;
+    if (s.frontHint) hasLineFh = true;
+    if (s.activeGroup > 1) extraGroups.add(s.activeGroup);
+    const cg = s.clozeGroups || {};
+    Object.keys(cg).forEach(k => { if (cg[k] >= 2) extraGroups.add(cg[k]); });
+  });
+  if (hasSplit) parts.push('Split');
+  if (hasNoMerge) parts.push('No merge');
+  if (hasLineHint) parts.push('Line hint');
+  if (hasLineFh) parts.push('Line front hint');
+  if (extraGroups.size > 0) {
+    const sorted = Array.from(extraGroups).sort((a, b) => a - b);
+    parts.push('Blank ' + sorted.join('/'));
+  }
+  hintEl.textContent = parts.join(' · ');
+}
+function applyMinePrefsToForm(opts) {
+  opts = opts || {};
+  const prefs = getMinePrefs();
+  const det = document.getElementById('mineAdvDetails');
+  if (det) det.open = prefs.advOpen;
+  syncMineOcrModeUI(prefs.ocrMode);
+  if (!opts.uiOnly) {
+    const fh = document.getElementById('sceneFrontHintChk');
+    if (fh) fh.checked = prefs.sceneFrontHint;
+    const ctx = document.getElementById('sceneContextSelect');
+    if (ctx) ctx.value = prefs.contextMode;
+    const loc = document.getElementById('mineLocalOnlyChk');
+    if (loc) loc.checked = prefs.localOnly;
+  }
+  updateMineAdvSummary();
+}
+function resetMineSavedState() {
+  const formWrap = document.getElementById('mineFormWrap');
+  const savedEl = document.getElementById('mineSavedState');
+  if (savedEl) {
+    savedEl.hidden = true;
+    savedEl.innerHTML = '';
+  }
+  if (formWrap) formWrap.hidden = false;
+  updateQuickMineDismissLabel();
+}
+function updateMineSavedQueuedNote(show) {
+  const note = document.getElementById('mineSavedQueuedNote');
+  if (!note) return;
+  if (show) {
+    note.textContent = 'Queued shared text is ready in your next draft — tap Mine Another to edit.';
+    note.hidden = false;
+  } else {
+    note.textContent = '';
+    note.hidden = true;
+  }
+}
+function showMineSavedState(info) {
+  const formWrap = document.getElementById('mineFormWrap');
+  const savedEl = document.getElementById('mineSavedState');
+  if (!formWrap || !savedEl || !info) return;
+  const statsPart = (typeof info.todayCount === 'number' && typeof info.goal === 'number')
+    ? (' · Today ' + info.todayCount + '/' + info.goal)
+    : '';
+  const headline = (info.localOnly ? 'Local scene saved' : 'Scene saved') + statsPart;
+  const streakLine = typeof info.streak === 'number' ? (info.streak + 'd streak') : '';
+  const imgUrl = info.image ? mediaUrl(info.image) : '';
+  const thumbHtml = imgUrl
+    ? '<img class="mine-saved-thumb" src="' + escHtml(imgUrl) + '" alt="Saved scene thumbnail">'
+    : '<div class="mine-saved-thumb mine-saved-thumb-fb" aria-hidden="true">字</div>';
+  const celebrateHtml = info.goalJustMet
+    ? '<div class="mine-goal-celebrate">' +
+        '<span class="chop-status mine-goal-seal" aria-hidden="true">成</span>' +
+        '<div><strong>Daily goal reached</strong>' +
+        '<div class="mini">' + info.todayCount + '/' + info.goal + ' today' + (streakLine ? (' · ' + streakLine) : '') + '</div></div>' +
+      '</div>'
+    : '';
+  const checkIco = (window.DMIcon ? window.DMIcon('check', 16) : '');
+  savedEl.innerHTML =
+    '<div class="mine-saved-card">' +
+      '<div class="mine-saved-head">' +
+        '<span class="mine-saved-check" aria-hidden="true">' + checkIco + '</span>' +
+        '<div class="mine-saved-titles">' +
+          '<h2 class="mine-saved-title">' + escHtml(headline) + '</h2>' +
+          (streakLine ? '<div class="mini">' + escHtml(streakLine) + '</div>' : '') +
+        '</div>' +
+      '</div>' +
+      celebrateHtml +
+      '<div class="mine-saved-preview">' +
+        thumbHtml +
+        '<div class="mine-saved-copy">' +
+          (info.firstPlain ? '<div class="mine-saved-zh" lang="zh-Hans">' + escHtml(info.firstPlain) + '</div>' : '') +
+          (info.meaning ? '<div class="mine-saved-meaning">' + escHtml(info.meaning) + '</div>' : '') +
+        '</div>' +
+      '</div>' +
+      '<p id="mineSavedQueuedNote" class="mini mine-saved-queued" hidden></p>' +
+      '<div class="mine-saved-actions">' +
+        '<button type="button" class="btn btn-primary" onclick="mineAnotherScene()">Mine Another</button>' +
+        '<button type="button" class="btn btn-ghost" onclick="viewLastSavedScene()">View Scene</button>' +
+        '<button type="button" class="btn btn-ghost" onclick="closeQuickMine()">Done</button>' +
+      '</div>' +
+    '</div>';
+  formWrap.hidden = true;
+  savedEl.hidden = false;
+  const ov = document.getElementById('quickMineOverlay');
+  if (ov) ov.scrollTop = 0;
+  updateQuickMineDismissLabel();
+}
+function mineAnotherScene() {
+  resetMineSavedState();
+  const ta = document.getElementById('ta-0');
+  if (ta && typeof ta.focus === 'function') ta.focus();
+}
+function viewLastSavedScene() {
+  const last = window._lastSavedScene;
+  const id = last && last.id ? last.id : '';
+  resetMineSavedState();
+  if (typeof closeQuickMine === 'function') closeQuickMine();
+  if (id && typeof openSceneDetail === 'function') openSceneDetail(id);
+}
+window.getMinePrefs = getMinePrefs;
+window.saveMinePref = saveMinePref;
+window.setMineOcrMode = setMineOcrMode;
+window.applyMinePrefsToForm = applyMinePrefsToForm;
+window.updateMineAdvSummary = updateMineAdvSummary;
+window.isMineSavedStateOpen = isMineSavedStateOpen;
+window.updateQuickMineDismissLabel = updateQuickMineDismissLabel;
+window.resetMineSavedState = resetMineSavedState;
+window.updateMineSavedQueuedNote = updateMineSavedQueuedNote;
+window.showMineSavedState = showMineSavedState;
+window.mineAnotherScene = mineAnotherScene;
+window.viewLastSavedScene = viewLastSavedScene;
 function loadStats() {
   try {
     const s = JSON.parse(localStorage.getItem(STATS_KEY) || '{}');
@@ -441,6 +967,112 @@ function remapClozeGroupsOnModeToggle(slot, newCharMode) {
   slot.clozedIdx = [];
 }
 
+function updateSlotTextPreservingClozes(slot, newText) {
+  ensureSlotGroups(slot);
+  const oldText = typeof slot.text === 'string' ? slot.text : '';
+  const nextText = typeof newText === 'string' ? newText : String(newText || '');
+  if (!nextText.trim()) {
+    slot.text = nextText;
+    slot.clozedIdx = [];
+    slot.clozeGroups = {};
+    return slot;
+  }
+  if (oldText === nextText) return slot;
+  const oldToks = segmentForSlot(oldText, !!slot.charMode);
+  const oldCharGroup = new Map();
+  let off = 0;
+  oldToks.forEach((t, ti) => {
+    const len = Array.from(t.text).length;
+    const g = (slot.clozeGroups && slot.clozeGroups[ti]) || 0;
+    if (g > 0) {
+      for (let k = 0; k < len; k++) oldCharGroup.set(off + k, g);
+    }
+    off += len;
+  });
+  if (oldCharGroup.size === 0) {
+    slot.text = nextText;
+    slot.clozedIdx = [];
+    slot.clozeGroups = {};
+    return slot;
+  }
+  const oldChars = Array.from(oldText);
+  const newChars = Array.from(nextText);
+  const n = oldChars.length;
+  const m = newChars.length;
+  const oldForNew = new Int32Array(m).fill(-1);
+  let pre = 0;
+  while (pre < n && pre < m && oldChars[pre] === newChars[pre]) {
+    oldForNew[pre] = pre;
+    pre++;
+  }
+  let suf = 0;
+  while (suf < n - pre && suf < m - pre && oldChars[n - 1 - suf] === newChars[m - 1 - suf]) {
+    oldForNew[m - 1 - suf] = n - 1 - suf;
+    suf++;
+  }
+  const om = n - pre - suf;
+  const nm = m - pre - suf;
+  if (om > 0 && nm > 0 && om * nm <= 40000) {
+    const cols = nm + 1;
+    const dp = new Int32Array((om + 1) * cols);
+    for (let i = 1; i <= om; i++) {
+      const oc = oldChars[pre + i - 1];
+      const row = i * cols;
+      const prevRow = (i - 1) * cols;
+      for (let j = 1; j <= nm; j++) {
+        if (oc === newChars[pre + j - 1]) dp[row + j] = dp[prevRow + j - 1] + 1;
+        else dp[row + j] = dp[prevRow + j] >= dp[row + j - 1] ? dp[prevRow + j] : dp[row + j - 1];
+      }
+    }
+    const lcsLen = dp[om * cols + nm];
+    const maxMid = Math.max(om, nm);
+    if (!(maxMid > 4 && (lcsLen / maxMid) < 0.25)) {
+      let i = om, j = nm;
+      while (i > 0 && j > 0) {
+        if (oldChars[pre + i - 1] === newChars[pre + j - 1]) {
+          oldForNew[pre + j - 1] = pre + i - 1;
+          i--; j--;
+        } else if (dp[(i - 1) * cols + j] >= dp[i * cols + j - 1]) {
+          i--;
+        } else {
+          j--;
+        }
+      }
+    }
+  }
+  const newToks = segmentForSlot(nextText, !!slot.charMode);
+  const nextGroups = {};
+  let noff = 0;
+  newToks.forEach((t, ti) => {
+    const tLen = Array.from(t.text).length;
+    if (t.isHz || t.isWord) {
+      const votes = new Map();
+      for (let k = 0; k < tLen; k++) {
+        const oi = oldForNew[noff + k];
+        if (oi >= 0 && oldCharGroup.has(oi)) {
+          const g = oldCharGroup.get(oi);
+          votes.set(g, (votes.get(g) || 0) + 1);
+        }
+      }
+      let bestG = 0;
+      let bestCount = 0;
+      votes.forEach((cnt, g) => {
+        if (cnt > bestCount || (cnt === bestCount && g < bestG)) {
+          bestCount = cnt;
+          bestG = g;
+        }
+      });
+      if (bestG > 0) nextGroups[ti] = bestG;
+    }
+    noff += tLen;
+  });
+  slot.text = nextText;
+  slot.clozedIdx = [];
+  slot.clozeGroups = nextGroups;
+  return slot;
+}
+window.updateSlotTextPreservingClozes = updateSlotTextPreservingClozes;
+
 function ensureSlotGroups(slot) {
   if (!slot.clozeGroups || typeof slot.clozeGroups !== 'object') {
     slot.clozeGroups = {};
@@ -459,10 +1091,11 @@ function autoPinyin(text) {
 }
 
 function toneOf(syl) {
-  if (/[āēīōūǖ]/.test(syl)) return 1;
-  if (/[áéíóúǘ]/.test(syl)) return 2;
-  if (/[ǎěǐǒǔǚ]/.test(syl)) return 3;
-  if (/[àèìòùǜ]/.test(syl)) return 4;
+  const s = (typeof String.prototype.normalize === 'function') ? String(syl || '').normalize('NFC') : String(syl || '');
+  if (/[āēīōūǖĀĒĪŌŪǕ]/.test(s)) return 1;
+  if (/[áéíóúǘńḿÁÉÍÓÚǗŃḾ]/.test(s)) return 2;
+  if (/[ǎěǐǒǔǚňǍĚǏǑǓǙŇ]/.test(s)) return 3;
+  if (/[àèìòùǜǹÀÈÌÒÙǛǸ]/.test(s)) return 4;
   return 0;
 }
 
@@ -479,30 +1112,45 @@ function escHtml(s) {
 }
 
 function addSentenceSlot(initialText) {
+  if (_savingScene) return;
   if (sentenceSlots.length >= 4) { toast('Max 4 lines per scene'); return; }
-  sentenceSlots.push({ text: initialText || '', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: initialText ? autoPinyin(initialText) : '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false });
+  const txt = typeof initialText === 'string' ? initialText : '';
+  const prefs = typeof getMinePrefs === 'function' ? getMinePrefs() : { splitClozes: false, mergeAdjacent: true };
+  sentenceSlots.push({ text: txt, clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: txt ? autoPinyin(txt) : '', pinyinEdited: false, splitClozes: !!prefs.splitClozes, mergeAdjacent: prefs.mergeAdjacent !== false, hint: '', frontHint: false });
   renderSentences();
   if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+  if (typeof updateQuickMineDismissLabel === 'function') updateQuickMineDismissLabel();
+  if (typeof updateMineAdvSummary === 'function') updateMineAdvSummary();
 }
 
 function removeSentenceSlot(idx) {
+  if (_savingScene) return;
   if (sentenceSlots.length <= 1) return;
   sentenceSlots.splice(idx, 1);
   renderSentences();
   if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+  if (typeof updateQuickMineDismissLabel === 'function') updateQuickMineDismissLabel();
+  if (typeof updateMineAdvSummary === 'function') updateMineAdvSummary();
 }
 
 function onSentenceInput(idx, val) {
+  if (_savingScene) return;
   const slot = ensureSlotGroups(sentenceSlots[idx]);
-  slot.text = val;
-  slot.clozedIdx = [];
-  slot.clozeGroups = {};
+  if (typeof updateSlotTextPreservingClozes === 'function') updateSlotTextPreservingClozes(slot, val);
+  else {
+    slot.text = val;
+    slot.clozedIdx = [];
+    slot.clozeGroups = {};
+  }
   if (!slot.pinyinEdited) slot.pinyin = autoPinyin(val);
   renderChipsAndPinyin(idx);
   if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+  if (typeof updateQuickMineDismissLabel === 'function') updateQuickMineDismissLabel();
+  if (typeof updateMineAdvSummary === 'function') updateMineAdvSummary();
 }
 
 function setSlotActiveGroup(sIdx, g) {
+  if (_savingScene) return;
   const slot = ensureSlotGroups(sentenceSlots[sIdx]);
   slot.activeGroup = g;
   renderSentences();
@@ -510,6 +1158,7 @@ function setSlotActiveGroup(sIdx, g) {
 }
 
 function toggleSlotCharMode(sIdx) {
+  if (_savingScene) return;
   const slot = ensureSlotGroups(sentenceSlots[sIdx]);
   remapClozeGroupsOnModeToggle(slot, !slot.charMode);
   renderSentences();
@@ -517,12 +1166,14 @@ function toggleSlotCharMode(sIdx) {
 }
 
 function toggleChip(sIdx, tIdx) {
+  if (_savingScene) return;
   const slot = ensureSlotGroups(sentenceSlots[sIdx]);
   const g = slot.activeGroup || 1;
   if (slot.clozeGroups[tIdx] === g) delete slot.clozeGroups[tIdx];
   else slot.clozeGroups[tIdx] = g;
   renderChipsAndPinyin(sIdx);
   if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+  if (typeof updateMineAdvSummary === 'function') updateMineAdvSummary();
 }
 
 function renderSlotChipsHtml(slot, onClickName, idxArg) {
@@ -534,7 +1185,7 @@ function renderSlotChipsHtml(slot, onClickName, idxArg) {
     const cls = g > 0 ? ' clozed g' + g : '';
     const badge = g > 0 ? '<sup class="gbadge">' + g + '</sup>' : '';
     const args = idxArg !== null ? idxArg + ',' + ti : String(ti);
-    return '<span class="chip' + cls + '" onclick="' + onClickName + '(' + args + ')">' + escHtml(t.text) + badge + '</span>';
+    return '<button type="button" class="chip' + cls + '" aria-pressed="' + (g > 0 ? 'true' : 'false') + '" onclick="' + onClickName + '(' + args + ')">' + escHtml(t.text) + badge + '</button>';
   }).join('');
 }
 
@@ -543,12 +1194,29 @@ function renderBlankBarHtml(slot, groupFn, modeFn, idxArg) {
   const prefix = idxArg !== null ? idxArg + ',' : '';
   const pills = [1, 2, 3, 4].map(g => {
     const act = slot.activeGroup === g ? ' act-' + g : '';
-    return '<button type="button" class="bpill' + act + '" style="min-width:30px;padding:4px 8px" aria-label="Blank ' + g + '" onclick="' + groupFn + '(' + prefix + g + ')">' + g + '</button>';
+    return '<button type="button" class="bpill' + act + '" aria-label="Blank ' + g + '" aria-pressed="' + (slot.activeGroup === g ? 'true' : 'false') + '" onclick="' + groupFn + '(' + prefix + g + ')">' + g + '</button>';
   }).join('');
   const modeArg = idxArg !== null ? idxArg : '';
   const modeLabel = slot.charMode ? 'Chars' : 'Words';
-  return '<div class="blank-bar" style="flex-wrap:nowrap"><div class="blank-pills"><span style="font-size:11.5px;color:var(--muted);margin-right:2px">Blank:</span>' + pills + '</div>' +
-    '<button type="button" class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:11.5px;min-height:30px;flex-shrink:0" onclick="' + modeFn + '(' + modeArg + ')">' + modeLabel + '</button></div>';
+  return '<div class="blank-bar"><div class="blank-pills"><span style="font-size:11.5px;color:var(--muted);margin-right:2px">Blank:</span>' + pills + '</div>' +
+    '<button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0" onclick="' + modeFn + '(' + modeArg + ')">' + modeLabel + '</button></div>';
+}
+
+function renderSlotModeBarHtml(slot, idx) {
+  ensureSlotGroups(slot);
+  const modeLabel = slot.charMode ? 'Chars' : 'Words';
+  const blankTag = slot.activeGroup > 1 ? (' · Blank ' + slot.activeGroup) : '';
+  return '<div class="blank-bar"><span class="mini">Tap chips to blank' + blankTag + '</span>' +
+    '<button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0" onclick="toggleSlotCharMode(' + idx + ')">' + modeLabel + '</button></div>';
+}
+
+function renderBlankPillsHtml(slot, idx) {
+  ensureSlotGroups(slot);
+  const pills = [1, 2, 3, 4].map(g => {
+    const act = slot.activeGroup === g ? ' act-' + g : '';
+    return '<button type="button" class="bpill' + act + '" aria-label="Blank ' + g + '" aria-pressed="' + (slot.activeGroup === g ? 'true' : 'false') + '" onclick="setSlotActiveGroup(' + idx + ',' + g + ')">' + g + '</button>';
+  }).join('');
+  return '<div class="blank-pills mine-adv-blanks"><span style="font-size:11.5px;color:var(--muted);margin-right:2px">Blank group:</span>' + pills + '</div>';
 }
 
 function renderSlotPreviewHtml(slot) {
@@ -565,6 +1233,10 @@ function renderSlotPreview(idx) {
   if (el && sentenceSlots[idx]) el.innerHTML = renderSlotPreviewHtml(sentenceSlots[idx]);
 }
 
+function renderAllSlotPreviews() {
+  sentenceSlots.forEach((_, idx) => renderSlotPreview(idx));
+}
+
 function renderChipsAndPinyin(idx) {
   const slot = sentenceSlots[idx];
   const chipsEl = document.getElementById('chips-' + idx);
@@ -578,26 +1250,37 @@ function renderSentences() {
   const container = document.getElementById('sentencesList');
   container.innerHTML = sentenceSlots.map((slot, idx) => {
     ensureSlotGroups(slot);
-    const rmBtn = sentenceSlots.length > 1 ? '<button class="btn btn-danger btn-sm" onclick="removeSentenceSlot(' + idx + ')">Delete line</button>' : '<button class="btn btn-ghost btn-sm" onclick="onSentenceInput(' + idx + ', String());renderSentences()">Clear</button>';
+    const rmBtn = sentenceSlots.length > 1 ? '<button type="button" class="btn btn-danger btn-sm" onclick="removeSentenceSlot(' + idx + ')">Delete line</button>' : '<button type="button" class="btn btn-ghost btn-sm" onclick="onSentenceInput(' + idx + ', String());renderSentences()">Clear</button>';
     return '<div class="sent-block">' +
       '<div class="sent-top"><span>Line ' + (idx + 1) + '</span>' + rmBtn + '</div>' +
       '<textarea id="ta-' + idx + '" rows="2" style="resize:none" placeholder="Paste Simplified Chinese line..." oninput="onSentenceInput(' + idx + ', this.value)">' + escHtml(slot.text) + '</textarea>' +
-      renderBlankBarHtml(slot, 'setSlotActiveGroup', 'toggleSlotCharMode', idx) +
+      renderSlotModeBarHtml(slot, idx) +
       '<div class="chips" id="chips-' + idx + '"></div>' +
-      '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px">' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (slot.splitClozes ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].splitClozes=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Split clozes (1 line per blank)</label>' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer"><input type="checkbox" ' + (slot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].mergeAdjacent=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Merge adjacent in same blank</label>' +
-      '</div>' +
       '<div id="preview-' + idx + '"></div>' +
       '<div class="py-row">' +
         '<input id="py-' + idx + '" type="text" placeholder="Auto-pinyin (Back only)" value="' + escHtml(slot.pinyin) + '" oninput="sentenceSlots[' + idx + '].pinyin=this.value; sentenceSlots[' + idx + '].pinyinEdited=true;if(window.v2SaveMineDraft)window.v2SaveMineDraft()">' +
         '<button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Speak line" onclick="speakText(sentenceSlots[' + idx + '].text)">' + (window.DMIcon ? window.DMIcon('volume', 15) : '') + '</button>' +
       '</div>' +
-      '<input id="hint-' + idx + '" type="text" placeholder="Line hint / meaning (optional)" value="' + escHtml(slot.hint || '') + '" oninput="sentenceSlots[' + idx + '].hint=this.value;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()" style="margin-top:8px">' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;margin-top:6px"><input type="checkbox" ' + (slot.frontHint ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].frontHint=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft()"> Show hint inside [ ___ ] on Front</label>' +
     '</div>';
   }).join('');
+  const advLines = document.getElementById('mineAdvLines');
+  if (advLines) {
+    advLines.innerHTML = sentenceSlots.map((slot, idx) => {
+      ensureSlotGroups(slot);
+      return '<div class="mine-adv-line-block">' +
+        (sentenceSlots.length > 1 ? '<div class="mine-adv-line-head">Line ' + (idx + 1) + '</div>' : '') +
+        renderBlankPillsHtml(slot, idx) +
+        '<div class="mine-adv-checks">' +
+          '<label class="mine-adv-check"><input type="checkbox" ' + (slot.splitClozes ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].splitClozes=this.checked;saveMinePref(\'splitClozes\',this.checked);renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateMineAdvSummary()"><span>Split clozes (1 line per blank)</span></label>' +
+          '<label class="mine-adv-check"><input type="checkbox" ' + (slot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].mergeAdjacent=this.checked;saveMinePref(\'mergeAdjacent\',this.checked);renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateMineAdvSummary()"><span>Merge adjacent in same blank</span></label>' +
+        '</div>' +
+        '<input id="hint-' + idx + '" type="text" placeholder="Line hint / meaning (optional)" value="' + escHtml(slot.hint || '') + '" oninput="sentenceSlots[' + idx + '].hint=this.value;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateQuickMineDismissLabel();updateMineAdvSummary()" style="margin-top:8px">' +
+        '<label class="mine-adv-check" style="margin-top:6px"><input type="checkbox" ' + (slot.frontHint ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].frontHint=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateMineAdvSummary()"><span>Show hint inside [ ___ ] on Front</span></label>' +
+      '</div>';
+    }).join('');
+  }
   sentenceSlots.forEach((_, idx) => renderChipsAndPinyin(idx));
+  if (typeof updateMineAdvSummary === 'function') updateMineAdvSummary();
 }
 
 let carSlides = [];
@@ -608,11 +1291,29 @@ let carPanX = 0;
 let carPanY = 0;
 let carMainIdx = -1;
 let carTouchX = 0;
+let _carPickGen = 0;
+let _carSessionGen = 0;
+let _carObjectUrls = [];
 window._closeModalIfOpen = function() {
   const cd = document.getElementById('carouselDialog');
   if (cd && cd.style.display === 'flex') { closeCarousel(); return true; }
   return !!(window._closeShotIfOpen && window._closeShotIfOpen());
 };
+
+function carResetZoom() {
+  carZoomBtm = false;
+  carScale = 1;
+  carPanX = 0;
+  carPanY = 0;
+}
+
+function carRevokeObjectUrls() {
+  if (!_carObjectUrls.length) return;
+  for (let i = 0; i < _carObjectUrls.length; i++) {
+    try { URL.revokeObjectURL(_carObjectUrls[i]); } catch (_) {}
+  }
+  _carObjectUrls = [];
+}
 
 function openCarouselPicker() {
   const inp = document.getElementById('carouselInput');
@@ -620,36 +1321,138 @@ function openCarouselPicker() {
   inp.click();
 }
 
-function handleCarouselPick(ev) {
-  const files = Array.from((ev && ev.target && ev.target.files) || []);
-  if (!files.length) return;
-  carSlides = []; carIdx = 0; carZoomBtm = false;
-  carMainIdx = currentImageData ? -1 : 0;
-  let loaded = 0;
-  files.forEach((f, i) => {
+function readCarouselFileAsDataUrl(file) {
+  return new Promise(resolve => {
     const r = new FileReader();
-    r.onload = e => { carSlides[i] = e.target.result; loaded++; if (loaded === files.length) openCarouselModal(); };
-    r.readAsDataURL(f);
+    r.onload = e => resolve(e && e.target ? (e.target.result || '') : '');
+    r.onerror = () => resolve('');
+    r.onabort = () => resolve('');
+    try { r.readAsDataURL(file); } catch (_) { resolve(''); }
   });
+}
+
+function downscaleCarouselDataUrl(dataUrl) {
+  return new Promise(resolve => {
+    if (!dataUrl || typeof Image !== 'function') { resolve(dataUrl || ''); return; }
+    const img = new Image();
+    img.onload = () => {
+      if (!img.naturalWidth || !img.naturalHeight || img.naturalWidth * img.naturalHeight > 100000000) {
+        resolve('');
+        return;
+      }
+      const maxDim = 1600;
+      let w = img.naturalWidth, h = img.naturalHeight;
+      if (w <= maxDim && h <= maxDim) { resolve(dataUrl); return; }
+      const sc = Math.min(maxDim / w, maxDim / h);
+      w = Math.max(1, Math.round(w * sc));
+      h = Math.max(1, Math.round(h * sc));
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        cv.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(cv.toDataURL('image/jpeg', 0.86));
+      } catch (_) {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve('');
+    img.src = dataUrl;
+  });
+}
+
+async function handleCarouselPick(ev) {
+  const rawFiles = Array.from((ev && ev.target && ev.target.files) || []);
+  if (ev && ev.target) ev.target.value = '';
+  if (!rawFiles.length) return;
+  const pickGen = ++_carPickGen;
+  let capped = false;
+  let files = rawFiles;
+  if (files.length > 30) {
+    files = files.slice(0, 30);
+    capped = true;
+  }
+  const validFiles = [];
+  let skipped = 0;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    if (!f || !/^image\//.test(f.type || '') || f.size > 20 * 1024 * 1024) {
+      skipped++;
+      continue;
+    }
+    validFiles.push(f);
+  }
+  if (!validFiles.length) {
+    toast('Choose supported images under 20 MB');
+    return;
+  }
+  const loaded = [];
+  let failed = 0;
+  for (let i = 0; i < validFiles.length; i++) {
+    if (pickGen !== _carPickGen) return;
+    const rawUrl = await readCarouselFileAsDataUrl(validFiles[i]);
+    if (pickGen !== _carPickGen) return;
+    if (!rawUrl) { failed++; continue; }
+    const scaled = await downscaleCarouselDataUrl(rawUrl);
+    if (pickGen !== _carPickGen) return;
+    if (!scaled) { failed++; continue; }
+    loaded.push(scaled);
+  }
+  if (pickGen !== _carPickGen) return;
+  if (!loaded.length) {
+    toast('Could not read selected image(s)');
+    return;
+  }
+  carSlides = loaded;
+  carIdx = 0;
+  carResetZoom();
+  carMainIdx = currentImageData ? -1 : 0;
+  if (capped || skipped > 0 || failed > 0) {
+    const parts = [];
+    if (capped) parts.push('first 30 used');
+    if (skipped > 0) parts.push(skipped + ' unsupported/large skipped');
+    if (failed > 0) parts.push(failed + ' unreadable');
+    toast('Carousel loaded (' + parts.join(', ') + ')');
+  }
+  openCarouselModal();
 }
 
 function openCarouselModal(slidesOpt) {
   if (Array.isArray(slidesOpt) && slidesOpt.length) {
-    carSlides = slidesOpt.slice(); carIdx = 0; carZoomBtm = false;
+    carSlides = slidesOpt.slice(); carIdx = 0;
     carMainIdx = currentImageData ? -1 : 0;
   }
   if (!carSlides.length) return;
-  document.getElementById('carouselDialog').style.display = 'flex';
+  _carSessionGen++;
+  carResetZoom();
+  const cd = document.getElementById('carouselDialog');
+  if (cd) cd.style.display = 'flex';
+  const ocrBtn = document.getElementById('carOcr');
+  if (ocrBtn) ocrBtn.disabled = false;
+  if (window.DM2Nav && typeof window.DM2Nav.syncBodyLock === 'function') window.DM2Nav.syncBodyLock();
   renderCarousel();
 }
 
 function closeCarousel() {
-  document.getElementById('carouselDialog').style.display = 'none';
+  _carSessionGen++;
+  carResetZoom();
+  const cd = document.getElementById('carouselDialog');
+  if (cd) cd.style.display = 'none';
+  const img = document.getElementById('carImg');
+  if (img) {
+    img.removeAttribute('src');
+    img.style.transform = '';
+  }
+  const ocrBtn = document.getElementById('carOcr');
+  if (ocrBtn) ocrBtn.disabled = false;
+  carRevokeObjectUrls();
+  carMainIdx = -1;
   carSlides = [];
+  if (window.DM2Nav && typeof window.DM2Nav.syncBodyLock === 'function') window.DM2Nav.syncBodyLock();
 }
 
 function carMove(delta) {
   if (!carSlides.length) return;
+  carResetZoom();
   carIdx = (carIdx + delta + carSlides.length) % carSlides.length;
   renderCarousel();
 }
@@ -660,12 +1463,20 @@ function carApplyTransform() {
 }
 function carZoomStep(dz) {
   carScale = Math.max(1, Math.min(6, +(carScale + dz).toFixed(2)));
-  if (carScale <= 1.01) { carScale = 1; carPanX = 0; carPanY = 0; }
+  if (carScale <= 1.01) { carResetZoom(); }
   carApplyTransform();
 }
 function carToggleZoom() {
   carZoomBtm = !carZoomBtm;
-  if (carZoomBtm) { carScale = 2.4; carPanX = 0; carPanY = -65; } else { carScale = 1; carPanX = 0; carPanY = 0; }
+  if (carZoomBtm) {
+    const st = document.getElementById('carStage');
+    const stageH = (st && st.clientHeight) || 360;
+    carScale = 2.4;
+    carPanX = 0;
+    carPanY = -Math.round(stageH * 0.16);
+  } else {
+    carResetZoom();
+  }
   renderCarousel();
 }
 function carSetMain() { carMainIdx = carIdx; renderCarousel(); toast('Slide ' + (carIdx + 1) + ' set as Main Shot'); }
@@ -706,47 +1517,80 @@ function carGetVisibleCropDataUrl() {
 async function carRunOcr() {
   if (!carSlides.length || !window.runDragonOcr) return toast('OCR not ready');
   const btn = document.getElementById('carOcr');
+  if (!btn || btn.disabled) return;
+  const cd = document.getElementById('carouselDialog');
+  const ocrGen = _carSessionGen;
+  const slideNum = carIdx + 1;
   const prev = btn.innerHTML; btn.disabled = true; btn.textContent = 'OCR...';
   try {
     const hanziOnly = document.getElementById('carHanziOnly').checked;
-    const cropUrl = carGetVisibleCropDataUrl(); const txt = await window.runDragonOcr(cropUrl, msg => { btn.textContent = msg.slice(0, 14); }, { subtitleOnly: false, hanziOnly });
+    const cropUrl = carGetVisibleCropDataUrl();
+    const txt = await window.runDragonOcr(cropUrl, msg => {
+      if (ocrGen === _carSessionGen && cd && cd.style.display === 'flex') btn.textContent = msg.slice(0, 14);
+    }, { subtitleOnly: false, hanziOnly });
+    if (ocrGen !== _carSessionGen || !cd || cd.style.display !== 'flex') return;
     if (txt) {
       const box = document.getElementById('carNote');
       box.value = (box.value.trim() ? box.value.trim() + String.fromCharCode(10) : '') + txt;
-      toast('OCR added slide ' + (carIdx + 1));
+      toast('OCR added slide ' + slideNum);
     } else { toast('No Chinese text found'); }
   } catch (err) {
+    if (ocrGen !== _carSessionGen || !cd || cd.style.display !== 'flex') return;
     toast('OCR error: ' + (err && err.message ? err.message : String(err || 'Unknown')));
-  } finally { btn.disabled = false; btn.innerHTML = prev; }
+  } finally {
+    if (ocrGen === _carSessionGen) { btn.disabled = false; btn.innerHTML = prev; }
+  }
 }
 
 function carApplyLines() {
+  if (_savingScene) return;
+  if (window._editingCardImgId) return;
   const raw = document.getElementById('carNote').value || '';
   const lines = raw.split(String.fromCharCode(10)).map(x => x.trim()).filter(Boolean);
   if (!lines.length && carMainIdx < 0) return toast('Add at least 1 line or pick a Main Shot');
+  let added = 0;
   if (lines.length) {
-    let startIdx = 0;
-    if (sentenceSlots.length === 1 && !sentenceSlots[0].text.trim()) { onSentenceInput(0, lines[0]); startIdx = 1; }
-    for (let i = startIdx; i < lines.length; i++) addSentenceSlot(lines[i]);
+    let li = 0;
+    for (let i = 0; i < sentenceSlots.length && li < lines.length; i++) {
+      if (!sentenceSlots[i].text.trim()) { onSentenceInput(i, lines[li++]); }
+    }
+    while (li < lines.length && sentenceSlots.length < 4) {
+      addSentenceSlot(lines[li++]);
+    }
+    added = li;
     renderSentences();
   }
-  if (carMainIdx >= 0 && carSlides[carMainIdx]) {
+  const hasMain = carMainIdx >= 0 && !!carSlides[carMainIdx];
+  if (hasMain) {
+    const pickToken = ++_imagePickGen;
     const _img = new Image();
-    _img.onload = function() {
-      const maxDim = 960; let w = _img.width, h = _img.height;
-      if (w > maxDim || h > maxDim) { const sc = Math.min(maxDim / w, maxDim / h); w = Math.round(w * sc); h = Math.round(h * sc); }
+    _img.onload = async function() {
+      if (_savingScene || pickToken !== _imagePickGen || window._editingCardImgId) return;
+      if (!_img.naturalWidth || !_img.naturalHeight || _img.naturalWidth * _img.naturalHeight > 100000000) {
+        toast('Image is too large');
+        return;
+      }
+      const maxDim = 960; let w = _img.naturalWidth || _img.width, h = _img.naturalHeight || _img.height;
+      if (w > maxDim || h > maxDim) { const sc = Math.min(maxDim / w, maxDim / h); w = Math.max(1, Math.round(w * sc)); h = Math.max(1, Math.round(h * sc)); }
       const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
       cv.getContext("2d").drawImage(_img, 0, 0, w, h);
-      currentImageData = cv.toDataURL("image/jpeg", 0.78);
+      const dataUrl = cv.toDataURL("image/jpeg", 0.78);
+      const saved = await persistMediaDataUrl(dataUrl);
+      if (pickToken !== _imagePickGen || window._editingCardImgId || _savingScene) return;
+      currentImageData = saved;
       currentBackImageData = ""; window._shotHistory = []; window._shotLastSrc = "";
       updateImagePreview();
       if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+      if (window.scheduleMediaGc) window.scheduleMediaGc();
     };
+    _img.onerror = () => toast('Could not read image');
     _img.src = carSlides[carMainIdx];
   }
   document.getElementById('carNote').value = '';
   closeCarousel();
-  toast('Added ' + lines.length + ' line(s)');
+  if (added === 0 && hasMain) toast(lines.length ? 'Main Shot set (4-line limit reached)' : 'Main Shot set');
+  else if (lines.length > added) toast('Added ' + added + ' of ' + lines.length + ' line(s) (max 4)');
+  else toast('Added ' + added + ' line(s)');
 }
 
 (function bindCarPanPinch(){
@@ -780,13 +1624,23 @@ function carApplyLines() {
 })();
 
 async function runMineOcr() {
-  const src = currentBackImageData || currentImageData;
+  if (_savingScene) return;
+  const src = mediaUrl(currentBackImageData || currentImageData);
   if (!src) { toast('Attach a screenshot first'); return; }
   const btn = document.getElementById('ocrShotBtn');
+  if (btn && btn.disabled) return;
+  const pickToken = typeof _imagePickGen === 'number' ? _imagePickGen : 0;
+  const startImg = currentBackImageData || currentImageData;
   const orig = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.textContent = 'OCR...'; }
   try {
-    const txt = await window.runDragonOcr(src, st => { if (btn) btn.textContent = st; }, { hanziOnly: true });
+    const ocrMode = typeof getMinePrefs === 'function' ? getMinePrefs().ocrMode : 'subtitle';
+    const txt = await window.runDragonOcr(src, st => {
+      const curToken = typeof _imagePickGen === 'number' ? _imagePickGen : 0;
+      if (btn && !_savingScene && curToken === pickToken && (currentBackImageData || currentImageData) === startImg) btn.textContent = st;
+    }, { subtitleOnly: ocrMode !== 'full', hanziOnly: true });
+    const curToken = typeof _imagePickGen === 'number' ? _imagePickGen : 0;
+    if (_savingScene || curToken !== pickToken || (currentBackImageData || currentImageData) !== startImg) return;
     const lines = txt.split(String.fromCharCode(10)).map(l => l.trim()).filter(Boolean);
     if (!lines.length) { toast('No Chinese text found'); return; }
     let li = 0;
@@ -799,9 +1653,15 @@ async function runMineOcr() {
     renderSentences();
     toast('OCR added ' + Math.min(lines.length, 4) + ' line(s)!');
   } catch (e) {
+    const curToken = typeof _imagePickGen === 'number' ? _imagePickGen : 0;
+    if (_savingScene || curToken !== pickToken || (currentBackImageData || currentImageData) !== startImg) return;
     toast('OCR error: ' + (e && e.message ? e.message : e));
   } finally {
-    if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    if (btn) {
+      btn.innerHTML = orig;
+      if (_savingScene) _unlockOcrBtnAfterSave = btn;
+      else btn.disabled = false;
+    }
   }
 }
 
@@ -821,11 +1681,13 @@ function handleImagePick(ev) {
   if (!file) return;
   ev.target.value='';
   if (file.size > 20*1024*1024 || !/^image\//.test(file.type)) { toast('Choose a supported image under 20 MB'); return; }
-  if (window._editingCardImgId) return;
+  if (window._editingCardImgId || _savingScene) return;
+  const pickToken = ++_imagePickGen;
   const reader = new FileReader();
   reader.onload = function(e) {
     const img = new Image();
-    img.onload = function() {
+    img.onload = async function() {
+      if (_savingScene || pickToken !== _imagePickGen || window._editingCardImgId) return;
       if (!img.naturalWidth || !img.naturalHeight || img.naturalWidth*img.naturalHeight>100000000) { toast('Image is too large'); return; }
       const maxDim = 960;
       let w = img.width, h = img.height;
@@ -837,12 +1699,16 @@ function handleImagePick(ev) {
       const canvas = document.createElement('canvas');
       canvas.width = w; canvas.height = h;
       canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      currentImageData = canvas.toDataURL('image/jpeg', 0.78);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+      const saved = await persistMediaDataUrl(dataUrl);
+      if (pickToken !== _imagePickGen || window._editingCardImgId || _savingScene) return;
+      currentImageData = saved;
       currentBackImageData = '';
       window._shotHistory = [];
       window._shotLastSrc = '';
       updateImagePreview();
       if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+      if (window.scheduleMediaGc) window.scheduleMediaGc();
     };
     img.onerror=()=>toast('Could not read image');
     img.src = e.target.result;
@@ -856,29 +1722,64 @@ function updateImagePreview() {
   const empty = document.getElementById('imgEmpty');
   const clr = document.getElementById('imgClearRow');
   const info = document.getElementById('imgInfo');
+  const badge = document.getElementById('imgOrigBadge');
   if (currentImageData) {
-    prev.src = currentImageData;
-    prev.style.display = 'block';
+    const resolved = mediaUrl(currentImageData);
+    const frontBroken = !!(resolved && prev.getAttribute('src') === resolved && prev.complete && prev.naturalWidth === 0);
+    if (resolved) {
+      prev.onerror = () => {
+        if (prev.getAttribute('src') !== resolved) return;
+        if (badge) badge.hidden = true;
+        if (info) info.textContent = 'Saved image';
+      };
+      if (prev.getAttribute('src') !== resolved) prev.src = resolved;
+      prev.style.display = 'block';
+    } else {
+      prev.onerror = null;
+      prev.removeAttribute('src');
+      prev.style.display = 'none';
+    }
     empty.style.display = 'none';
     clr.style.display = 'flex';
-    const kb = Math.round((currentImageData.length * 0.75) / 1024);
-    info.textContent = '~' + kb + ' KB JPEG';
+    const backResolved = (typeof currentBackImageData !== 'undefined' && currentBackImageData) ? mediaUrl(currentBackImageData) : '';
+    const hasOrig = !!(resolved && !frontBroken && backResolved && currentBackImageData !== currentImageData);
+    if (badge) badge.hidden = !hasOrig;
+    const isMediaLike = typeof currentImageData === 'string' && /^[\s\u0000-\u001f\u180e\u200b-\u200d\ufeff]*m[\t\n\r]*e[\t\n\r]*d[\t\n\r]*i[\t\n\r]*a[\t\n\r]*:/i.test(currentImageData);
+    const isValidRef = !!(window.DM_MEDIA && typeof window.DM_MEDIA.isMediaRef === 'function' && window.DM_MEDIA.isMediaRef(currentImageData));
+    const rawBytes = isValidRef
+      ? (typeof window.DM_MEDIA.getSizeBytes === 'function' ? window.DM_MEDIA.getSizeBytes(currentImageData) : 0)
+      : (isMediaLike ? 0 : Math.round(currentImageData.length * 0.75));
+    const bytes = (typeof rawBytes === 'number' && Number.isFinite(rawBytes) && rawBytes > 0) ? rawBytes : 0;
+    if (hasOrig) {
+      info.textContent = bytes > 0 ? ('~' + Math.max(1, Math.round(bytes / 1024)) + ' KB · Masked + Original') : 'Masked + Original';
+    } else if (frontBroken) {
+      info.textContent = 'Saved image';
+    } else {
+      info.textContent = bytes > 0 ? ('~' + Math.max(1, Math.round(bytes / 1024)) + ' KB JPEG') : 'Saved image';
+    }
   } else {
+    prev.onerror = null;
+    prev.removeAttribute('src');
     prev.style.display = 'none';
     empty.style.display = 'block';
     clr.style.display = 'none';
+    if (badge) badge.hidden = true;
     info.textContent = 'Auto-compressed';
   }
+  if (typeof updateQuickMineDismissLabel === 'function') updateQuickMineDismissLabel();
 }
 
 function clearImage() {
+  _imagePickGen++;
   currentImageData = '';
   currentBackImageData = '';
   window._shotHistory = [];
   window._shotLastSrc = '';
   document.getElementById('imgInput').value = '';
   updateImagePreview();
+  if (!window._editingCardImgId && typeof window._closeShotIfOpen === 'function') window._closeShotIfOpen();
   if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+  if (window.scheduleMediaGc) window.scheduleMediaGc();
 }
 
 function buildOneClozeRecord(toks, slot, clozeGroupMap, forceC1) {
@@ -903,7 +1804,7 @@ function buildOneClozeRecord(toks, slot, clozeGroupMap, forceC1) {
   const lineHintStr = (slot.hint || '').trim();
   const hintStr = lineHintStr || (_scFh ? _scMean : '');
   const useFrontHint = lineHintStr ? !!slot.frontHint : !!(_scFh && hintStr);
-  const safeFrontHint = hintStr.replace(/::/g, ':').replace(/[{}]/g, '');
+  const safeFrontHint = hintStr.replace(/:{2,}/g, ':').replace(/[{}]/g, '');
   for (let i = 0; i < toks.length; i++) {
     const g = clozeGroupMap.get(i) || 0;
     if (g > 0) {
@@ -915,12 +1816,14 @@ function buildOneClozeRecord(toks, slot, clozeGroupMap, forceC1) {
         }
       }
       targetChunks.push(chunk);
-      const cNum = forceC1 ? 1 : g;
-      ankiCloze += '{{c' + cNum + '::' + chunk + (useFrontHint ? '::' + safeFrontHint : '') + '}}';
-      const blankLabel = useFrontHint ? ('[ ' + escHtml(hintStr) + ' ]') : '[ ___ ]';
+      const rawC = forceC1 ? 1 : parseInt(g, 10);
+      const cNum = (rawC >= 1 && rawC <= 999) ? rawC : 1;
+      const safeChunk = chunk.replace(/:{2,}/g, ':').replace(/[{}]/g, '');
+      ankiCloze += '{{c' + cNum + '::' + safeChunk + (useFrontHint ? '::' + safeFrontHint : '') + '}}';
+      const blankLabel = useFrontHint ? ('[ ' + escHtml(safeFrontHint) + ' ]') : '[ ___ ]';
       maskedHtml += '<span class="blank">' + blankLabel + '</span>';
       revealHtml += '<span class="cloze-mark">' + escHtml(chunk) + '</span>';
-      widgetTeaser += ' ' + (useFrontHint ? '[' + hintStr + ']' : '[ ___ ]') + ' ';
+      widgetTeaser += ' ' + (useFrontHint ? '[' + safeFrontHint + ']' : '[ ___ ]') + ' ';
     } else {
       const txt = toks[i].text;
       ankiCloze += txt;
@@ -957,12 +1860,24 @@ function buildOneClozeRecord(toks, slot, clozeGroupMap, forceC1) {
 function buildSentenceRecords(slot, opts) {
   opts = opts || {};
   ensureSlotGroups(slot);
-  const toks = segmentForSlot(slot.text.trim(), slot.charMode);
+  const rawText = typeof slot.text === 'string' ? slot.text : '';
+  const rawToks = segmentForSlot(rawText, slot.charMode);
+  let leadWs = 0;
+  while (leadWs < rawToks.length && !rawToks[leadWs].isHz && !rawToks[leadWs].isWord && /^\s+$/.test(rawToks[leadWs].text)) {
+    leadWs++;
+  }
+  const toks = segmentForSlot(rawText.trim(), slot.charMode);
   const groupMap = new Map();
   Object.keys(slot.clozeGroups).forEach(k => {
-    const ti = parseInt(k, 10);
-    const g = slot.clozeGroups[k];
-    if (ti >= 0 && ti < toks.length && g > 0) groupMap.set(ti, g);
+    const rawTi = parseInt(k, 10);
+    const g = parseInt(slot.clozeGroups[k], 10);
+    if (!Number.isFinite(rawTi) || !Number.isFinite(g) || g < 1 || g > 999) return;
+    const rawTok = rawToks[rawTi];
+    if (!rawTok || (!rawTok.isHz && !rawTok.isWord)) return;
+    const ti = rawTi - leadWs;
+    if (ti >= 0 && ti < toks.length && (toks[ti].isHz || toks[ti].isWord)) {
+      groupMap.set(ti, g);
+    }
   });
   if (groupMap.size === 0) {
     if (opts.allowEmptyCloze) {
@@ -1007,49 +1922,174 @@ function buildSentenceRecords(slot, opts) {
   return [buildOneClozeRecord(toks, slot, groupMap)];
 }
 
+function commitSavedSceneCard(card, localOnly) {
+  const cards = loadCards();
+  const prevCards = cards.slice();
+  cards.unshift(card);
+  if (!saveCards(cards)) return false;
+  if (window.v2InitNewSceneMeta) {
+    const metaOk = window.v2InitNewSceneMeta(card, { localOnly });
+    if (metaOk === false) {
+      saveCards(prevCards);
+      toast('Could not save scene metadata. Your library is unchanged.');
+      return false;
+    }
+  }
+  const prevStats = typeof loadStats === 'function' ? loadStats() : null;
+  let statsSaved = true;
+  try { recordMinedToday(); } catch (_) { statsSaved = false; }
+  const nextStats = typeof loadStats === 'function' ? loadStats() : null;
+  const goal = (typeof loadSettings === 'function' ? (Number(loadSettings().dailyGoal) || 5) : 5);
+  const goalJustMet = !!(statsSaved && prevStats && nextStats && prevStats.todayCount < goal && nextStats.todayCount >= goal);
+  const prefs = typeof getMinePrefs === 'function' ? getMinePrefs() : null;
+
+  if (!window._editingCardImgId) {
+    clearImage();
+  } else if (Array.isArray(window._shotDraft)) {
+    window._shotDraft = ['', '', [], ''];
+  }
+  sentenceSlots = [{ text: '', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: prefs ? !!prefs.splitClozes : false, mergeAdjacent: prefs ? prefs.mergeAdjacent !== false : true, hint: '', frontHint: false }];
+  renderSentences();
+  document.getElementById('meaningInput').value = '';
+  document.getElementById('hmmInput').value = '';
+  const ctxSel = document.getElementById('sceneContextSelect');
+  if (ctxSel) ctxSel.value = prefs ? prefs.contextMode : 'default';
+  const fhChk = document.getElementById('sceneFrontHintChk');
+  if (fhChk) fhChk.checked = prefs ? !!prefs.sceneFrontHint : false;
+  const locChk = document.getElementById('mineLocalOnlyChk');
+  if (locChk) locChk.checked = prefs ? !!prefs.localOnly : false;
+  if (typeof updateMineAdvSummary === 'function') updateMineAdvSummary();
+  if (window.v2ClearMineDraft) window.v2ClearMineDraft();
+  refreshUI();
+  if (window.v2RecordActivity) window.v2RecordActivity((localOnly ? 'Saved local scene' : 'Mined new scene'));
+  toast(statsSaved ? (localOnly ? 'Saved local scene!' : 'Saved scene card!') : 'Card saved; streak could not be updated.');
+  window._lastSavedScene = {
+    id: card.id,
+    localOnly: !!localOnly,
+    image: card.image || '',
+    firstPlain: (card.sentences && card.sentences[0] && card.sentences[0].plain) || '',
+    meaning: card.meaning || '',
+    todayCount: nextStats ? nextStats.todayCount : null,
+    goal: goal,
+    streak: nextStats ? nextStats.streak : null,
+    goalJustMet: goalJustMet
+  };
+  if (typeof showMineSavedState === 'function') showMineSavedState(window._lastSavedScene);
+  if (typeof updateQuickMineDismissLabel === 'function') updateQuickMineDismissLabel();
+  return true;
+}
+
 function saveSceneCard() {
+  if (_savingScene || window._editingCardImgId) return;
+  if (typeof window._isShotBusy === 'function' && window._isShotBusy()) { toast('Finish or cancel the image editor first'); return; }
   const validSlots = sentenceSlots.filter(s => s.text.trim().length > 0);
   if (validSlots.length === 0) { toast('Paste at least 1 Chinese sentence'); return; }
   const localOnly = !!(document.getElementById('mineLocalOnlyChk') && document.getElementById('mineLocalOnlyChk').checked);
   if (!localOnly) {
     for (let i = 0; i < validSlots.length; i++) {
       const cg = validSlots[i].clozeGroups || {};
-      if (!Object.keys(cg).some(k => cg[k] > 0)) {
+      const hasValidCloze = (typeof segmentForSlot === 'function')
+        ? (() => {
+            const toks = segmentForSlot(validSlots[i].text, validSlots[i].charMode);
+            return Object.keys(cg).some(k => {
+              const ti = parseInt(k, 10);
+              const g = parseInt(cg[k], 10);
+              return Number.isFinite(ti) && Number.isFinite(g) && g >= 1 && g <= 999 && toks[ti] && (toks[ti].isHz || toks[ti].isWord);
+            });
+          })()
+        : Object.keys(cg).some(k => cg[k] > 0);
+      if (!hasValidCloze) {
         toast('Tap at least 1 word to cloze on Line ' + (i + 1) + ' (or enable Local only)');
         return;
       }
     }
   }
-  const sentences = validSlots.flatMap(slot => buildSentenceRecords(slot, { allowEmptyCloze: localOnly })).map(r => Object.assign(r, { id: freshId() }));
-  const card = {
-    id: 'dm_' + freshId(),
-    createdAt: Date.now(),
-    image: currentImageData,
-    exported: false,
-    backImage: (currentBackImageData && currentBackImageData !== currentImageData) ? currentBackImageData : '',
-    meaning: document.getElementById('meaningInput').value.trim(),
-    hmm: document.getElementById('hmmInput').value.trim(),
-    contextMode: (document.getElementById('sceneContextSelect') ? document.getElementById('sceneContextSelect').value : 'off'),
-    sceneFrontHint: !!(document.getElementById('sceneFrontHintChk') && document.getElementById('sceneFrontHintChk').checked),
-    sentences: sentences
-  };
-  const cards = loadCards();
-  cards.unshift(card);
-  if (!saveCards(cards)) return;
-  if (window.v2InitNewSceneMeta) window.v2InitNewSceneMeta(card, { localOnly });
-  let statsSaved = true;
-  try { recordMinedToday(); } catch (_) { statsSaved = false; }
+  const sentences = validSlots.reduce((acc, slot) => acc.concat(buildSentenceRecords(slot, { allowEmptyCloze: localOnly })), []).map(r => Object.assign(r, { id: freshId() }));
+  const ctxVal = document.getElementById('sceneContextSelect') ? document.getElementById('sceneContextSelect').value : 'default';
+  const imgRaw = (currentImageData && currentImageData !== 'null') ? currentImageData : '';
+  const backRaw = (currentBackImageData && currentBackImageData !== 'null' && currentBackImageData !== imgRaw) ? currentBackImageData : '';
+  const meaning = document.getElementById('meaningInput').value.trim();
+  const hmm = document.getElementById('hmmInput').value.trim();
+  const sceneFrontHint = !!(document.getElementById('sceneFrontHintChk') && document.getElementById('sceneFrontHintChk').checked);
 
-  clearImage();
-  sentenceSlots = [];
-  addSentenceSlot('');
-  document.getElementById('meaningInput').value = '';
-  document.getElementById('hmmInput').value = '';
-  if (document.getElementById('mineLocalOnlyChk')) document.getElementById('mineLocalOnlyChk').checked = false;
-  if (window.v2ClearMineDraft) window.v2ClearMineDraft();
-  refreshUI();
-  if (window.v2RecordActivity) window.v2RecordActivity((localOnly ? 'Saved local scene' : 'Mined new scene'));
-  toast(statsSaved ? (localOnly ? 'Saved local scene!' : 'Saved scene card!') : 'Card saved; streak could not be updated.');
+  const buildCardObj = (imgVal, backVal) => {
+    const cleanImg = (imgVal && imgVal !== 'null') ? imgVal : '';
+    const cleanBack = (backVal && backVal !== 'null' && backVal !== cleanImg) ? backVal : '';
+    const card = {
+      id: 'dm_' + freshId(),
+      createdAt: Date.now(),
+      image: cleanImg,
+      exported: false,
+      backImage: cleanBack,
+      meaning: meaning,
+      hmm: hmm,
+      sceneFrontHint: sceneFrontHint,
+      sentences: sentences
+    };
+    if (['off', 'front', 'back'].includes(ctxVal)) card.contextMode = ctxVal;
+    return card;
+  };
+
+  const needsIngest = window.DM_MEDIA && typeof window.DM_MEDIA.putDataUrl === 'function' &&
+    (/^data:image\//i.test(imgRaw) || /^data:image\//i.test(backRaw));
+  if (!needsIngest) {
+    let saveSucceeded = false;
+    try {
+      saveSucceeded = !!commitSavedSceneCard(buildCardObj(imgRaw, backRaw), localOnly);
+    } catch (e) {
+      toast('Could not save scene: ' + (e && e.message ? e.message : 'Error'));
+    }
+    if (!window._editingCardImgId && !(typeof window._isShotBusy === 'function' && window._isShotBusy()) && typeof window._flushPendingSharedText === 'function') {
+      const flushed = window._flushPendingSharedText({ quietOnFull: !saveSucceeded });
+      if (saveSucceeded && flushed && typeof updateMineSavedQueuedNote === 'function') updateMineSavedQueuedNote(true);
+    }
+    return;
+  }
+
+  _savingScene = true;
+  window._savingScene = true;
+  const saveBtn = document.getElementById('saveSceneBtn') || document.querySelector('#tab-mine button[onclick="saveSceneCard()"]');
+  const saveBtnWasDisabled = !!(saveBtn && saveBtn.disabled);
+  if (saveBtn) saveBtn.disabled = true;
+  const minePanel = document.getElementById('tab-mine');
+  const lockedControls = [];
+  if (minePanel) {
+    minePanel.querySelectorAll('textarea, input, select, button').forEach(el => {
+      if (!el.disabled) {
+        el.disabled = true;
+        lockedControls.push(el);
+      }
+    });
+  }
+  document.querySelectorAll('#quickMineOverlay .overlay-head button').forEach(el => {
+    if (!el.disabled) {
+      el.disabled = true;
+      lockedControls.push(el);
+    }
+  });
+  (async () => {
+    let saveSucceeded = false;
+    try {
+      const savedImg = await persistMediaDataUrl(imgRaw);
+      const savedBack = backRaw ? await persistMediaDataUrl(backRaw) : '';
+      saveSucceeded = !!commitSavedSceneCard(buildCardObj(savedImg, savedBack), localOnly);
+    } catch (e) {
+      toast('Could not save scene: ' + (e && e.message ? e.message : 'Error'));
+    } finally {
+      _savingScene = false;
+      window._savingScene = false;
+      lockedControls.forEach(el => { el.disabled = false; });
+      if (saveBtn) saveBtn.disabled = saveBtnWasDisabled;
+      if (_unlockOcrBtnAfterSave) {
+        _unlockOcrBtnAfterSave.disabled = false;
+        _unlockOcrBtnAfterSave = null;
+      }
+      if (!window._editingCardImgId && !(typeof window._isShotBusy === 'function' && window._isShotBusy()) && typeof window._flushPendingSharedText === 'function') {
+        const flushed = window._flushPendingSharedText({ quietOnFull: !saveSucceeded });
+        if (saveSucceeded && flushed && typeof updateMineSavedQueuedNote === 'function') updateMineSavedQueuedNote(true);
+      }
+    }
+  })();
 }
 
 function refreshUI() {
@@ -1098,7 +2138,8 @@ function renderDeckList() {
     return;
   }
   el.innerHTML = cards.map((c, i) => {
-    const imgHtml = c.image ? '<img class="deck-thumb" src="' + c.image + '">' : '<div class="deck-thumb" style="display:flex;align-items:center;justify-content:center">字</div>';
+    const thumbUrl = mediaUrl(c.image);
+    const imgHtml = thumbUrl ? '<img class="deck-thumb" src="' + escHtml(thumbUrl) + '" alt="Scene thumbnail">' : '<div class="deck-thumb" style="display:flex;align-items:center;justify-content:center">字</div>';
     const title = c.sentences[0] ? c.sentences[0].plain : 'Scene';
     return '<div class="deck-item">' + imgHtml +
       '<div class="deck-meta"><div class="deck-hanzi">' + escHtml(title) + '</div>' +
@@ -1111,10 +2152,12 @@ function deleteCard(i) {
   if (!confirm('Delete this scene card?')) return;
   const cards = loadCards();
   const removed = cards[i];
+  const removedSentIds = (removed && Array.isArray(removed.sentences)) ? removed.sentences.map(s => s && s.id).filter(Boolean) : [];
   cards.splice(i, 1);
   if (!saveCards(cards)) return;
-  if (removed && window.v2DeleteSceneMeta) window.v2DeleteSceneMeta(removed.id);
+  if (removed && window.v2DeleteSceneMeta) window.v2DeleteSceneMeta(removed.id, removedSentIds);
   refreshUI();
+  if (window.scheduleMediaGc) window.scheduleMediaGc();
   toast('Card deleted');
 }
 
@@ -1122,7 +2165,7 @@ function editCardImage(cIdx) {
   const cards = loadCards();
   const card = cards[cIdx];
   if (!card || !card.image) { toast('No image on this card'); return; }
-  if (window._editingCardImgId) return;
+  if (window._editingCardImgId || _savingScene) return;
   window._shotDraft = [currentImageData,currentBackImageData,window._shotHistory,window._shotLastSrc];
   window._editingCardImgId = card.id;
   currentImageData = card.image;
@@ -1137,14 +2180,16 @@ function inferClozeGroups(plain, ankiCloze, charMode) {
   const cg = {};
   const src = ankiCloze || '';
   const spans = [];
-  const re = /\{\{c(\d+)::([\s\S]*?)\}\}/g;
+  const re = /\{\{c([0-9]{1,3})::([^}]*?)\}\}/g;
   let last = 0, pos = 0, m;
   while ((m = re.exec(src)) !== null) {
     pos += Array.from(src.slice(last, m.index)).length;
-    const gNum = Math.max(1, Math.min(4, parseInt(m[1], 10) || 1));
+    const rawG = parseInt(m[1], 10);
     const inner = m[2].split('::')[0];
     const len = Array.from(inner).length;
-    spans.push([pos, pos + len, gNum]);
+    if (rawG >= 1 && rawG <= 999) {
+      spans.push([pos, pos + len, Math.min(4, rawG)]);
+    }
     pos += len;
     last = re.lastIndex;
   }
@@ -1214,9 +2259,12 @@ function cancelEditCardLine() {
 
 function onCardEditInput(val) {
   if (!editLineSlot) return;
-  editLineSlot.text = val;
-  editLineSlot.clozedIdx = [];
-  editLineSlot.clozeGroups = {};
+  if (typeof updateSlotTextPreservingClozes === 'function') updateSlotTextPreservingClozes(editLineSlot, val);
+  else {
+    editLineSlot.text = val;
+    editLineSlot.clozedIdx = [];
+    editLineSlot.clozeGroups = {};
+  }
   if (!editLineSlot.pinyinEdited) editLineSlot.pinyin = autoPinyin(val);
   renderCardEditChips();
 }
@@ -1284,21 +2332,22 @@ function saveEditCardInfo(cIdx) {
   const cards = loadCards();
   const card = cards[cIdx];
   if (!card) return;
-  const previousMeaning = card.meaning || '';
-  const previousSceneHint = card.sceneFrontHint;
   card.meaning = document.getElementById('editMeaning_' + cIdx).value.trim();
   card.hmm = document.getElementById('editHmm_' + cIdx).value.trim();
   const fhEl = document.getElementById('editSceneFh_' + cIdx);
   const cmEl = document.getElementById('editCtxMode_' + cIdx);
   card.sceneFrontHint = !!(fhEl && fhEl.checked);
-  if (cmEl) card.contextMode = cmEl.value;
+  if (cmEl) {
+    if (['off', 'front', 'back'].includes(cmEl.value)) card.contextMode = cmEl.value;
+    else delete card.contextMode;
+  }
   (card.sentences || []).forEach(s => {
-    if (previousSceneHint && !s.frontHint && s.hint===previousMeaning) s.hint='';
     if (s.hint) return;
     const cue = card.sceneFrontHint ? card.meaning : '';
-    const safeCue = cue.replace(/::/g, ':').replace(/[{}]/g, '');
+    const safeCue = cue.replace(/:{2,}/g, ':').replace(/[{}]/g, '');
     s.ankiCloze = (s.ankiCloze || '').replace(/\{\{c(\d+)::([^}]*?)\}\}/g, (_,n,body) => '{{c'+n+'::'+body.split('::')[0]+(safeCue?'::'+safeCue:'')+'}}');
     s.maskedHtml = (s.maskedHtml || '').replace(/<span class="blank">.*?<\/span>/g, () => '<span class="blank">'+(cue?'[ '+escHtml(cue)+' ]':'[ ___ ]')+'</span>');
+    s.widgetTeaser = (s.ankiCloze || s.plain || '').replace(/\{\{c\d+::([^}]*?)\}\}/g, () => ' ' + (cue ? '[' + cue + ']' : '[ ___ ]') + ' ').trim();
   });
   card.exported = false;
   if (!saveCards(cards)) return;
@@ -1311,9 +2360,43 @@ function deleteCardLine(cIdx, sIdx) {
   const cards = loadCards();
   const card = cards[cIdx];
   if (!card || card.sentences.length <= 1) return;
+  const removedSent = card.sentences[sIdx];
   card.sentences.splice(sIdx, 1);
   card.exported = false;
   if (!saveCards(cards)) return;
+  if (removedSent && removedSent.id && window.DM2) {
+    try {
+      if (typeof window.DM2.loadMeta === 'function' && typeof window.DM2.saveMeta === 'function') {
+        const meta = window.DM2.loadMeta();
+        if (meta && Array.isArray(meta.collections)) {
+          let changed = false;
+          meta.collections.forEach(col => {
+            if (!col || !Array.isArray(col.items)) return;
+            let colChanged = false;
+            col.items = col.items.filter(it => {
+              if (!it || it.type !== 'sentence' || it.id !== removedSent.id) return true;
+              const keep = !!(it.sceneId && (!card.id || it.sceneId !== card.id));
+              if (!keep) colChanged = true;
+              return keep;
+            });
+            if (colChanged) {
+              col.updatedAt = Date.now();
+              changed = true;
+            }
+          });
+          if (changed) window.DM2.saveMeta(meta);
+        }
+      } else if (typeof window.DM2.getCollections === 'function' && typeof window.DM2.removeCollectionItem === 'function') {
+        window.DM2.getCollections().forEach(col => {
+          if (col && Array.isArray(col.items) && col.items.some(it => it && it.type === 'sentence' && it.id === removedSent.id && (!it.sceneId || (card.id && it.sceneId === card.id)))) {
+            if (!col.items.some(it => it && it.type === 'sentence' && it.id === removedSent.id && it.sceneId && (!card.id || it.sceneId !== card.id))) {
+              window.DM2.removeCollectionItem(col.id, 'sentence', removedSent.id);
+            }
+          }
+        });
+      }
+    } catch (_) {}
+  }
   if (editLineTarget && editLineTarget.cIdx === cIdx) { editLineTarget = null; editLineSlot = null; }
   refreshUI();
   toast('Line deleted');
@@ -1354,12 +2437,12 @@ function renderReview(cardIdOverride) {
 
   box.innerHTML = filtered.map(({ c, idx }) => {
     const showBack = !!cardBackShown[c.id];
-    const imgSrc = (showBack && c.backImage) ? c.backImage : c.image;
+    const imgSrc = mediaUrl((showBack && c.backImage) ? c.backImage : c.image);
     const badge = c.exported
       ? '<span class="tag">EXPORTED</span>'
       : '<span class="tag tag-gold">NEW</span>';
     const imgToggle = c.backImage ? '<div style="font-size:11px;color:var(--muted);margin-bottom:6px;text-align:center">' + (showBack ? 'Showing unblurred Back (tap image for Front)' : 'Showing Front (tap image for unblurred Back)') + '</div>' : '';
-    const imgHtml = imgSrc ? '<img class="review-img" style="cursor:pointer;margin-bottom:6px" data-cid="' + escHtml(c.id) + '" onclick="toggleCardImg(this.dataset.cid)" src="' + imgSrc + '">' + imgToggle : '';
+    const imgHtml = imgSrc ? '<img class="review-img" style="cursor:pointer;margin-bottom:6px" data-cid="' + escHtml(c.id) + '" onclick="toggleCardImg(this.dataset.cid)" src="' + escHtml(imgSrc) + '">' + imgToggle : '';
 
     const linesHtml = c.sentences.map((s, sIdx) => {
       if (editLineTarget && editLineTarget.cIdx === idx && editLineTarget.sIdx === sIdx && editLineSlot) {
@@ -1375,8 +2458,8 @@ function renderReview(cardIdOverride) {
           '<input id="cardEditHint" type="text" placeholder="Line hint / meaning (optional)" value="' + escHtml(editLineSlot.hint || '') + '" oninput="editLineSlot.hint=this.value;renderCardEditPreview()" style="margin-bottom:8px">' +
           '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;margin-bottom:8px"><input type="checkbox" ' + (editLineSlot.frontHint ? 'checked ' : '') + 'onchange="editLineSlot.frontHint=this.checked;renderCardEditPreview()"> Show hint inside [ ___ ] on Front</label>' +
           '<div class="row-gap">' +
-            '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="cancelEditCardLine()">Cancel</button>' +
-            '<button class="btn btn-gold btn-sm" style="flex:1" onclick="saveEditCardLine()">Save line</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="cancelEditCardLine()">Cancel</button>' +
+            '<button type="button" class="btn btn-gold btn-sm" style="flex:1" onclick="saveEditCardLine()">Save line</button>' +
           '</div>' +
         '</div>';
       }
@@ -1387,8 +2470,8 @@ function renderReview(cardIdOverride) {
         (s.hint ? '<div style="display:flex;align-items:center;gap:5px;font-size:13px;color:var(--text-2);margin-top:3px">' + (window.DMIcon ? window.DMIcon('spark', 12) : '') + '<span>' + escHtml(s.hint) + '</span></div>' : '') +
         '<div class="row-gap" style="margin-top:6px">' +
           '<button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Speak line" onclick="speakText(this.dataset.line)" data-line="' + escHtml(s.plain) + '">' + (window.DMIcon ? window.DMIcon('volume', 14) : '') + '</button>' +
-          '<button class="btn btn-ghost btn-sm" onclick="startEditCardLine(' + idx + ',' + sIdx + ')">Edit line</button>' +
-          (c.sentences.length > 1 ? '<button class="btn btn-danger btn-sm" onclick="deleteCardLine(' + idx + ',' + sIdx + ')">Delete line</button>' : '') +
+          '<button type="button" class="btn btn-ghost btn-sm" onclick="startEditCardLine(' + idx + ',' + sIdx + ')">Edit line</button>' +
+          (c.sentences.length > 1 ? '<button type="button" class="btn btn-danger btn-sm" onclick="deleteCardLine(' + idx + ',' + sIdx + ')">Delete line</button>' : '') +
         '</div>' +
       '</div>';
     }).join('') + ((editLineTarget && editLineTarget.cIdx === idx && editLineTarget.isNew && editLineSlot) ? (
@@ -1404,19 +2487,20 @@ function renderReview(cardIdOverride) {
         '<input id="cardEditHint" type="text" placeholder="Line hint / meaning (optional)" value="' + escHtml(editLineSlot.hint || '') + '" oninput="editLineSlot.hint=this.value;renderCardEditPreview()" style="margin-bottom:8px">' +
         '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;margin-bottom:8px"><input type="checkbox" ' + (editLineSlot.frontHint ? 'checked ' : '') + 'onchange="editLineSlot.frontHint=this.checked;renderCardEditPreview()"> Show hint inside [ ___ ] on Front</label>' +
         '<div class="row-gap">' +
-          '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="cancelEditCardLine()">Cancel</button>' +
-          '<button class="btn btn-gold btn-sm" style="flex:1" onclick="saveEditCardLine()">Add line</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="cancelEditCardLine()">Cancel</button>' +
+          '<button type="button" class="btn btn-gold btn-sm" style="flex:1" onclick="saveEditCardLine()">Add line</button>' +
         '</div>' +
       '</div>'
     ) : '');
 
     let infoHtml = '';
     if (editInfoCardIdx === idx) {
+      const curCtx = ['off', 'front', 'back'].includes(c.contextMode) ? c.contextMode : 'default';
       infoHtml = '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)">' +
         '<input id="editMeaning_' + idx + '" type="text" placeholder="Meaning / context" value="' + escHtml(c.meaning || '') + '" style="margin-bottom:6px">' +
         '<input id="editHmm_' + idx + '" type="text" placeholder="HMM cue" value="' + escHtml(c.hmm || '') + '" style="margin-bottom:6px">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px"><label style="font-size:11px;color:var(--muted);display:inline-flex;align-items:center;gap:5px"><input type="checkbox" id="editSceneFh_' + idx + '"' + (c.sceneFrontHint ? ' checked' : '') + '> Meaning in [ ___ ]</label><select id="editCtxMode_' + idx + '" style="width:auto;font-size:11px;padding:3px 6px"><option value="off"' + ((c.contextMode||'off')==='off'?' selected':'') + '>Ctx: Off</option><option value="front"' + (c.contextMode==='front'?' selected':'') + '>Ctx: Front masked</option><option value="back"' + (c.contextMode==='back'?' selected':'') + '>Ctx: Back only</option></select></div>' +
-        '<div class="row-gap"><button class="btn btn-ghost btn-sm" style="flex:1" onclick="cancelEditCardInfo()">Cancel</button><button class="btn btn-gold btn-sm" style="flex:1" onclick="saveEditCardInfo(' + idx + ')">Save info</button></div>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px"><label style="font-size:11px;color:var(--muted);display:inline-flex;align-items:center;gap:5px"><input type="checkbox" id="editSceneFh_' + idx + '"' + (c.sceneFrontHint ? ' checked' : '') + '> Meaning in [ ___ ]</label><select id="editCtxMode_' + idx + '" style="width:auto;font-size:11px;padding:3px 6px"><option value="default"' + (curCtx==='default'?' selected':'') + '>Use export setting</option><option value="off"' + (curCtx==='off'?' selected':'') + '>Ctx: Off</option><option value="front"' + (curCtx==='front'?' selected':'') + '>Ctx: Front masked</option><option value="back"' + (curCtx==='back'?' selected':'') + '>Ctx: Back only</option></select></div>' +
+        '<div class="row-gap"><button type="button" class="btn btn-ghost btn-sm" style="flex:1" onclick="cancelEditCardInfo()">Cancel</button><button type="button" class="btn btn-gold btn-sm" style="flex:1" onclick="saveEditCardInfo(' + idx + ')">Save info</button></div>' +
       '</div>';
     } else {
       infoHtml = (c.meaning ? '<div style="display:flex;align-items:center;gap:5px;font-size:14px;color:var(--text-2);margin-top:6px">' + (window.DMIcon ? window.DMIcon('spark', 13) : '') + '<span>' + escHtml(c.meaning) + '</span></div>' : '') +
@@ -1427,8 +2511,8 @@ function renderReview(cardIdOverride) {
       '<div class="lbl">Scene #' + (cards.length - idx) + ' <span>' + badge + '</span></div>' +
       imgHtml + linesHtml + infoHtml +
       '<div class="row-gap" style="margin-top:10px;justify-content:flex-end">' +
-        '<button class="btn btn-ghost btn-sm" onclick="editCardImage(' + idx + ')">Edit img</button><button class="btn btn-ghost btn-sm" onclick="startAddCardLine(' + idx + ')">+ Add line</button><button class="btn btn-ghost btn-sm" onclick="startEditCardInfo(' + idx + ')">Edit info</button>' +
-        '<button class="btn btn-danger btn-sm" onclick="deleteCard(' + idx + ')">Delete card</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" onclick="editCardImage(' + idx + ')">Edit img</button><button type="button" class="btn btn-ghost btn-sm" onclick="startAddCardLine(' + idx + ')">+ Add line</button><button type="button" class="btn btn-ghost btn-sm" onclick="startEditCardInfo(' + idx + ')">Edit info</button>' +
+        '<button type="button" class="btn btn-danger btn-sm" onclick="deleteCard(' + idx + ')">Delete card</button>' +
       '</div>' +
     '</div>';
   }).join('');
@@ -1443,44 +2527,109 @@ function clearExportedCards() {
   if (!confirm('Remove ' + expCount + ' exported card(s) from DragonMine?')) return;
   const kept = cards.filter(c => !c.exported);
   if (!saveCards(kept)) return;
-  if (window.v2PruneMissingSceneMeta) window.v2PruneMissingSceneMeta(kept.map(c => c.id));
+  const keptSentIds = [];
+  kept.forEach(c => { if (c && Array.isArray(c.sentences)) c.sentences.forEach(s => { if (s && s.id) keptSentIds.push(s.id); }); });
+  if (window.v2PruneMissingSceneMeta) window.v2PruneMissingSceneMeta(kept.map(c => c.id), keptSentIds);
   refreshUI();
+  if (window.scheduleMediaGc) window.scheduleMediaGc();
   toast('Cleared ' + expCount + ' exported card(s)');
 }
 
-function exportBackupJson() {
+async function exportBackupJson() {
+  if (_exportingBackup) return;
   const cards = loadCards();
   const meta = window.v2ExportMeta ? window.v2ExportMeta() : null;
   const hasMeta = !!(meta && ((meta.wordMeta && Object.keys(meta.wordMeta).length) || (meta.collections && meta.collections.length)));
   if (cards.length === 0 && !hasMeta) { toast('No data to backup'); return; }
-  const json = JSON.stringify({
-    version: 2,
-    exportedAt: Date.now(),
-    cards: cards,
-    meta: meta,
-    stats: loadStats(),
-    settings: loadSettings()
-  });
   if (window.AndroidBridge && typeof window.AndroidBridge.exportBackupJson === 'function') {
+    const json = JSON.stringify({
+      version: 2,
+      exportedAt: Date.now(),
+      cards: cards,
+      meta: meta,
+      stats: loadStats(),
+      settings: loadSettings()
+    });
     const res = window.AndroidBridge.exportBackupJson(json);
-    if (res && res.startsWith('OK:')) toast('Choose where to save ' + res.slice(3));
-    else toast('Backup error: ' + (res || 'unknown'));
+    if (typeof res === 'string' && res.startsWith('OK:')) {
+      const okBody = res.slice(3);
+      const missMatch = okBody.match(/:MISSING=(\d+)$/);
+      if (missMatch) {
+        const fname = okBody.slice(0, okBody.length - missMatch[0].length);
+        toast('Choose where to save ' + fname + ' (' + missMatch[1] + ' image(s) missing)');
+      } else {
+        toast('Choose where to save ' + okBody);
+      }
+    } else toast('Backup error: ' + (res || 'unknown'));
     return;
   }
-  const blob = new Blob([json], { type: 'application/json' });
-  const fname = 'dragonmine-backup-' + new Date().toISOString().slice(0, 10) + '.json';
-  if (navigator.share && navigator.canShare) {
-    try {
-      const f = new File([blob], fname, { type: 'application/json' });
-      if (navigator.canShare({ files: [f] })) { navigator.share({ files: [f], title: 'DragonMine Backup' }).catch(() => {}); return; }
-    } catch (e) {}
+  _exportingBackup = true;
+  try {
+    const hasResolve = !!(window.DM_MEDIA && typeof window.DM_MEDIA.resolveDataUrl === 'function');
+    const isRef = val => (window.DM_MEDIA && typeof window.DM_MEDIA.isMediaRef === 'function')
+      ? window.DM_MEDIA.isMediaRef(val)
+      : (typeof val === 'string' && /^media:[0-9a-f]{64}\.(?:jpg|png|webp|gif)$/.test(val));
+    const isMalformedMedia = val => typeof val === 'string' && /^[\s\u0000-\u001f\u180e\u200b-\u200d\ufeff]*m[\t\n\r]*e[\t\n\r]*d[\t\n\r]*i[\t\n\r]*a[\t\n\r]*:/i.test(val) && !isRef(val);
+    const refCache = new Map();
+    const resolveOne = async val => {
+      if (!hasResolve) return '';
+      if (refCache.has(val)) return refCache.get(val);
+      const dataUrl = await window.DM_MEDIA.resolveDataUrl(val);
+      const valid = (typeof dataUrl === 'string' && dataUrl.length > 5 && dataUrl !== 'data:') ? dataUrl : '';
+      refCache.set(val, valid);
+      return valid;
+    };
+    let missingImages = 0;
+    const exportCards = [];
+    for (let i = 0; i < cards.length; i++) {
+      const c = Object.assign({}, cards[i]);
+      for (const k of ['image', 'backImage']) {
+        if (isMalformedMedia(c[k])) {
+          missingImages++;
+          c[k] = '';
+        } else if (isRef(c[k])) {
+          const resolved = await resolveOne(c[k]);
+          if (!resolved) missingImages++;
+          c[k] = resolved;
+        }
+      }
+      exportCards.push(c);
+    }
+    if (missingImages > 0) {
+      if (!confirm('Warning: ' + missingImages + ' screenshot(s) could not be read from local storage and will be omitted from this backup. Download anyway?')) {
+        toast('Backup canceled');
+        return;
+      }
+    }
+    const json = JSON.stringify({
+      version: 2,
+      exportedAt: Date.now(),
+      cards: exportCards,
+      meta: meta,
+      stats: loadStats(),
+      settings: loadSettings()
+    });
+    const blob = new Blob([json], { type: 'application/json' });
+    const fname = 'dragonmine-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+    if (navigator.share && navigator.canShare) {
+      try {
+        const f = new File([blob], fname, { type: 'application/json' });
+        if (navigator.canShare({ files: [f] })) { navigator.share({ files: [f], title: 'DragonMine Backup' }).catch(() => {}); return; }
+      } catch (e) {}
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = fname;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast(missingImages > 0
+      ? ('Backup downloaded (' + cards.length + ' scene(s), ' + missingImages + ' missing image(s))')
+      : ('Backup downloaded (' + cards.length + ' scene(s))'));
+  } catch (e) {
+    toast('Backup error: ' + (e && e.message ? e.message : 'unknown'));
+  } finally {
+    _exportingBackup = false;
   }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = fname;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-  toast('Backup downloaded (' + cards.length + ' scene(s))');
 }
 
 function cleanCardMarkup(v) {
@@ -1496,15 +2645,22 @@ function parseBackupPayload(data) {
     const v=o[k]; if(v===undefined) return '';
     if(typeof v!=='string'||v.length>max||v.includes('\u001f')) throw Error('Invalid '+k); return v;
   };
-  const id = v => typeof v==='string' && /^[a-zA-Z0-9_-]{1,100}$/.test(v);
+  const id = v => typeof v==='string' && /^[a-zA-Z0-9_-]{1,100}$/.test(v) && v!=='__proto__' && v!=='constructor' && v!=='prototype';
   const cards = ensureSentenceIds(list.map(c => {
     if(!c || !id(c.id) || ids.has(c.id) || !Array.isArray(c.sentences) || !c.sentences.length || c.sentences.length>200) throw Error('Invalid scene');
     ids.add(c.id);
-    const isLocal = !!(metaScene[c.id] && metaScene[c.id].localOnly === true);
+    const isLocal = !!(Object.prototype.hasOwnProperty.call(metaScene, c.id) && metaScene[c.id] && metaScene[c.id].localOnly === true);
     const out={id:c.id,createdAt:Number.isFinite(c.createdAt)?c.createdAt:0,exported:c.exported===true,sceneFrontHint:c.sceneFrontHint===true};
     if(['off','front','back'].includes(c.contextMode)) out.contextMode=c.contextMode;
     for(const k of ['meaning','hmm','image','backImage']) out[k]=text(c,k,k.endsWith('mage')?11000000:100000);
-    for(const k of ['image','backImage']) if(out[k]&&!/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(out[k])) throw Error('Invalid image');
+    for(const k of ['image','backImage']) {
+      if(!out[k]) continue;
+      const m = out[k].match(/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/i);
+      if(!m) throw Error('Invalid image');
+      const b64 = m[1];
+      const eqIdx = b64.indexOf('=');
+      if(b64.length === 0 || b64.length % 4 !== 0 || (eqIdx !== -1 && (eqIdx < b64.length - 2 || b64.slice(eqIdx) !== '='.repeat(b64.length - eqIdx)))) throw Error('Invalid image');
+    }
     const lineIds=new Set();
     out.sentences=c.sentences.map((r,i)=>{
       if(!r || typeof r!=='object') throw Error('Invalid line');
@@ -1512,6 +2668,7 @@ function parseBackupPayload(data) {
       if(!id(n.id)||lineIds.has(n.id)) throw Error('Invalid sentence ID'); lineIds.add(n.id);
       for(const k of ['plain','hint','pinyin','targetWord','ankiCloze','widgetTeaser','pinyinHtml','targetPinyinHtml','maskedHtml','revealHtml']) n[k]=text(r,k);
       if(!n.plain.trim() || (!isLocal && !n.ankiCloze.trim())) throw Error('Empty line');
+      if(!isLocal && !/\{\{c[1-9][0-9]{0,2}::[^:}][^}]*\}\}/.test(n.ankiCloze)) throw Error('Missing cloze');
       if(isLocal && !n.ankiCloze.trim()) n.ankiCloze = n.plain;
       for(const k of ['pinyinHtml','targetPinyinHtml','maskedHtml','revealHtml']) n[k]=cleanCardMarkup(n[k]);
       return n;
@@ -1533,39 +2690,63 @@ function importBackupJson(ev) {
   if (!file) return;
   if (file.size > 32*1024*1024) { toast('Backup is too large'); ev.target.value=''; return; }
   const reader = new FileReader();
-  reader.onload = e => {
+  reader.onload = async e => {
     try {
       const data = JSON.parse(e.target.result);
       const parsed = parseBackupPayload(data);
       const incoming = parsed.cards;
       if (!incoming.length && !parsed.meta) { toast('No data in backup file'); return; }
+      const initSeen = new Set(loadCards().map(c => c.id));
+      const toAdd = incoming.filter(c => c && c.id && Array.isArray(c.sentences) && !initSeen.has(c.id));
+      let imgMigFailed = 0;
+      if (toAdd.length && window.DM_MEDIA && typeof window.DM_MEDIA.ingestCardImages === 'function') {
+        const putCache = new Map();
+        for (let i = 0; i < toAdd.length; i++) {
+          try {
+            const migRes = await window.DM_MEDIA.ingestCardImages(toAdd[i], putCache);
+            if (migRes && migRes.failed > 0) imgMigFailed += migRes.failed;
+          } catch (_) {
+            imgMigFailed++;
+          }
+        }
+      }
       const cur = loadCards();
+      const prevCards = cur.slice();
       const seen = new Set(cur.map(c => c.id));
       let added = 0;
-      incoming.forEach(c => {
+      toAdd.forEach(c => {
         if (c && c.id && Array.isArray(c.sentences) && !seen.has(c.id)) {
           cur.push(c); seen.add(c.id); added++;
         }
       });
       if (!saveCards(cur)) return;
-      if (parsed.meta && window.v2ImportMeta) window.v2ImportMeta(parsed.meta);
+      if (parsed.meta && window.v2ImportMeta) {
+        const metaOk = window.v2ImportMeta(parsed.meta);
+        if (metaOk === false) {
+          saveCards(prevCards);
+          toast('Could not restore metadata. Backup import canceled.');
+          return;
+        }
+      } else if (!parsed.meta && window.DM2 && typeof window.DM2.migrateToV2 === 'function') {
+        window.DM2.migrateToV2();
+      }
       if (parsed.stats) {
         try {
           const curS = JSON.parse(localStorage.getItem(STATS_KEY) || '{}');
-          const mergedS = {
-            streak: Math.max(parsed.stats.streak || 0, curS.streak || 0),
-            todayCount: Math.max(parsed.stats.todayCount || 0, curS.todayCount || 0),
-            lastDate: (parsed.stats.lastDate && (!curS.lastDate || parsed.stats.lastDate >= curS.lastDate)) ? parsed.stats.lastDate : (curS.lastDate || todayStr())
-          };
+          const mergedS = mergeStatsSafe(parsed.stats, curS, todayStr());
           localStorage.setItem(STATS_KEY, JSON.stringify(mergedS));
         } catch (_) {}
       }
       if (parsed.settings && !localStorage.getItem(SETTINGS_KEY)) {
-        try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(parsed.settings)); } catch (_) {}
+        try {
+          const cleanSet = sanitizeSettings(parsed.settings);
+          localStorage.setItem(SETTINGS_KEY, JSON.stringify(cleanSet));
+          applySettingsToForm(cleanSet);
+        } catch (_) {}
       }
       if (window.v2RecordActivity) window.v2RecordActivity('Restored backup (' + added + ' new scene(s))');
       refreshUI();
-      toast('Imported ' + added + ' new scene(s)');
+      toast('Imported ' + added + ' new scene(s)' + (imgMigFailed > 0 ? ' (some images could not be migrated)' : ''));
     } catch (err) {
       toast('Invalid backup file');
     } finally {
@@ -1599,26 +2780,65 @@ function exportToAnki() {
   };
   if (window.AndroidBridge && window.AndroidBridge.exportApkg) {
     const res = window.AndroidBridge.exportApkg(JSON.stringify(payload));
-    if (res.startsWith('OK:')) {
+    if (typeof res === 'string' && res.startsWith('OK:')) {
       const exportedIds = new Set(cards.map(c => c.id));
       allCards.forEach(c => { if (exportedIds.has(c.id)) c.exported = true; });
       if (!saveCards(allCards)) return;
       refreshUI();
       toast('Package ready. Finish importing in AnkiDroid.');
-    } else toast('Export error: ' + res);
+    } else toast('Export error: ' + (res || 'unknown'));
   } else {
     toast('Anki export runs inside the Android APK');
   }
 }
 
+function readExportOptionsInto(s) {
+  const modeEl = document.getElementById('exportModeSelect');
+  const newEl = document.getElementById('exportNewOnlyToggle');
+  const ctxEl = document.getElementById('storyContextToggle');
+  const ttsEl = document.getElementById('ttsToggle');
+  const deckEl = document.getElementById('deckNameInput');
+  if (modeEl) s.exportMode = modeEl.value === 'dynamic' ? 'dynamic' : 'separate';
+  if (newEl) s.exportNewOnly = !!newEl.checked;
+  if (ctxEl) s.storyContext = !!ctxEl.checked;
+  if (ttsEl) s.includeTts = !!ttsEl.checked;
+  if (deckEl && deckEl.value.trim()) s.deckName = deckEl.value.trim().slice(0, 120);
+  return s;
+}
+
+function saveExportOptions() {
+  const s = readExportOptionsInto(loadSettings());
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch (_) {}
+}
+
+function applySettingsToForm(s) {
+  const goalEl = document.getElementById('goalInput');
+  const timeEl = document.getElementById('remTimeInput');
+  const remEl = document.getElementById('remToggle');
+  const deckEl = document.getElementById('deckNameInput');
+  const modeEl = document.getElementById('exportModeSelect');
+  const newEl = document.getElementById('exportNewOnlyToggle');
+  const ctxEl = document.getElementById('storyContextToggle');
+  const ttsEl = document.getElementById('ttsToggle');
+  if (goalEl) goalEl.value = s.dailyGoal;
+  if (timeEl) timeEl.value = String(s.remHour).padStart(2, '0') + ':' + String(s.remMinute).padStart(2, '0');
+  if (remEl) remEl.checked = !!s.remEnabled;
+  if (deckEl) deckEl.value = s.deckName;
+  if (modeEl) modeEl.value = s.exportMode === 'dynamic' ? 'dynamic' : 'separate';
+  if (newEl) newEl.checked = s.exportNewOnly !== false;
+  if (ctxEl) ctxEl.checked = s.storyContext === true;
+  if (ttsEl) ttsEl.checked = s.includeTts !== false;
+  if (typeof applyMinePrefsToForm === 'function') applyMinePrefsToForm();
+}
+
 function saveSettings() {
-  const goal = Math.max(1, parseInt(document.getElementById('goalInput').value || '5', 10));
+  const goal = Math.max(1, Math.min(50, parseInt(document.getElementById('goalInput').value || '5', 10) || 5));
   const timeStr = document.getElementById('remTimeInput').value || '20:00';
   const parts = timeStr.split(':');
-  const h = parseInt(parts[0] || '20', 10);
-  const m = parseInt(parts[1] || '0', 10);
+  const h = Math.max(0, Math.min(23, parseInt(parts[0] || '20', 10) || 0));
+  const m = Math.max(0, Math.min(59, parseInt(parts[1] || '0', 10) || 0));
   const en = document.getElementById('remToggle').checked;
-  const s = loadSettings();
+  const s = readExportOptionsInto(loadSettings());
   s.dailyGoal = goal; s.remHour = h; s.remMinute = m; s.remEnabled = en;
   s.deckName = document.getElementById('deckNameInput').value.trim() || 'DragonMine Chinese';
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch (_) { toast('Could not save settings'); return; }
@@ -1629,43 +2849,149 @@ function saveSettings() {
   toast('Settings & reminder saved!');
 }
 
+function applySharedTextToDraft(rawText) {
+  if (_savingScene || typeof rawText !== 'string') return false;
+  const opts = arguments[1] || {};
+  const lines = rawText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (!lines.length) return false;
+  let li = 0;
+  for (let i = 0; i < sentenceSlots.length && li < lines.length; i++) {
+    if (sentenceSlots[i] && (typeof sentenceSlots[i].text !== 'string' || !sentenceSlots[i].text.trim())) {
+      onSentenceInput(i, lines[li++]);
+    }
+  }
+  while (li < lines.length && sentenceSlots.length < 4) {
+    const before = sentenceSlots.length;
+    addSentenceSlot(lines[li]);
+    if (sentenceSlots.length === before) break;
+    li++;
+  }
+  if (li === 0) {
+    const quietCap = !!opts.quietOnFull || !!window._muteNextSharedTextCapToast;
+    if (!quietCap && typeof toast === 'function') {
+      toast(opts.keepQueued ? 'Max 4 lines per scene — shared text kept queued' : 'Max 4 lines per scene');
+    }
+    return false;
+  }
+  if (li < lines.length && opts.keepQueued) {
+    const rest = lines.slice(li).join('\n');
+    _pendingSharedText = _pendingSharedText ? (rest + '\n' + _pendingSharedText) : rest;
+  }
+  if (typeof renderSentences === 'function') renderSentences();
+  const fab = document.getElementById('fabQuickMine');
+  if (fab && fab.classList && window.DM2 && typeof window.DM2.hasMineDraft === 'function') {
+    fab.classList.toggle('has-draft', !!window.DM2.hasMineDraft());
+  }
+  return true;
+}
+
+window._flushPendingSharedText = function () {
+  if (!_pendingSharedText || _savingScene || window._editingCardImgId || (typeof window._isShotBusy === 'function' && window._isShotBusy())) return false;
+  const opts = arguments[0] || {};
+  const txt = _pendingSharedText;
+  _pendingSharedText = '';
+  const ok = applySharedTextToDraft(txt, { keepQueued: true, quietOnFull: !!opts.quietOnFull });
+  if (!ok && typeof txt === 'string' && txt.trim()) _pendingSharedText = _pendingSharedText ? (txt + '\n' + _pendingSharedText) : txt;
+  return ok;
+};
+
 function usePendingShot() {
-  if (!window._pendingShot || window._editingCardImgId) return;
+  if (!window._pendingShot || window._editingCardImgId || _savingScene) return;
+  if (typeof window._isShotBusy === 'function' && window._isShotBusy()) { toast('Finish or cancel the image editor first'); return; }
   if (currentImageData && !confirm('Replace the current draft screenshot?')) return;
-  currentImageData=window._pendingShot; currentBackImageData='';
+  const pickToken = ++_imagePickGen;
+  const shot = window._pendingShot;
+  currentImageData=shot; currentBackImageData='';
   window._pendingShot=''; window._shotHistory=[]; window._shotLastSrc='';
   document.getElementById('pendingShotBtn').hidden=true; updateImagePreview();
   if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+  if (window.scheduleMediaGc) window.scheduleMediaGc();
+  if (/^data:image\//i.test(shot)) {
+    persistMediaDataUrl(shot).then(saved => {
+      if (_savingScene || window._editingCardImgId || (typeof window._isShotBusy === 'function' && window._isShotBusy())) return;
+      if (saved && saved !== shot && pickToken === _imagePickGen && currentImageData === shot) {
+        currentImageData = saved;
+        updateImagePreview();
+        if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+      }
+    });
+  }
 }
 window.onNativeLaunch = function() {
   if (!window.AndroidBridge || !window.AndroidBridge.consumeLaunchPayload) return;
   try {
     const p = JSON.parse(window.AndroidBridge.consumeLaunchPayload());
-    if (p.sharedImage && (window._editingCardImgId || (currentImageData && !confirm('Replace your current draft screenshot with the shared image?')))) {
-      window._pendingShot = p.sharedImage;
-      document.getElementById('pendingShotBtn').hidden=false;
-    } else if (p.sharedImage) {
-      currentImageData = p.sharedImage;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return;
+    const sharedImage = (typeof p.sharedImage === 'string') ? p.sharedImage.trim() : '';
+    const cleanSharedText = (typeof p.sharedText === 'string') ? p.sharedText.trim() : '';
+    const savedOpen = (typeof isMineSavedStateOpen === 'function' && isMineSavedStateOpen());
+    const busyForShare = !!(_savingScene || window._editingCardImgId || savedOpen || (typeof window._isShotBusy === 'function' && window._isShotBusy()));
+    let deferredImg = false;
+    let deferredText = false;
+    if (sharedImage && (busyForShare || (currentImageData && !confirm('Replace your current draft screenshot with the shared image?')))) {
+      window._pendingShot = sharedImage;
+      deferredImg = true;
+      const pBtn = document.getElementById('pendingShotBtn');
+      if (pBtn) pBtn.hidden = false;
+      if (/^data:image\//i.test(sharedImage)) {
+        persistMediaDataUrl(sharedImage).then(saved => {
+          if (saved && saved !== sharedImage && window._pendingShot === sharedImage) window._pendingShot = saved;
+        });
+      }
+    } else if (sharedImage) {
+      const pickToken = ++_imagePickGen;
+      currentImageData = sharedImage;
       currentBackImageData = '';
       window._shotHistory = [];
       window._shotLastSrc = '';
       updateImagePreview();
       if (window.v2SaveMineDraft) window.v2SaveMineDraft();
-    }
-    if (p.sharedText) {
-      if (sentenceSlots.length === 1 && !sentenceSlots[0].text.trim()) {
-        onSentenceInput(0, p.sharedText);
-        renderSentences();
-      } else {
-        addSentenceSlot(p.sharedText);
+      if (/^data:image\//i.test(sharedImage)) {
+        persistMediaDataUrl(sharedImage).then(saved => {
+          if (_savingScene || window._editingCardImgId || (typeof window._isShotBusy === 'function' && window._isShotBusy())) return;
+          if (saved && saved !== sharedImage && pickToken === _imagePickGen && currentImageData === sharedImage) {
+            currentImageData = saved;
+            updateImagePreview();
+            if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+          }
+        });
       }
-      if (window.v2SaveMineDraft) window.v2SaveMineDraft();
     }
-    if (p.sharedImage || p.sharedText || p.tab === 'mine') {
-      if (window.openQuickMine) openQuickMine();
-    } else if (p.cardId && window.openSceneDetail) {
+    let flushFailedHere = false;
+    if (cleanSharedText) {
+      if (busyForShare) {
+        _pendingSharedText = _pendingSharedText ? (_pendingSharedText + '\n' + cleanSharedText) : cleanSharedText;
+        deferredText = true;
+      } else {
+        if (_pendingSharedText && typeof window._flushPendingSharedText === 'function') {
+          if (!window._flushPendingSharedText()) flushFailedHere = true;
+        }
+        if (_pendingSharedText) {
+          _pendingSharedText = _pendingSharedText + '\n' + cleanSharedText;
+        } else if (!applySharedTextToDraft(cleanSharedText, { keepQueued: true })) {
+          _pendingSharedText = cleanSharedText;
+          flushFailedHere = true;
+        }
+      }
+    }
+    if (deferredText && savedOpen && typeof updateMineSavedQueuedNote === 'function') {
+      updateMineSavedQueuedNote(true);
+    }
+    if (deferredText && typeof toast === 'function') {
+      toast(deferredImg ? 'Shared image & text queued — finish current action first' : 'Shared text queued — finish current action first');
+    }
+    if ((sharedImage || cleanSharedText || p.tab === 'mine') && !busyForShare) {
+      if (window.openQuickMine) {
+        if (flushFailedHere) {
+          window._muteNextSharedTextCapToast = true;
+          try { openQuickMine(); } finally { delete window._muteNextSharedTextCapToast; }
+        } else {
+          openQuickMine();
+        }
+      }
+    } else if (!busyForShare && p.cardId && window.openSceneDetail) {
       openSceneDetail(p.cardId);
-    } else if (p.tab && window.switchTab) {
+    } else if (!busyForShare && p.tab && window.switchTab) {
       switchTab(p.tab);
     }
   } catch (e) {}
@@ -1676,6 +3002,7 @@ function setTheme(next) {
   const val = next === 'dark' ? 'dark' : 'light';
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) meta.content = val;
+  if (document.documentElement && document.documentElement.dataset) document.documentElement.dataset.theme = val;
   try { localStorage.setItem(THEME_KEY, val); } catch (e) {}
   const btn = document.getElementById('themeToggleBtn');
   if (btn) btn.setAttribute('aria-pressed', String(val === 'dark'));
@@ -1692,16 +3019,30 @@ window.toggleTheme = toggleTheme;
 
 (function init() {
   const s = loadSettings();
-  document.getElementById('goalInput').value = s.dailyGoal;
-  document.getElementById('remTimeInput').value = String(s.remHour).padStart(2, '0') + ':' + String(s.remMinute).padStart(2, '0');
-  document.getElementById('remToggle').checked = !!s.remEnabled;
-  document.getElementById('deckNameInput').value = s.deckName;
+  applySettingsToForm(s);
+  ['exportModeSelect', 'exportNewOnlyToggle', 'storyContextToggle', 'ttsToggle'].forEach(elId => {
+    const el = document.getElementById(elId);
+    if (el) el.addEventListener('change', saveExportOptions);
+  });
+  const themeMeta = document.querySelector('meta[name="color-scheme"]');
+  const themeVal = themeMeta && themeMeta.content === 'dark' ? 'dark' : 'light';
+  if (document.documentElement && document.documentElement.dataset) document.documentElement.dataset.theme = themeVal;
+  const themeBtn = document.getElementById('themeToggleBtn');
+  if (themeBtn) themeBtn.setAttribute('aria-pressed', String(themeVal === 'dark'));
+  const det = document.getElementById('mineAdvDetails');
+  if (det) {
+    det.addEventListener('toggle', () => {
+      if (det.open !== getMinePrefs().advOpen) saveMinePref('advOpen', det.open);
+    });
+  }
   addSentenceSlot('');
   refreshUI();
+  updateQuickMineDismissLabel();
 })();
 </script>
 <script defer src="ocr/tesseract.min.js"></script>
 <script defer src="ocr-helper.js"></script>
+<script src="dm-media.js"></script>
 <script src="v2-store.js"></script>
 <script src="v2-words.js"></script>
 <script src="v2-shell.js"></script>

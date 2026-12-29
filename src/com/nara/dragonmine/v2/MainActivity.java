@@ -1,7 +1,9 @@
 package com.nara.dragonmine.v2;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -10,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.util.Base64;
+import android.util.Base64OutputStream;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -20,36 +23,54 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQ = 1001;
     private static final int NOTIF_PERM_REQ = 1002;
     private static final String APP_URL = "https://appassets.local/www/index.html";
     private static final String MIGRATE_URL = "file:///android_asset/www/migrate.html";
+    private static final String PENDING_MIGRATION_FILE = "pending_migration.json";
+    private static final String LEGACY_PENDING_MIGRATION_KEY = "pendingMigrationJson";
+    private static final int MAX_MIGRATION_CHARS = 33554432;
+    private static final long MAX_MIGRATION_FILE_BYTES = 100_663_296L;
+    private static final int MAX_BACKUP_BYTES = 33554432;
+    private static final Pattern MEDIA_SCHEME_PREFIX = Pattern.compile("^[\\s\\u0000-\\u001f\\u180e\\u200b-\\u200d\\ufeff]*m[\\t\\n\\r]*e[\\t\\n\\r]*d[\\t\\n\\r]*i[\\t\\n\\r]*a[\\t\\n\\r]*:", Pattern.CASE_INSENSITIVE);
 
     private WebView webView;
     private TextToSpeech tts;
-    private boolean ttsReady = false;
+    private volatile boolean ttsReady = false;
     private ValueCallback<Uri[]> filePathCallback;
 
+    private final Object launchLock = new Object();
+    private final Object ttsLock = new Object();
+    private final Object migrationLock = new Object();
     private String pendingTab = "";
     private String pendingCardId = "";
     private String pendingSharedText = "";
     private String pendingSharedImage = "";
-    private boolean migrationPage = false;
+    private volatile boolean migrationPage = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -78,6 +99,25 @@ public class MainActivity extends Activity {
                     if (path == null || "/".equals(path)) {
                         path = "/www/index.html";
                     }
+                    if (path.startsWith("/media/")) {
+                        if (migrationPage) {
+                            return denied();
+                        }
+                        String fname = path.substring(7);
+                        if (fname.startsWith("media:")) {
+                            return denied();
+                        }
+                        String mime = ApkgBuilder.mimeForMediaExt(fname);
+                        File f = (mime != null) ? ApkgBuilder.resolveMediaFile(MainActivity.this, fname) : null;
+                        FileInputStream fis = (f != null) ? ApkgBuilder.openMediaInputStream(MainActivity.this, fname) : null;
+                        if (fis == null) {
+                            return denied();
+                        }
+                        Map<String, String> headers = new HashMap<>();
+                        headers.put("X-Content-Type-Options", "nosniff");
+                        headers.put("Cache-Control", "private, max-age=31536000, immutable");
+                        return new WebResourceResponse(mime, null, 200, "OK", headers, fis);
+                    }
                     if (!path.startsWith("/www/") || !validAsset(path.substring(5))) {
                         return denied();
                     }
@@ -88,7 +128,7 @@ public class MainActivity extends Activity {
                         Map<String, String> headers = new HashMap<>();
                         headers.put("X-Content-Type-Options", "nosniff");
                         headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: content:; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'");
-                        String encoding = assetPath.endsWith(".gz") ? null : "UTF-8";
+                        String encoding = isBinaryAsset(assetPath) ? null : "UTF-8";
                         return new WebResourceResponse(mime, encoding, 200, "OK", headers, is);
                     } catch (Exception e) {
                         return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0]));
@@ -102,12 +142,42 @@ public class MainActivity extends Activity {
 
             // Omit @Override for android-23 SDK compatibility
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !request.isForMainFrame() || shouldOverrideUrlLoading(view, request.getUrl().toString());
+                Uri reqUrl = request.getUrl();
+                return !request.isForMainFrame() || reqUrl == null || shouldOverrideUrlLoading(view, reqUrl.toString());
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return !(APP_URL.equals(url) || (migrationPage && MIGRATE_URL.equals(url)));
+                if (APP_URL.equals(url) || (migrationPage && MIGRATE_URL.equals(url))) {
+                    return false;
+                }
+                if (!migrationPage && url != null) {
+                    Uri uri = Uri.parse(url);
+                    if ("plecoapi".equalsIgnoreCase(uri.getScheme())) {
+                        if (uri.isHierarchical()
+                            && "x-callback-url".equalsIgnoreCase(uri.getHost())
+                            && "/s".equals(uri.getPath())) {
+                            String q = uri.getQueryParameter("q");
+                            if (q != null && !q.isEmpty() && !q.trim().isEmpty() && q.length() <= 200) {
+                                Uri safeUri = new Uri.Builder()
+                                    .scheme("plecoapi")
+                                    .authority("x-callback-url")
+                                    .path("/s")
+                                    .appendQueryParameter("q", q)
+                                    .build();
+                                try {
+                                    startActivity(new Intent(Intent.ACTION_VIEW, safeUri));
+                                } catch (ActivityNotFoundException e) {
+                                    Toast.makeText(MainActivity.this, "Pleco is not installed", Toast.LENGTH_SHORT).show();
+                                } catch (SecurityException e) {
+                                    Toast.makeText(MainActivity.this, "Unable to open Pleco", Toast.LENGTH_SHORT).show();
+                                }
+                            }
+                        }
+                        return true;
+                    }
+                }
+                return true;
             }
 
             @Override
@@ -134,7 +204,7 @@ public class MainActivity extends Activity {
                     if (fileChooserParams != null && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
                         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                     }
-                    startActivityForResult(Intent.createChooser(intent, "Pick Screenshot"), FILE_CHOOSER_REQ);
+                    startActivityForResult(Intent.createChooser(intent, isJson ? "Pick Backup JSON" : "Pick Screenshot"), FILE_CHOOSER_REQ);
                     return true;
                 } catch (Exception e) {
                     filePathCallback = null;
@@ -147,8 +217,12 @@ public class MainActivity extends Activity {
             @Override
             public void onInit(int status) {
                 if (status == TextToSpeech.SUCCESS) {
-                    int r = tts.setLanguage(Locale.SIMPLIFIED_CHINESE);
-                    ttsReady = (r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED);
+                    synchronized (ttsLock) {
+                        if (tts != null) {
+                            int r = tts.setLanguage(Locale.SIMPLIFIED_CHINESE);
+                            ttsReady = (r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED);
+                        }
+                    }
                 }
             }
         });
@@ -172,6 +246,17 @@ public class MainActivity extends Activity {
         return rel != null && rel.matches("(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)+");
     }
 
+    private static boolean isBinaryAsset(String assetPath) {
+        return assetPath.endsWith(".gz")
+            || assetPath.endsWith(".wasm")
+            || assetPath.endsWith(".woff2")
+            || assetPath.endsWith(".png")
+            || assetPath.endsWith(".jpg")
+            || assetPath.endsWith(".jpeg")
+            || assetPath.endsWith(".webp")
+            || assetPath.endsWith(".gif");
+    }
+
     private static WebResourceResponse denied() {
         return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", null, new ByteArrayInputStream(new byte[0]));
     }
@@ -184,6 +269,8 @@ public class MainActivity extends Activity {
         if (path.endsWith(".gz")) return "application/gzip";
         if (path.endsWith(".png")) return "image/png";
         if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
+        if (path.endsWith(".webp")) return "image/webp";
+        if (path.endsWith(".gif")) return "image/gif";
         if (path.endsWith(".svg")) return "image/svg+xml";
         if (path.endsWith(".woff2")) return "font/woff2";
         if (path.endsWith(".json")) return "application/json";
@@ -203,31 +290,45 @@ public class MainActivity extends Activity {
     private void handleIntent(Intent intent) {
         if (intent == null) return;
         String tab = intent.getStringExtra("open_tab");
-        if ("mine".equals(tab) || "review".equals(tab) || "export".equals(tab)
+        boolean hasValidTab = ("mine".equals(tab) || "review".equals(tab) || "export".equals(tab)
             || "home".equals(tab) || "scenes".equals(tab) || "words".equals(tab)
-            || "sentences".equals(tab) || "collections".equals(tab)) {
-            pendingTab = tab;
-        }
+            || "sentences".equals(tab) || "collections".equals(tab));
         String cid = intent.getStringExtra("card_id");
-        if (cid != null && cid.matches("[A-Za-z0-9_-]{1,100}")) {
-            pendingCardId = cid;
-        }
+        boolean hasValidCid = (cid != null && cid.matches("[A-Za-z0-9_-]{1,100}"));
 
         String action = intent.getAction();
         String type = intent.getType();
+        String newSharedText = null;
+        String newSharedImage = null;
         if (Intent.ACTION_SEND.equals(action) && type != null) {
             if (type.startsWith("text/")) {
                 String txt = intent.getStringExtra(Intent.EXTRA_TEXT);
                 if (txt != null) {
-                    pendingSharedText = txt.substring(0, Math.min(100000, txt.length()));
-                    pendingTab = "mine";
+                    newSharedText = txt.substring(0, Math.min(100000, txt.length()));
                 }
             } else if (type.startsWith("image/")) {
                 Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
                 if (uri != null && "content".equals(uri.getScheme())) {
-                    pendingSharedImage = readCompressedDataUrl(uri);
-                    pendingTab = "mine";
+                    newSharedImage = readCompressedDataUrl(uri);
                 }
+            }
+        }
+
+        synchronized (launchLock) {
+            if (hasValidTab) {
+                pendingTab = tab;
+                pendingCardId = hasValidCid ? cid : "";
+            } else if (hasValidCid) {
+                pendingCardId = cid;
+            }
+            if (newSharedText != null) {
+                pendingSharedText = newSharedText;
+                pendingTab = "mine";
+                pendingCardId = "";
+            } else if (newSharedImage != null) {
+                pendingSharedImage = newSharedImage;
+                pendingTab = "mine";
+                pendingCardId = "";
             }
         }
     }
@@ -327,7 +428,9 @@ public class MainActivity extends Activity {
                     @Override
                     public void onReceiveValue(String val) {
                         if (!"1".equals(val == null ? "" : val.replace("\"", ""))) {
-                            MainActivity.super.onBackPressed();
+                            if (!isFinishing() && !isDestroyed()) {
+                                MainActivity.super.onBackPressed();
+                            }
                         }
                     }
                 });
@@ -338,27 +441,74 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (tts != null) {
-            tts.stop();
-            tts.shutdown();
+        synchronized (ttsLock) {
+            ttsReady = false;
+            if (tts != null) {
+                try {
+                    tts.stop();
+                    tts.shutdown();
+                } catch (Exception ignored) {
+                }
+                tts = null;
+            }
         }
         super.onDestroy();
     }
 
     public class AndroidBridge {
         @JavascriptInterface
-        public synchronized void finishFileMigration(String json) {
-            if (!migrationPage || json == null || json.length() > 33554432) return;
-            boolean ok = WidgetState.prefs(MainActivity.this).edit()
-                .putString("pendingMigrationJson", json == null ? "" : json)
-                .putBoolean("fileMigrated_v116", true)
-                .commit();
-            if (ok) {
+        public void finishFileMigration(String json) {
+            synchronized (migrationLock) {
+                if (!migrationPage) return;
+                String errorToast = null;
+                if (json == null || json.length() > MAX_MIGRATION_CHARS) {
+                    errorToast = "Legacy data exceeds 32 MB migration cap; export a backup from v1.16 if needed";
+                } else {
+                    File migFile = new File(getFilesDir(), PENDING_MIGRATION_FILE);
+                    File tmp = null;
+                    boolean fileReady = false;
+                    try {
+                        if (json.isEmpty() || "{}".equals(json)) {
+                            if (migFile.exists()) migFile.delete();
+                            fileReady = true;
+                        } else {
+                            tmp = File.createTempFile("dm_mig_", ".tmp", getFilesDir());
+                            try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(tmp), 16384)) {
+                                writeUtf8Chunked(json, 0, json.length(), bos);
+                                bos.flush();
+                            }
+                            if (migFile.exists()) migFile.delete();
+                            if (!tmp.renameTo(migFile)) {
+                                throw new IOException("Cannot finalize migration file");
+                            }
+                            fileReady = true;
+                        }
+                    } catch (Exception e) {
+                        errorToast = "Legacy migration failed to save; retrying on next launch";
+                    } finally {
+                        if (tmp != null && !fileReady) {
+                            tmp.delete();
+                        }
+                    }
+                    if (fileReady) {
+                        boolean ok = WidgetState.prefs(MainActivity.this).edit()
+                            .putBoolean("fileMigrated_v116", true)
+                            .remove(LEGACY_PENDING_MIGRATION_KEY)
+                            .commit();
+                        if (!ok) {
+                            errorToast = "Could not record migration status; will retry on next launch";
+                        }
+                    }
+                }
                 migrationPage = false;
+                final String toastMsg = errorToast;
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        if (webView != null) {
+                        if (toastMsg != null && !isFinishing() && !isDestroyed()) {
+                            Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_LONG).show();
+                        }
+                        if (webView != null && !isFinishing() && !isDestroyed()) {
                             webView.getSettings().setAllowFileAccessFromFileURLs(false);
                             webView.loadUrl(APP_URL);
                         }
@@ -369,15 +519,43 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String consumeMigrationJson() {
-            String raw = WidgetState.prefs(MainActivity.this).getString("pendingMigrationJson", "");
             if (migrationPage) return "";
-            return raw == null ? "" : raw;
+            synchronized (migrationLock) {
+                File migFile = new File(getFilesDir(), PENDING_MIGRATION_FILE);
+                if (migFile.isFile() && migFile.length() > 0 && migFile.length() <= MAX_MIGRATION_FILE_BYTES) {
+                    try (FileInputStream fis = new FileInputStream(migFile)) {
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream((int) Math.min(migFile.length(), 1048576L));
+                        byte[] buf = new byte[16384];
+                        long total = 0L;
+                        int n;
+                        while ((n = fis.read(buf)) > 0) {
+                            total += n;
+                            if (total > MAX_MIGRATION_FILE_BYTES) {
+                                return "";
+                            }
+                            bos.write(buf, 0, n);
+                        }
+                        return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                    } catch (IOException | OutOfMemoryError e) {
+                        return "";
+                    }
+                }
+                String raw = WidgetState.prefs(MainActivity.this).getString(LEGACY_PENDING_MIGRATION_KEY, "");
+                return raw == null ? "" : raw;
+            }
         }
 
         @JavascriptInterface
         public void acknowledgeMigration() {
-            if (!migrationPage) {
-                WidgetState.prefs(MainActivity.this).edit().remove("pendingMigrationJson").apply();
+            if (migrationPage) return;
+            synchronized (migrationLock) {
+                File migFile = new File(getFilesDir(), PENDING_MIGRATION_FILE);
+                if (migFile.exists()) {
+                    migFile.delete();
+                }
+                if (WidgetState.prefs(MainActivity.this).contains(LEGACY_PENDING_MIGRATION_KEY)) {
+                    WidgetState.prefs(MainActivity.this).edit().remove(LEGACY_PENDING_MIGRATION_KEY).apply();
+                }
             }
         }
 
@@ -398,13 +576,22 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void speak(String text) {
             if (migrationPage || text == null || text.length() > 4000) return;
-            if (tts != null && ttsReady && text != null && !text.trim().isEmpty()) {
-                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dm_tts");
-            } else {
+            boolean spoke = false;
+            if (!text.trim().isEmpty()) {
+                synchronized (ttsLock) {
+                    if (tts != null && ttsReady) {
+                        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dm_tts");
+                        spoke = true;
+                    }
+                }
+            }
+            if (!spoke) {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        Toast.makeText(MainActivity.this, "Install Chinese (zh-CN) TTS voice in Android Settings if silent", Toast.LENGTH_SHORT).show();
+                        if (!isFinishing() && !isDestroyed()) {
+                            Toast.makeText(MainActivity.this, "Install Chinese (zh-CN) TTS voice in Android Settings if silent", Toast.LENGTH_SHORT).show();
+                        }
                     }
                 });
             }
@@ -426,57 +613,97 @@ public class MainActivity extends Activity {
         public String consumeLaunchPayload() {
             if (migrationPage) return "{}";
             try {
-                JSONObject obj = new JSONObject();
-                obj.put("tab", pendingTab);
-                obj.put("cardId", pendingCardId);
-                obj.put("sharedText", pendingSharedText);
-                obj.put("sharedImage", pendingSharedImage);
-                pendingTab = "";
-                pendingCardId = "";
-                pendingSharedText = "";
-                pendingSharedImage = "";
-                return obj.toString();
+                synchronized (launchLock) {
+                    JSONObject obj = new JSONObject();
+                    obj.put("tab", pendingTab);
+                    obj.put("cardId", pendingCardId);
+                    obj.put("sharedText", pendingSharedText);
+                    obj.put("sharedImage", pendingSharedImage);
+                    pendingTab = "";
+                    pendingCardId = "";
+                    pendingSharedText = "";
+                    pendingSharedImage = "";
+                    return obj.toString();
+                }
             } catch (Exception e) {
                 return "{}";
             }
         }
 
         @JavascriptInterface
+        public String saveMedia(String dataUrl) {
+            JSONObject res = new JSONObject();
+            try {
+                if (migrationPage) {
+                    res.put("error", "Migration in progress");
+                    return res.toString();
+                }
+                String[] saved = ApkgBuilder.saveMediaFromDataUrl(MainActivity.this, dataUrl);
+                res.put("ref", saved[0]);
+                res.put("sizeBytes", Long.parseLong(saved[1]));
+                return res.toString();
+            } catch (Exception e) {
+                try {
+                    res.put("error", e.getMessage() != null ? e.getMessage() : "Failed to save media");
+                    return res.toString();
+                } catch (Exception ignored) {
+                    return "{\"error\":\"Failed to save media\"}";
+                }
+            }
+        }
+
+        @JavascriptInterface
+        public int pruneUnusedMedia(String keepRefsJsonArray) {
+            if (migrationPage) return 0;
+            return ApkgBuilder.pruneUnusedMedia(MainActivity.this, keepRefsJsonArray);
+        }
+
+        @JavascriptInterface
+        public long getMediaSize(String refOrName) {
+            if (migrationPage) return 0L;
+            return ApkgBuilder.getMediaSize(MainActivity.this, refOrName);
+        }
+
+        @JavascriptInterface
         public String exportBackupJson(String backupJson) {
             if (migrationPage) return "ERR: Migration in progress";
             if (backupJson == null || backupJson.isEmpty()) return "ERR: Empty backup";
-            if (backupJson.length() > 33554432) return "ERR: Backup too large";
+            if (backupJson.length() > MAX_BACKUP_BYTES) return "ERR:Backup exceeds 32 MB restore limit";
+            File tmp = null;
+            boolean finalized = false;
             try {
+                JSONObject root = new JSONObject(backupJson);
                 File exportsDir = new File(getFilesDir(), "exports");
                 if (!exportsDir.exists() && !exportsDir.mkdirs()) {
                     return "ERR: Cannot create exports dir";
                 }
+                ApkgBuilder.pruneExports(exportsDir);
                 String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-                File tmp = File.createTempFile("dm_bak_", ".tmp", exportsDir);
-                File out = new File(exportsDir, "DragonMine_backup_" + ts + ".json");
-                try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                    fos.write(backupJson.getBytes("UTF-8"));
-                    fos.flush();
+                String rand = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+                tmp = File.createTempFile("dm_bak_", ".tmp", exportsDir);
+                File out = new File(exportsDir, "DragonMine_backup_" + ts + "_" + rand + ".json");
+                int[] missingImages = new int[]{0};
+                try (LimitedOutputStream los = new LimitedOutputStream(new BufferedOutputStream(new FileOutputStream(tmp), 16384), MAX_BACKUP_BYTES)) {
+                    writeJsonObject(root, los, MainActivity.this, false, true, missingImages);
+                    los.flush();
                 }
-                if (out.exists()) out.delete();
                 if (!tmp.renameTo(out)) {
-                    tmp.delete();
                     return "ERR: Could not finalize backup file";
                 }
+                finalized = true;
                 final Uri contentUri = Uri.parse("content://" + ApkgFileProvider.AUTHORITY + "/" + out.getName());
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        Intent send = new Intent(Intent.ACTION_SEND);
-                        send.setType("application/json");
-                        send.putExtra(Intent.EXTRA_STREAM, contentUri);
-                        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        startActivity(Intent.createChooser(send, "Save DragonMine Backup"));
-                    }
-                });
-                return "OK:" + out.getName();
+                shareExportUri(contentUri, "application/json", "Save DragonMine Backup", "No app available to save backup");
+                return missingImages[0] > 0
+                    ? ("OK:" + out.getName() + ":MISSING=" + missingImages[0])
+                    : ("OK:" + out.getName());
+            } catch (BackupTooLargeException e) {
+                return "ERR:Backup exceeds 32 MB restore limit";
             } catch (Exception e) {
                 return "ERR:" + e.getMessage();
+            } finally {
+                if (tmp != null && !finalized) {
+                    tmp.delete();
+                }
             }
         }
 
@@ -486,20 +713,202 @@ public class MainActivity extends Activity {
             try {
                 File out = ApkgBuilder.build(MainActivity.this, payloadJson);
                 final Uri contentUri = Uri.parse("content://" + ApkgFileProvider.AUTHORITY + "/" + out.getName());
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        Intent send = new Intent(Intent.ACTION_SEND);
-                        send.setType("application/octet-stream");
-                        send.putExtra(Intent.EXTRA_STREAM, contentUri);
-                        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        startActivity(Intent.createChooser(send, "Open with AnkiDroid"));
-                    }
-                });
+                shareExportUri(contentUri, "application/octet-stream", "Open with AnkiDroid", "No app available to open Anki package");
                 return "OK:" + out.getName();
             } catch (Exception e) {
                 return "ERR:" + e.getMessage();
             }
+        }
+    }
+
+    private void shareExportUri(final Uri contentUri, final String mimeType, final String title, final String fallbackMsg) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed()) return;
+                try {
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType(mimeType);
+                    send.putExtra(Intent.EXTRA_STREAM, contentUri);
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(send, title));
+                } catch (ActivityNotFoundException | SecurityException e) {
+                    Toast.makeText(MainActivity.this, fallbackMsg, Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+    }
+
+    private static final class BackupTooLargeException extends IOException {
+        BackupTooLargeException() {
+            super("Backup exceeds 32 MB restore limit");
+        }
+    }
+
+    private static final class LimitedOutputStream extends OutputStream {
+        private final OutputStream delegate;
+        private final long maxBytes;
+        private long count = 0L;
+
+        LimitedOutputStream(OutputStream delegate, long maxBytes) {
+            this.delegate = delegate;
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            if (count + 1 > maxBytes) throw new BackupTooLargeException();
+            delegate.write(b);
+            count++;
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (len <= 0) return;
+            if (count + len > maxBytes) throw new BackupTooLargeException();
+            delegate.write(b, off, len);
+            count += len;
+        }
+
+        @Override
+        public void flush() throws IOException {
+            delegate.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            delegate.close();
+        }
+    }
+
+    private static void writeJsonObject(JSONObject obj, OutputStream out, Context ctx, boolean isCardObject, boolean isRoot, int[] missingImages) throws IOException {
+        out.write('{');
+        Iterator<String> it = obj.keys();
+        boolean first = true;
+        while (it.hasNext()) {
+            String key = it.next();
+            if (!first) {
+                out.write(',');
+            }
+            first = false;
+            writeJsonString(key, out);
+            out.write(':');
+            Object v = obj.opt(key);
+            boolean fieldIsCardImage = isCardObject && ("image".equals(key) || "backImage".equals(key));
+            boolean fieldIsCardsArray = isRoot && "cards".equals(key) && (v instanceof JSONArray);
+            writeJsonValue(v, out, ctx, fieldIsCardImage, fieldIsCardsArray, false, missingImages);
+        }
+        out.write('}');
+    }
+
+    private static void writeJsonArray(JSONArray arr, OutputStream out, Context ctx, boolean isCardsArray, int[] missingImages) throws IOException {
+        out.write('[');
+        int len = arr.length();
+        for (int i = 0; i < len; i++) {
+            if (i > 0) {
+                out.write(',');
+            }
+            Object item = arr.opt(i);
+            boolean elemIsCardObj = isCardsArray && (item instanceof JSONObject);
+            writeJsonValue(item, out, ctx, false, elemIsCardObj, false, missingImages);
+        }
+        out.write(']');
+    }
+
+    private static void writeJsonValue(Object val, OutputStream out, Context ctx, boolean isCardImageField, boolean isCardsOrCardObj, boolean isRoot, int[] missingImages) throws IOException {
+        if (val == null || val == JSONObject.NULL) {
+            out.write("null".getBytes(StandardCharsets.US_ASCII));
+        } else if (val instanceof Boolean) {
+            out.write((((Boolean) val) ? "true" : "false").getBytes(StandardCharsets.US_ASCII));
+        } else if (val instanceof Number) {
+            try {
+                out.write(JSONObject.numberToString((Number) val).getBytes(StandardCharsets.US_ASCII));
+            } catch (Exception e) {
+                throw new IOException("Invalid numeric value in backup JSON", e);
+            }
+        } else if (val instanceof JSONObject) {
+            writeJsonObject((JSONObject) val, out, ctx, isCardsOrCardObj, isRoot, missingImages);
+        } else if (val instanceof JSONArray) {
+            writeJsonArray((JSONArray) val, out, ctx, isCardsOrCardObj, missingImages);
+        } else if (val instanceof String) {
+            String str = (String) val;
+            if (isCardImageField && MEDIA_SCHEME_PREFIX.matcher(str).find()) {
+                String mime = ApkgBuilder.mimeForMediaExt(str);
+                FileInputStream fis = (mime != null) ? ApkgBuilder.openMediaInputStream(ctx, str) : null;
+                if (fis != null) {
+                    try (FileInputStream in = fis) {
+                        out.write(("\"data:" + mime + ";base64,").getBytes(StandardCharsets.US_ASCII));
+                        try (Base64OutputStream b64 = new Base64OutputStream(out, Base64.NO_WRAP | Base64.NO_CLOSE)) {
+                            byte[] buf = new byte[8192];
+                            int n;
+                            while ((n = in.read(buf)) > 0) {
+                                b64.write(buf, 0, n);
+                            }
+                        }
+                        out.write('"');
+                    }
+                } else {
+                    if (missingImages != null) missingImages[0]++;
+                    writeJsonString("", out);
+                }
+            } else {
+                writeJsonString(str, out);
+            }
+        } else {
+            writeJsonString(val.toString(), out);
+        }
+    }
+
+    private static void writeJsonString(String s, OutputStream out) throws IOException {
+        out.write('"');
+        int len = s.length();
+        int runStart = 0;
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            String esc = null;
+            if (c == '"') {
+                esc = "\\\"";
+            } else if (c == '\\') {
+                esc = "\\\\";
+            } else if (c == '\b') {
+                esc = "\\b";
+            } else if (c == '\f') {
+                esc = "\\f";
+            } else if (c == '\n') {
+                esc = "\\n";
+            } else if (c == '\r') {
+                esc = "\\r";
+            } else if (c == '\t') {
+                esc = "\\t";
+            } else if (c < 0x20) {
+                esc = String.format(Locale.ROOT, "\\u%04x", (int) c);
+            }
+            if (esc != null) {
+                if (i > runStart) {
+                    writeUtf8Chunked(s, runStart, i, out);
+                }
+                out.write(esc.getBytes(StandardCharsets.US_ASCII));
+                runStart = i + 1;
+            }
+        }
+        if (len > runStart) {
+            writeUtf8Chunked(s, runStart, len, out);
+        }
+        out.write('"');
+    }
+
+    private static void writeUtf8Chunked(String s, int start, int end, OutputStream out) throws IOException {
+        int pos = start;
+        while (pos < end) {
+            int chunkEnd = Math.min(pos + 16384, end);
+            if (chunkEnd < end && Character.isHighSurrogate(s.charAt(chunkEnd - 1))) {
+                chunkEnd--;
+                if (chunkEnd == pos) {
+                    chunkEnd = Math.min(pos + 2, end);
+                }
+            }
+            out.write(s.substring(pos, chunkEnd).getBytes(StandardCharsets.UTF_8));
+            pos = chunkEnd;
         }
     }
 }

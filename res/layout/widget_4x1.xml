@@ -60,7 +60,7 @@
                     android:id="@+id/w4x1_sub"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="Reminder: 20:00 WIB"
+                    android:text="Reminder: 20:00"
                     android:textColor="#A8B5AC"
                     android:textSize="11sp"
                     android:maxLines="1" />

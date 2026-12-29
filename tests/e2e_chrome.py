@@ -156,16 +156,49 @@ def run_suite(port, viewport):
     print(f"\n--- Testing viewport {label} ---")
     use_fixtures = has_real_fixtures()
     errors = []
+    local_origin = f'http://127.0.0.1:{port}/'
+    external_requests = []
+    def check_request(req):
+        url = req.url
+        if not (url.startswith(local_origin) or url.startswith('data:') or url.startswith('blob:')):
+            external_requests.append(url)
     with sync_playwright() as p:
         browser = p.chromium.launch()
         ctx = browser.new_context(viewport=viewport, device_scale_factor=2 if SCREENSHOT_DIR and viewport['width'] == 360 else 1)
         page = ctx.new_page()
+        dialog_state = {'accept': True, 'messages': []}
+        def on_dialog(d):
+            dialog_state['messages'].append(d.message)
+            if dialog_state['accept']:
+                d.accept()
+            else:
+                d.dismiss()
+
         page.on('pageerror', lambda e: errors.append(f'PAGEERROR: {e}'))
         page.on('console', lambda m: errors.append(f'CONSOLE.{m.type}: {m.text}') if m.type == 'error' else None)
-        page.on('dialog', lambda d: d.accept())
+        page.on('request', check_request)
+        page.on('dialog', on_dialog)
+
+        def collect_sec_errors():
+            try:
+                found = page.evaluate("""() => {
+                    const out = Array.isArray(window._dmSecErrors) ? window._dmSecErrors.slice() : [];
+                    window._dmSecErrors = [];
+                    return out;
+                }""")
+                errors.extend(found)
+            except Exception:
+                pass
 
         # 1. Cold-launch share intent routing
         page.add_init_script("""
+          window._dmSecErrors = [];
+          document.addEventListener('securitypolicyviolation', (e) => {
+            window._dmSecErrors.push('CSP: ' + (e.violatedDirective || '') + ' blocked ' + (e.blockedURI || ''));
+          });
+          window.addEventListener('unhandledrejection', (e) => {
+            window._dmSecErrors.push('UNHANDLED_REJECTION: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason)));
+          });
           if (!sessionStorage.getItem('_init_share_done')) {
             sessionStorage.setItem('_init_share_done', '1');
             window._launchPayload = JSON.stringify({ tab: 'mine', cardId: '', sharedText: '你好朋友！', sharedImage: '' });
@@ -190,8 +223,11 @@ def run_suite(port, viewport):
 
         # 2. Draft persistence across reload + draft indicator on Quick Mine shutter
         page.fill('#meaningInput', 'Greeting draft')
+        if not page.eval_on_selector('#mineAdvDetails', 'el => el.open'):
+            page.click('#mineAdvDetails summary')
         page.check('#mineLocalOnlyChk')
         page.wait_for_timeout(350)
+        collect_sec_errors()
         page.reload()
         page.wait_for_load_state('networkidle')
         assert page.eval_on_selector('#meaningInput', 'el => el.value') == 'Greeting draft', 'Quick Mine draft meaning not restored after reload'
@@ -212,6 +248,7 @@ def run_suite(port, viewport):
 
         # Reset & seed rich v2 fixture for M1/M2 checks
         page.evaluate("() => { localStorage.clear(); }")
+        collect_sec_errors()
         page.reload()
         page.wait_for_load_state('networkidle')
         page.evaluate("() => document.fonts.ready")
@@ -234,12 +271,17 @@ def run_suite(port, viewport):
             clear_toast(page)
             page.screenshot(path=os.path.join(SCREENSHOT_DIR, 'home_v2_m2.png'))
 
-        # Verify Light / Dark Ink theme toggle flips color-scheme cleanly
+        # Verify Light / Dark Ink theme toggle flips color-scheme, data-theme & computed background (UI-11)
         assert page.eval_on_selector('meta[name="color-scheme"]', 'el => el.content') == 'light'
+        assert page.evaluate('document.documentElement.dataset.theme') in ('light', None, '')
+        bg_light = page.evaluate('getComputedStyle(document.body).backgroundColor')
         page.click('#themeToggleBtn')
         page.wait_for_timeout(120)
         assert page.eval_on_selector('meta[name="color-scheme"]', 'el => el.content') == 'dark'
+        assert page.evaluate('document.documentElement.dataset.theme') == 'dark'
         assert page.evaluate('localStorage.getItem("dragonmine_theme_v1")') == 'dark'
+        bg_dark = page.evaluate('getComputedStyle(document.body).backgroundColor')
+        assert bg_dark != bg_light, f'Dark Ink did not change backgroundColor: {bg_light} vs {bg_dark}'
         assert_no_overflow(page, f'home_dark@{label}')
         if SCREENSHOT_DIR and viewport['width'] == 360:
             clear_toast(page)
@@ -247,12 +289,28 @@ def run_suite(port, viewport):
         page.click('#themeToggleBtn')
         page.wait_for_timeout(80)
         assert page.eval_on_selector('meta[name="color-scheme"]', 'el => el.content') == 'light'
+        assert page.evaluate('document.documentElement.dataset.theme') == 'light'
+        assert page.evaluate('getComputedStyle(document.body).backgroundColor') == bg_light
+
+        # Tablet adaptive grid check on Home (UI-12)
+        if viewport['width'] >= 768:
+            wrap_w = page.evaluate('document.querySelector("main.wrap").getBoundingClientRect().width')
+            assert wrap_w > 640, f'Expected main.wrap > 640px at {label}, got {wrap_w}'
+            home_cols = page.evaluate('getComputedStyle(document.querySelector(".home-grid")).gridTemplateColumns.split(" ").filter(Boolean).length')
+            assert home_cols == 2, f'Expected 2-col .home-grid at {label}, got {home_cols}'
 
         # 5. Scenes filter tab widths & persistent search focus
         page.click('#nav-scenes')
         active_w = page.evaluate('document.querySelector(\'[data-scene-filter="all"]\').getBoundingClientRect().width')
         assert active_w < 120, f'Active filter tab stretched unexpectedly: {active_w}px'
         assert_no_overflow(page, f'scenes@{label}')
+        if viewport['width'] >= 768:
+            page.click('#scenesLayoutBtn')
+            page.wait_for_timeout(60)
+            sc_cols = page.evaluate('getComputedStyle(document.querySelector(".scene-grid")).gridTemplateColumns.split(" ").filter(Boolean).length')
+            assert sc_cols == 3, f'Expected 3-col .scene-grid at {label}, got {sc_cols}'
+            page.click('#scenesLayoutBtn')
+            page.wait_for_timeout(60)
         if SCREENSHOT_DIR and viewport['width'] == 360:
             page.wait_for_timeout(240)
             clear_toast(page)
@@ -261,13 +319,15 @@ def run_suite(port, viewport):
         page.keyboard.type('ch1')
         assert page.eval_on_selector('#scenesSearchIn', 'el => el.value') == 'ch1'
         assert page.evaluate('document.activeElement.id') == 'scenesSearchIn', 'Scenes search lost focus while typing'
-        page.fill('#scenesSearchIn', '')
+        page.click('#scenesSearchClear')
+        assert page.eval_on_selector('#scenesSearchIn', 'el => el.value') == ''
 
         # 6. Reading-first Scene Detail + Edit toggle + TTS + Shot Editor
         page.click('#tab-scenes [data-open-scene="dm_sc1"]')
         page.wait_for_timeout(240)
         assert page.eval_on_selector('#fabQuickMine', 'el => getComputedStyle(el).display') == 'none', 'Quick Mine shutter should hide behind overlay'
         assert page.locator('#sdHmmIn').count() == 0, 'Scene Detail must open in Reading View (no raw #sdHmmIn form)'
+        assert 'Ctx:' in page.inner_text('#sceneDetailOverlay .sd-meta-line'), 'Scene Detail reading view must show contextMode label (STR-12)'
         assert page.locator('#sceneDetailOverlay .seg-inline button').count() == 2, 'Original | Masked toggle must appear when backImage differs'
         assert_no_overflow(page, f'scene_detail@{label}', 'sceneDetailOverlay')
         if SCREENSHOT_DIR and viewport['width'] == 360:
@@ -286,6 +346,7 @@ def run_suite(port, viewport):
         assert page.locator('#sdHmmIn').count() == 0
         page.click('#sdEditToggleBtn')
         page.wait_for_timeout(100)
+        assert page.locator('#sceneDetailOverlay .danger-zone [data-sd-action="delete-scene"]').count() == 1, 'Delete button must live inside .danger-zone'
 
         # Shot editor Btm strip in Blur & Cover modes + ensure no Resume Draft leak
         page.click('#sceneDetailOverlay button:has-text("Edit Image")')
@@ -305,6 +366,7 @@ def run_suite(port, viewport):
         page.wait_for_timeout(100)
         assert page.evaluate("loadCards().find(c => c.id === 'dm_sc1').hmm") == 'Updated HMM cue'
         assert page.locator('#sdHmmIn').count() == 0, 'Save Changes should return to Reading View'
+        assert 'Ctx: Back only' in page.inner_text('#sceneDetailOverlay .sd-meta-line'), 'Updated contextMode must show in reading view'
 
         # Re-enter Edit mode to add a new sentence inline
         page.click('#sdEditToggleBtn')
@@ -322,6 +384,14 @@ def run_suite(port, viewport):
         page.click('#nav-words')
         page.wait_for_timeout(120)
         assert_no_overflow(page, f'words@{label}')
+        mask_info = page.evaluate("""() => {
+            const cs = getComputedStyle(document.getElementById('wordsFilterBar'));
+            return { mask: cs.maskImage || 'none', wk: cs.webkitMaskImage || 'none' };
+        }""")
+        assert mask_info['mask'] == 'none' and mask_info['wk'] == 'none', f'#wordsFilterBar must not apply dim fade mask (UI-19): {mask_info}'
+        if viewport['width'] >= 768:
+            w_cols = page.evaluate('getComputedStyle(document.getElementById("wordsResultsBox")).gridTemplateColumns.split(" ").filter(Boolean).length')
+            assert w_cols == 2, f'Expected 2-col #wordsResultsBox at {label}, got {w_cols}'
         page.focus('#wordsSearchIn')
         page.keyboard.type('zheji')
         assert page.eval_on_selector('#wordsSearchIn', 'el => el.value') == 'zheji'
@@ -367,6 +437,20 @@ def run_suite(port, viewport):
         page.wait_for_timeout(120)
         assert '2' in page.inner_text('#wordDetailOverlay .wd-meta-line'), 'Merged encounters should total 2 in .wd-meta-line'
 
+        # Distinct .wd-chop--* computed styles across all 4 statuses in Light and Dark Ink (UI-21)
+        for theme_name in ('light', 'dark'):
+            page.evaluate(f"setTheme('{theme_name}')")
+            chop_styles = set()
+            for st in ('new', 'learning', 'familiar', 'known'):
+                page.click(f'#wordDetailOverlay [data-wd-status="{st}"]')
+                page.wait_for_timeout(40)
+                sig = page.evaluate("""() => {
+                    const cs = getComputedStyle(document.querySelector('#wordDetailOverlay .wd-chop'));
+                    return cs.backgroundColor + '|' + cs.borderTopColor + '|' + cs.color;
+                }""")
+                chop_styles.add(sig)
+            assert len(chop_styles) == 4, f'Expected 4 distinct .wd-chop styles in {theme_name}, got {chop_styles}'
+        page.evaluate("setTheme('light')")
         # Familiarity status sits directly in Reading View for one-tap grading
         page.click('#wordDetailOverlay [data-wd-status="learning"]')
         page.wait_for_timeout(180)
@@ -453,10 +537,963 @@ def run_suite(port, viewport):
         page.wait_for_timeout(80)
         assert page.eval_on_selector('#sceneDetailOverlay', 'el => !el.hidden'), 'Widget card_id deep-link must open Scene Detail'
 
+        # ===== M4 ADDITIVE E2E CHECKS (P0 #4b, P0 #5, P1 #6, P1 #7, P1 #8, P1 #9, Dark Ink) =====
+        # Unwind cleanly to Home before M4 suites
+        while page.evaluate('window._handleAndroidBack()'):
+            pass
+        assert page.evaluate('v2GetActiveTab()') == 'home'
+
+        # 10. P0 #4b — Collections UI (CRUD, XSS, >120 dup, dedup parity, focus, rename, delete, scrollTop & single-Back unwind, ColX->Search->ColY->Back)
+        tavern_id = page.evaluate("DM2.getCollections().find(c => c.name === 'Tavern Lines').id")
+        page.click('#nav-collections')
+        page.wait_for_timeout(80)
+        assert 'Full builder in Milestone 4' not in page.inner_text('body')
+        assert_no_overflow(page, f'collections_list@{label}')
+
+        # Blank rejected
+        page.click('#colCreateToggleBtn')
+        page.fill('#colCreateIn', '   ')
+        page.click('[data-col-create-submit]')
+        page.wait_for_timeout(60)
+        assert 'Enter a collection name' in page.inner_text('#toast'), 'Blank collection name must be rejected'
+        assert page.locator('[data-col-back]').count() == 0
+
+        # XSS payload escaped
+        xss_name = '<img src=x onerror="window.__xss=1">Boss'
+        page.fill('#colCreateIn', xss_name)
+        page.click('[data-col-create-submit]')
+        page.wait_for_timeout(80)
+        assert page.evaluate('window.__xss') is None, 'XSS payload must not execute in collection name'
+        assert page.locator('#tab-collections img').count() == 0, 'XSS payload must not inject <img>'
+        assert '<img src=x' in page.inner_text('.col-detail-title'), 'XSS payload must render as escaped text'
+        assert_no_overflow(page, f'collections_detail_xss@{label}')
+        collect_sec_errors()
+        # Delete XSS collection cleanly
+        dialog_state['accept'] = True
+        page.click('[data-col-delete]')
+        page.wait_for_timeout(80)
+
+        # Case-insensitive & >120-char duplicate open existing
+        page.click('#colCreateToggleBtn')
+        page.fill('#colCreateIn', 'tavern lines')
+        page.click('[data-col-create-submit]')
+        page.wait_for_timeout(80)
+        assert 'Opened existing collection' in page.inner_text('#toast'), 'Case-insensitive dup must open existing'
+        assert page.inner_text('.col-detail-title') == 'Tavern Lines'
+
+        page.click('[data-col-back]')
+        page.wait_for_timeout(60)
+        long_125 = 'C' * 125
+        page.click('#colCreateToggleBtn')
+        page.fill('#colCreateIn', long_125)
+        page.click('[data-col-create-submit]')
+        page.wait_for_timeout(80)
+        assert len(page.inner_text('.col-detail-title')) == 120, 'Collection name must cap at 120 chars'
+        long_id = page.evaluate("DM2.getCollections().find(c => c.name === 'C'.repeat(120)).id")
+        page.click('[data-col-back]')
+        page.wait_for_timeout(60)
+        page.click('#colCreateToggleBtn')
+        page.fill('#colCreateIn', ('C' * 120) + 'EXTRA')
+        page.click('[data-col-create-submit]')
+        page.wait_for_timeout(80)
+        assert 'Opened existing collection' in page.inner_text('#toast'), '>120-char dup must open existing'
+        assert page.evaluate("DM2.getCollectionById(v2GetTabState().collections.activeCollectionId).id") == long_id
+        page.click('[data-col-delete]')
+        page.wait_for_timeout(60)
+
+        # Deduped count parity ('着急' + '着及' alias -> 1 across Home, Search, List, Detail, Delete confirm)
+        parity_id = page.evaluate("""() => {
+            DM2.mergeWords('着急', '着及');
+            const c = DM2.createCollection('Parity Set');
+            const m = DM2.loadMeta();
+            const entry = m.collections.find(x => x.id === c.id);
+            entry.favorite = true;
+            entry.updatedAt = Date.now() + 10000;
+            entry.items = [
+                { type: 'word', id: '着急', addedAt: 1 },
+                { type: 'word', id: '着及', addedAt: 2 }
+            ];
+            DM2.saveMeta(m);
+            refreshUI();
+            return c.id;
+        }""")
+        page.click('#nav-home')
+        page.wait_for_timeout(80)
+        home_col_meta = page.inner_text(f'#tab-home [data-open-col="{parity_id}"] .col-row-meta').strip()
+        assert home_col_meta == '1', f'Home collection chip must show deduped count 1, got {home_col_meta!r}'
+
+        page.click('button[aria-label="Search"]')
+        page.wait_for_timeout(80)
+        page.fill('#globalSearchIn', '')
+        page.focus('#globalSearchIn')
+        page.keyboard.type('Parity Set')
+        gs_col_txt = page.inner_text(f'#globalSearchResultsBox [data-open-col="{parity_id}"]')
+        assert '(1)' in gs_col_txt, f'Global Search must show deduped count (1), got {gs_col_txt!r}'
+        page.evaluate('window._handleAndroidBack()')
+
+        page.click('#nav-collections')
+        page.wait_for_timeout(80)
+        list_col_meta = page.inner_text(f'#tab-collections [data-open-col="{parity_id}"] .col-row-meta')
+        assert '1 word' in list_col_meta, f'Collections list must show deduped 1 word, got {list_col_meta!r}'
+
+        page.click(f'#tab-collections [data-open-col="{parity_id}"]')
+        page.wait_for_timeout(80)
+        assert page.inner_text('#colMetaLbl').strip() == '1 word', 'Detail #colMetaLbl must show deduped 1 word'
+
+        # Delete confirm shows deduped count 1; Cancel preserves collection & navStack
+        dialog_state['messages'].clear()
+        dialog_state['accept'] = False
+        page.click('[data-col-delete]')
+        page.wait_for_timeout(80)
+        assert any('The 1 item(s) inside' in m for m in dialog_state['messages']), f'Delete confirm count wrong: {dialog_state["messages"]}'
+        assert page.evaluate(f"!!DM2.getCollectionById('{parity_id}')") is True, 'Cancel must keep collection'
+        assert page.evaluate("v2GetTabState().collections.activeCollectionId") == parity_id
+        # Verify navStack preserved on Cancel (Back returns to Collections list)
+        assert page.evaluate('window._handleAndroidBack()') is True
+        assert page.evaluate("v2GetTabState().collections.activeCollectionId") is None
+
+        # Delete Parity Set & unmerge alias cleanly
+        dialog_state['accept'] = True
+        page.click(f'#tab-collections [data-open-col="{parity_id}"]')
+        page.wait_for_timeout(60)
+        page.click('[data-col-delete]')
+        page.wait_for_timeout(80)
+        page.evaluate("() => { DM2.unmergeWord('着急', '着及'); refreshUI(); }")
+
+        # Open via Home chip & Global Search
+        page.click('#nav-home')
+        page.wait_for_timeout(60)
+        page.click(f'#tab-home [data-open-col="{tavern_id}"]')
+        page.wait_for_timeout(60)
+        assert page.inner_text('.col-detail-title') == 'Tavern Lines'
+        page.click('button[aria-label="Search"]')
+        page.wait_for_timeout(80)
+        page.fill('#globalSearchIn', '')
+        page.focus('#globalSearchIn')
+        page.keyboard.type('Tavern')
+        page.click(f'#globalSearchResultsBox [data-open-col="{tavern_id}"]')
+        page.wait_for_timeout(60)
+        assert page.inner_text('.col-detail-title') == 'Tavern Lines'
+
+        # Inline rename: Escape cancel + Save
+        page.click('[data-col-rename]')
+        page.fill('#colRenameIn', 'Should Cancel')
+        page.press('#colRenameIn', 'Escape')
+        page.wait_for_timeout(60)
+        assert page.locator('#colRenameIn').count() == 0
+        assert page.inner_text('.col-detail-title') == 'Tavern Lines'
+        page.click('[data-col-rename]')
+        page.fill('#colRenameIn', 'Tavern Renamed')
+        page.click('[data-col-rename-save]')
+        page.wait_for_timeout(60)
+        assert page.inner_text('.col-detail-title') == 'Tavern Renamed'
+
+        # Persistent #colAddWordIn focus while typing + add & remove keeps library intact
+        page.focus('#colAddWordIn')
+        page.keyboard.type('zhe')
+        assert page.eval_on_selector('#colAddWordIn', 'el => el.value') == 'zhe'
+        assert page.evaluate('document.activeElement.id') == 'colAddWordIn', '#colAddWordIn lost focus while typing'
+        page.click('#colAddWordList [data-col-add-word="着及"]')
+        page.wait_for_timeout(60)
+        assert page.locator('#colItemsBox [data-open-word="着及"]').count() == 1
+        assert page.locator('#colAddWordList [data-col-add-word="着及"]').count() == 0
+        page.click('#colItemsBox [data-col-remove-type="word"][data-col-remove-id="着及"]')
+        page.wait_for_timeout(60)
+        assert page.locator('#colItemsBox [data-open-word="着及"]').count() == 0
+        assert page.evaluate("DM2.getWordsIndex().some(w => w.headword === '着及')") is True, 'Removing item must keep word in library'
+        # Restore Tavern Lines name
+        page.click('[data-col-rename]')
+        page.fill('#colRenameIn', 'Tavern Lines')
+        page.click('[data-col-rename-save]')
+        page.wait_for_timeout(60)
+
+        # Enough collections to scroll across phone, landscape, and tablet: test [data-col-back] scrollTop restore + single-Back unwind & [data-col-delete] single-Back unwind
+        col_ids = page.evaluate("""() => {
+            const x = DM2.createCollection('ColX Alpha');
+            const y = DM2.createCollection('ColY Beta');
+            const d = DM2.createCollection('Disposable Delete');
+            DM2.toggleCollectionItem(d.id, 'word', '着急');
+            DM2.toggleCollectionItem(d.id, 'scene', 'dm_sc1');
+            const fillers = [];
+            for (let i = 1; i <= 54; i++) {
+                fillers.push(DM2.createCollection('Archive Chapter ' + String(i).padStart(2, '0')).id);
+            }
+            return { x: x.id, y: y.id, d: d.id, last: fillers[fillers.length - 1] };
+        }""")
+        while page.evaluate('window._handleAndroidBack()'):
+            pass
+        assert page.evaluate('v2GetActiveTab()') == 'home'
+        page.click('#nav-collections')
+        page.wait_for_timeout(120)
+        page.evaluate("""(id) => {
+            const el = document.querySelector('#tab-collections [data-open-col="' + id + '"]');
+            if (el) el.scrollIntoView({ block: 'center' });
+        }""", col_ids['d'])
+        page.wait_for_timeout(80)
+        saved_scroll = page.evaluate('window.scrollY')
+        assert saved_scroll > 100, f'Expected scrolled Collections list (>100), got {saved_scroll}'
+        page.click(f'#tab-collections [data-open-col="{col_ids["d"]}"]')
+        page.wait_for_timeout(100)
+        assert page.evaluate('window.scrollY') == 0
+        # [data-col-back] restores scrollTop & single Back leaves Collections cleanly to Home
+        page.click('[data-col-back]')
+        page.wait_for_timeout(120)
+        restored_scroll = page.evaluate('window.scrollY')
+        assert abs(restored_scroll - saved_scroll) <= 12, f'Expected scrollTop ~{saved_scroll}, got {restored_scroll}'
+        assert page.evaluate('window._handleAndroidBack()') is True
+        assert page.evaluate('v2GetActiveTab()') == 'home', 'Single Back after [data-col-back] must return to home'
+
+        # [data-col-delete] Cancel keeps stack, OK unwinds single-Back & preserves scenes/words
+        scenes_before = page.evaluate('loadCards().length')
+        words_before = page.evaluate('DM2.getWordsIndex().length')
+        page.click('#nav-collections')
+        page.wait_for_timeout(120)
+        page.evaluate("""(id) => {
+            const el = document.querySelector('#tab-collections [data-open-col="' + id + '"]');
+            if (el) el.scrollIntoView({ block: 'center' });
+        }""", col_ids['d'])
+        page.wait_for_timeout(80)
+        saved_scroll2 = page.evaluate('window.scrollY')
+        assert saved_scroll2 > 100, f'Expected scrolled Collections list (>100), got {saved_scroll2}'
+        page.click(f'#tab-collections [data-open-col="{col_ids["d"]}"]')
+        page.wait_for_timeout(100)
+        dialog_state['accept'] = False
+        page.click('[data-col-delete]')
+        page.wait_for_timeout(60)
+        assert page.evaluate(f"!!DM2.getCollectionById('{col_ids['d']}')") is True
+        dialog_state['accept'] = True
+        page.click('[data-col-delete]')
+        page.wait_for_timeout(120)
+        assert page.evaluate(f"DM2.getCollectionById('{col_ids['d']}')") is None
+        assert page.evaluate('loadCards().length') == scenes_before, 'Delete collection must preserve scenes'
+        assert page.evaluate('DM2.getWordsIndex().length') == words_before, 'Delete collection must preserve words'
+        max_scroll_after = page.evaluate('Math.max(0, document.documentElement.scrollHeight - window.innerHeight)')
+        expected_scroll2 = min(saved_scroll2, max_scroll_after)
+        restored_scroll2 = page.evaluate('window.scrollY')
+        assert restored_scroll2 > 100 and abs(restored_scroll2 - expected_scroll2) <= 12, f'Expected delete scrollTop ~{expected_scroll2} (saved={saved_scroll2}, max={max_scroll_after}), got {restored_scroll2}'
+        assert page.evaluate('window._handleAndroidBack()') is True
+        assert page.evaluate('v2GetActiveTab()') == 'home', 'Single Back after [data-col-delete] must return to home'
+
+        # ColX -> Search -> ColY -> <- -> Back returns to ColX
+        page.click('#nav-collections')
+        page.wait_for_timeout(80)
+        page.click(f'#tab-collections [data-open-col="{col_ids["x"]}"]')
+        page.wait_for_timeout(60)
+        assert page.inner_text('.col-detail-title') == 'ColX Alpha'
+        page.click('button[aria-label="Search"]')
+        page.wait_for_timeout(80)
+        page.fill('#globalSearchIn', '')
+        page.focus('#globalSearchIn')
+        page.keyboard.type('ColY Beta')
+        page.click(f'#globalSearchResultsBox [data-open-col="{col_ids["y"]}"]')
+        page.wait_for_timeout(60)
+        assert page.inner_text('.col-detail-title') == 'ColY Beta'
+        page.click('[data-col-back]')
+        page.wait_for_timeout(60)
+        assert page.evaluate("v2GetTabState().collections.activeCollectionId") is None
+        assert page.evaluate('window._handleAndroidBack()') is True
+        assert page.evaluate("v2GetTabState().collections.activeCollectionId") == col_ids['x'], 'Back after ColX -> Search -> ColY -> <- must return to ColX'
+        assert page.inner_text('.col-detail-title') == 'ColX Alpha'
+
+        # 11. P0 #5 — goToSentence (clears active query, single .is-focused scrolled into view, flush padding UI-20, special-char ID, archived & not found toasts)
+        while page.evaluate('window._handleAndroidBack()'):
+            pass
+        page.click('#nav-sentences')
+        page.wait_for_timeout(80)
+        page.fill('#sentsSearchIn', 'zzzznonexistent')
+        page.dispatch_event('#sentsSearchIn', 'input')
+        assert page.locator('#sentsResultsBox .dialogue-row').count() == 0
+        page.evaluate("goToSentence('sent_1')")
+        page.wait_for_timeout(160)
+        assert page.eval_on_selector('#sentsSearchIn', 'el => el.value') == '', 'goToSentence must clear #sentsSearchIn'
+        assert page.locator('#sentsResultsBox .is-focused').count() == 1, 'goToSentence must apply single .is-focused'
+        focused_info = page.evaluate("""() => {
+            const el = document.querySelector('#sentsResultsBox .is-focused');
+            const other = document.querySelector('#sentsResultsBox .dialogue-row:not(.is-focused)');
+            const r = el.getBoundingClientRect();
+            const padF = getComputedStyle(el).paddingLeft;
+            const padO = other ? getComputedStyle(other).paddingLeft : padF;
+            return { sid: el.getAttribute('data-sentence-id'), inView: r.bottom > 0 && r.top < window.innerHeight, padF, padO };
+        }""")
+        assert focused_info['sid'] == 'sent_1' and focused_info['inView'], f'Expected sent_1 focused in view, got {focused_info}'
+        assert focused_info['padF'] == focused_info['padO'], f'Focused .dialogue-row padding shifted (UI-20): {focused_info}'
+
+        # Special-character sentence ID
+        special_sid = "s'\"><[x=1]\\"
+        page.evaluate("""(sid) => {
+            const cards = loadCards();
+            cards[0].sentences.push({ id: sid, plain: '特殊测试句', pinyin: 'tè shū', targetWord: '特殊', ankiCloze: '{{c1::特殊}}测试句' });
+            saveCards(cards);
+            refreshUI();
+            goToSentence(sid);
+        }""", special_sid)
+        page.wait_for_timeout(160)
+        assert page.locator('#sentsResultsBox .is-focused').count() == 1
+        assert page.evaluate("document.querySelector('#sentsResultsBox .is-focused').getAttribute('data-sentence-id')") == special_sid
+
+        # Archived scene toast
+        page.evaluate("() => { DM2.setSceneMeta('dm_sc2', { archived: true }); goToSentence('sent_2'); }")
+        page.wait_for_timeout(160)
+        assert 'Sentence is in an archived scene' in page.inner_text('#toast'), f'Expected archived toast, got {page.inner_text("#toast")!r}'
+        page.evaluate("() => { DM2.setSceneMeta('dm_sc2', { archived: false }); }")
+
+        # Missing sentence toast
+        page.evaluate("goToSentence('does_not_exist_999')")
+        page.wait_for_timeout(160)
+        assert 'Sentence not found' in page.inner_text('#toast'), f'Expected not-found toast, got {page.inner_text("#toast")!r}'
+
+        # 12. P1 #6 — Progressive disclosure & minePrefs (collapsed default, summary hint, local pill, live preview, reload without overwriting dirty draft)
+        page.evaluate("""() => {
+            DM2.clearMineDraft();
+            const s = loadSettings();
+            delete s.minePrefs;
+            localStorage.setItem('dragonmine_settings_v1', JSON.stringify(s));
+        }""")
+        collect_sec_errors()
+        page.reload()
+        page.wait_for_load_state('networkidle')
+        page.click('#fabQuickMine')
+        page.wait_for_timeout(100)
+        assert page.eval_on_selector('#mineAdvDetails', 'el => el.open') is False, '#mineAdvDetails must start collapsed'
+        assert page.eval_on_selector('#mineLocalPill', 'el => el.hidden') is True, '#mineLocalPill must start hidden'
+        assert page.inner_text('#mineAdvSummaryHint').strip() == ''
+        assert_no_overflow(page, f'quick_mine_collapsed@{label}', 'quickMineOverlay')
+
+        page.click('#mineAdvDetails summary')
+        page.wait_for_timeout(60)
+        assert page.eval_on_selector('#mineAdvDetails', 'el => el.open') is True
+        page.check('#sceneFrontHintChk')
+        page.select_option('#sceneContextSelect', 'back')
+        page.check('#mineLocalOnlyChk')
+        page.fill('#hmmInput', 'Celadon prop')
+        page.dispatch_event('#hmmInput', 'input')
+        assert page.eval_on_selector('#mineLocalPill', 'el => el.hidden') is False, '#mineLocalPill must track #mineLocalOnlyChk'
+        sum_hint = page.inner_text('#mineAdvSummaryHint')
+        for tok in ('Local only', 'Ctx: back', 'Front hint', 'HMM'):
+            assert tok in sum_hint, f'Expected {tok!r} in #mineAdvSummaryHint, got {sum_hint!r}'
+
+        # #sceneFrontHintChk updates #preview-0 live
+        page.fill('#ta-0', '你好朋友')
+        page.dispatch_event('#ta-0', 'input')
+        page.click('#chips-0 .chip:first-child')
+        page.fill('#meaningInput', 'Hello friend')
+        page.dispatch_event('#meaningInput', 'input')
+        assert 'Hello friend' in page.inner_text('#preview-0'), '#sceneFrontHintChk checked must show meaning in #preview-0'
+        page.uncheck('#sceneFrontHintChk')
+        assert 'Hello friend' not in page.inner_text('#preview-0'), '#sceneFrontHintChk unchecked must hide meaning from #preview-0'
+        page.check('#sceneFrontHintChk')
+
+        # minePrefs persist across reload WITHOUT overwriting dirty draft values
+        page.evaluate("""() => {
+            localStorage.setItem('dragonmine_draft_v2', JSON.stringify({
+                image: '', backImage: '', meaning: 'Keep draft', hmm: '',
+                contextMode: 'front', sceneFrontHint: false, localOnly: false,
+                slots: [{ text: '你好' }]
+            }));
+        }""")
+        collect_sec_errors()
+        page.reload()
+        page.wait_for_load_state('networkidle')
+        page.click('#fabQuickMine')
+        page.wait_for_timeout(100)
+        assert page.eval_on_selector('#mineAdvDetails', 'el => el.open') is True, 'advOpen pref must persist across reload'
+        assert page.eval_on_selector('#meaningInput', 'el => el.value') == 'Keep draft'
+        assert page.eval_on_selector('#sceneContextSelect', 'el => el.value') == 'front', 'minePrefs must not overwrite dirty draft contextMode'
+        assert page.eval_on_selector('#sceneFrontHintChk', 'el => el.checked') is False, 'minePrefs must not overwrite dirty draft sceneFrontHint'
+        assert page.eval_on_selector('#mineLocalOnlyChk', 'el => el.checked') is False, 'minePrefs must not overwrite dirty draft localOnly'
+
+        # Reset draft & prefs cleanly for P1 #7
+        page.evaluate("""() => {
+            DM2.clearMineDraft();
+            const s = loadSettings();
+            s.dailyGoal = 2;
+            s.minePrefs = { advOpen: false, ocrMode: 'subtitle', splitClozes: false, mergeAdjacent: true, sceneFrontHint: false, contextMode: 'default', localOnly: false };
+            localStorage.setItem('dragonmine_settings_v1', JSON.stringify(s));
+            const d = new Date();
+            const t = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+            localStorage.setItem('dragonmine_stats_v1', JSON.stringify({ streak: 1, todayCount: 1, lastDate: t }));
+        }""")
+        collect_sec_errors()
+        page.reload()
+        page.wait_for_load_state('networkidle')
+
+        # 13. P1 #7 — Save & dismiss clarity (Close vs Save Draft, #mineSavedState, chop-seal 成 once, queued shared text L5)
+        page.click('#fabQuickMine')
+        page.wait_for_timeout(80)
+        assert page.inner_text('#quickMineDismissLbl') == 'Close', 'Clean form must show Close'
+
+        # Whitespace only stays Close
+        page.fill('#ta-0', '   ')
+        page.dispatch_event('#ta-0', 'input')
+        page.fill('#meaningInput', '   ')
+        page.dispatch_event('#meaningInput', 'input')
+        assert page.evaluate('DM2.hasMineDraft()') is False
+        assert page.inner_text('#quickMineDismissLbl') == 'Close'
+
+        # Hint-only becomes Save Draft
+        page.click('#mineAdvDetails summary')
+        page.fill('#hint-0', 'nuance hint')
+        page.dispatch_event('#hint-0', 'input')
+        assert page.evaluate('DM2.hasMineDraft()') is True
+        assert page.inner_text('#quickMineDismissLbl') == 'Save Draft', 'Hint-only draft must show Save Draft'
+        page.fill('#hint-0', '')
+        page.dispatch_event('#hint-0', 'input')
+        assert page.inner_text('#quickMineDismissLbl') == 'Close'
+        page.click('#mineAdvDetails summary')
+
+        # Orphan backImage-only stays Close
+        page.evaluate("""() => {
+            window._setMineDraftVars({ currentImageData: '', currentBackImageData: 'data:image/png;base64,AA==' });
+            updateQuickMineDismissLabel();
+        }""")
+        assert page.evaluate('DM2.hasMineDraft()') is False
+        assert page.inner_text('#quickMineDismissLbl') == 'Close'
+        page.evaluate("""() => { window._setMineDraftVars({ currentImageData: '', currentBackImageData: '' }); }""")
+
+        # Daily-goal chop-seal 成 fires once when reaching goal (1->2/2), NOT above goal (2->3/2)
+        page.fill('#ta-0', '茶很好喝')
+        page.dispatch_event('#ta-0', 'input')
+        page.click('#chips-0 .chip:first-child')
+        page.fill('#meaningInput', 'Good tea')
+        page.click('#saveSceneBtn')
+        page.wait_for_timeout(120)
+        assert page.eval_on_selector('#mineSavedState', 'el => !el.hidden') is True
+        assert page.eval_on_selector('#mineFormWrap', 'el => el.hidden') is True
+        assert 'Today 2/2' in page.inner_text('#mineSavedState')
+        assert page.locator('#mineSavedState .mine-goal-seal').count() == 1
+        assert page.inner_text('#mineSavedState .mine-goal-seal').strip() == '成'
+        assert page.locator('#mineSavedState button:has-text("Mine Another")').count() == 1
+        assert page.locator('#mineSavedState button:has-text("View Scene")').count() == 1
+        assert page.locator('#mineSavedState button:has-text("Done")').count() == 1
+        assert_no_overflow(page, f'mine_saved_goal@{label}', 'quickMineOverlay')
+
+        # Save above goal (2->3/2) must NOT repeat chop-seal 成
+        page.click('#mineSavedState button:has-text("Mine Another")')
+        page.wait_for_timeout(80)
+        page.fill('#ta-0', '今天很冷')
+        page.dispatch_event('#ta-0', 'input')
+        page.click('#chips-0 .chip:first-child')
+        page.click('#saveSceneBtn')
+        page.wait_for_timeout(120)
+        assert 'Today 3/2' in page.inner_text('#mineSavedState')
+        assert page.locator('#mineSavedState .mine-goal-seal').count() == 0, 'Chop-seal 成 must not repeat above daily goal'
+
+        # View Scene opens Scene Detail
+        page.click('#mineSavedState button:has-text("View Scene")')
+        page.wait_for_timeout(100)
+        assert page.eval_on_selector('#sceneDetailOverlay', 'el => !el.hidden')
+        assert page.evaluate('window._handleAndroidBack()') is True
+
+        # Queued shared text 'L5' + #mineSavedQueuedNote preserved into Mine Another AND Done (closeQuickMine)
+        for queued_txt, action_btn in (('L5', 'Mine Another'), ('L6', 'Done')):
+            page.click('#fabQuickMine')
+            page.wait_for_timeout(80)
+            page.fill('#ta-0', '你好朋友')
+            page.dispatch_event('#ta-0', 'input')
+            page.click('#chips-0 .chip:first-child')
+            page.evaluate("""(qtxt) => {
+                const cv = document.createElement('canvas');
+                cv.width = 160; cv.height = 100;
+                const c = cv.getContext('2d');
+                c.fillStyle = '#224433'; c.fillRect(0, 0, 160, 100);
+                window._setMineDraftVars({ currentImageData: cv.toDataURL('image/png'), currentBackImageData: '' });
+                const origPut = DM_MEDIA.putDataUrl;
+                let resPut;
+                DM_MEDIA.putDataUrl = () => new Promise(r => { resPut = r; });
+                window._testResolvePut = () => {
+                    DM_MEDIA.putDataUrl = origPut;
+                    resPut({ ref: '', url: '', sizeBytes: 0 });
+                };
+                saveSceneCard();
+                window._launchPayload = JSON.stringify({ sharedText: qtxt });
+                window.onNativeLaunch();
+            }""", queued_txt)
+            page.wait_for_timeout(40)
+            page.evaluate('window._testResolvePut()')
+            page.wait_for_timeout(140)
+            assert page.eval_on_selector('#mineSavedQueuedNote', 'el => !el.hidden') is True, f'#mineSavedQueuedNote must show for {queued_txt}'
+            assert 'Mine Another' in page.inner_text('#mineSavedQueuedNote')
+            if action_btn == 'Mine Another':
+                page.click('#mineSavedState button:has-text("Mine Another")')
+                page.wait_for_timeout(80)
+                assert page.eval_on_selector('#ta-0', 'el => el.value') == queued_txt, f'Mine Another must preserve queued {queued_txt}'
+                page.evaluate("() => { window._setMineDraftVars({ sentenceSlots: [{ text: '', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false }] }); renderSentences(); DM2.clearMineDraft(); }")
+                page.click('#quickMineDismissBtn')
+                page.wait_for_timeout(60)
+            else:
+                page.click('#mineSavedState button:has-text("Done")')
+                page.wait_for_timeout(80)
+                assert page.eval_on_selector('#quickMineOverlay', 'el => el.hidden') is True
+                assert page.evaluate('DM2.hasMineDraft()') is True, 'Done/closeQuickMine must preserve queued draft'
+                assert page.eval_on_selector('#fabQuickMine', 'el => el.classList.contains("has-draft")') is True
+                assert page.evaluate('window._getMineDraftVars().sentenceSlots[0].text') == queued_txt
+                page.evaluate("() => { window._setMineDraftVars({ sentenceSlots: [{ text: '', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false }] }); renderSentences(); DM2.clearMineDraft(); refreshUI(); }")
+
+        # 14. P1 #8 — Cloze preservation on edit in Quick Mine (onSentenceInput) & Scene Detail (onSdEditInput)
+        page.click('#fabQuickMine')
+        page.wait_for_timeout(80)
+        page.fill('#ta-0', '今天天气很好')
+        page.dispatch_event('#ta-0', 'input')
+        page.click('#chips-0 .chip:has-text("今天")')
+        assert page.locator('#chips-0 .chip.clozed:has-text("今天")').count() == 1
+        page.fill('#ta-0', '哦，今天天气很好')
+        page.dispatch_event('#ta-0', 'input')
+        assert page.locator('#chips-0 .chip.clozed:has-text("今天")').count() == 1, 'onSentenceInput prefix edit must preserve cloze'
+        page.fill('#ta-0', '北京明天会下雨')
+        page.dispatch_event('#ta-0', 'input')
+        assert page.locator('#chips-0 .chip.clozed').count() == 0, 'onSentenceInput full rewrite must clear clozes'
+        page.fill('#ta-0', '')
+        page.dispatch_event('#ta-0', 'input')
+        page.click('#quickMineDismissBtn')
+        page.wait_for_timeout(60)
+
+        page.evaluate("openSceneDetail('dm_sc1')")
+        page.wait_for_timeout(100)
+        page.click('#sdEditToggleBtn')
+        page.wait_for_timeout(60)
+        page.click('[data-sd-edit="sent_1"]')
+        page.wait_for_timeout(60)
+        sd_orig_text = page.eval_on_selector('#sdEditTa', 'el => el.value')
+        sd_clozed_before = page.locator('#sdEditChips .chip.clozed').all_inner_texts()
+        assert sd_clozed_before, 'Expected existing clozed chip on sent_1'
+        page.fill('#sdEditTa', '哎呀，' + sd_orig_text)
+        page.dispatch_event('#sdEditTa', 'input')
+        sd_clozed_after = page.locator('#sdEditChips .chip.clozed').all_inner_texts()
+        assert sd_clozed_after == sd_clozed_before, f'onSdEditInput prefix edit must preserve clozes: {sd_clozed_before} vs {sd_clozed_after}'
+        page.fill('#sdEditTa', '完全不同的新句子')
+        page.dispatch_event('#sdEditTa', 'input')
+        assert page.locator('#sdEditChips .chip.clozed').count() == 0, 'onSdEditInput full rewrite must clear clozes'
+        page.click('button[onclick="cancelSdEditSentence()"]')
+        while page.evaluate('window._handleAndroidBack()'):
+            pass
+
+        # 15. P1 #9 — Shot Editor & OCR ergonomics
+        assert 'Gemini selector' not in page.content(), '"Gemini selector" must be absent'
+        page.click('#fabQuickMine')
+        page.wait_for_timeout(80)
+        red_img_pair = page.evaluate("""() => {
+            const mk = (fillTop, fillBtm) => {
+                const cv = document.createElement('canvas');
+                cv.width = 400; cv.height = 240;
+                const c = cv.getContext('2d');
+                c.fillStyle = fillTop; c.fillRect(0, 0, 400, 240);
+                c.fillStyle = fillBtm; c.fillRect(0, 180, 400, 60);
+                return cv.toDataURL('image/png');
+            };
+            const front = mk('#1e3326', '#ff0000');
+            const other = mk('#332020', '#00ff00');
+            window._setMineDraftVars({ currentImageData: front, currentBackImageData: '' });
+            updateImagePreview();
+            return { front, other };
+        }""")
+        assert page.eval_on_selector('#imgOrigBadge', 'el => el.hidden') is True, '#imgOrigBadge must stay hidden before masking'
+
+        # Subtitle | Full toggle persists across reload & passes opts
+        page.evaluate("""() => {
+            window._ocrCalls = [];
+            window.runDragonOcr = async (src, onStatus, opts) => {
+                let sample = null;
+                if (src && typeof src.getContext === 'function' && src.width > 0 && src.height > 0) {
+                    const px = src.getContext('2d').getImageData(Math.floor(src.width / 2), src.height - 15, 1, 1).data;
+                    sample = [px[0], px[1], px[2]];
+                }
+                window._ocrCalls.push({ isCanvas: (typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement), opts, sample });
+                return '测试字幕';
+            };
+        }""")
+        assert page.eval_on_selector('#ocrModeSubBtn', 'el => el.classList.contains("active")') is True
+        page.click('#ocrShotBtn')
+        page.wait_for_timeout(80)
+        assert page.evaluate('window._ocrCalls[window._ocrCalls.length - 1].opts') == {'subtitleOnly': True, 'hanziOnly': True}
+        page.click('#ocrModeFullBtn')
+        page.wait_for_timeout(60)
+        # Ensure draft is persisted before reload
+        page.evaluate('DM2.saveMineDraftNow()')
+        collect_sec_errors()
+        page.reload()
+        page.wait_for_load_state('networkidle')
+        page.click('#fabQuickMine')
+        page.wait_for_timeout(80)
+        assert page.eval_on_selector('#ocrModeFullBtn', 'el => el.classList.contains("active")') is True, 'Full OCR mode must persist across reload'
+        page.evaluate("""() => {
+            window._ocrCalls = [];
+            window.runDragonOcr = async (src, onStatus, opts) => {
+                let sample = null;
+                if (src && typeof src.getContext === 'function' && src.width > 0 && src.height > 0) {
+                    const px = src.getContext('2d').getImageData(Math.floor(src.width / 2), src.height - 15, 1, 1).data;
+                    sample = [px[0], px[1], px[2]];
+                }
+                window._ocrCalls.push({ isCanvas: (typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement), opts, sample });
+                return '测试全屏';
+            };
+        }""")
+        page.click('#ocrShotBtn')
+        page.wait_for_timeout(80)
+        assert page.evaluate('window._ocrCalls[window._ocrCalls.length - 1].opts') == {'subtitleOnly': False, 'hanziOnly': True}
+        page.click('#ocrModeSubBtn')
+
+        # Re-attach fresh unmasked red-bottom image & open Shot Editor
+        page.evaluate("""(front) => {
+            window._setMineDraftVars({ currentImageData: front, currentBackImageData: '' });
+            updateImagePreview();
+        }""", red_img_pair['front'])
+        page.click('#editShot')
+        page.wait_for_timeout(160)
+        assert page.eval_on_selector('#shotDialog', 'el => !el.hidden')
+        assert page.eval_on_selector('#shotBrushWrap', 'el => el.hidden') is True, '#shotBrushWrap hidden in cover'
+        assert page.eval_on_selector('#shotBtmStrip', 'el => el.disabled') is False, '#shotBtmStrip enabled in cover'
+        assert_no_overflow(page, f'shot_editor@{label}', 'shotDialog')
+
+        page.click('#shotDialog [data-tool="crop"]')
+        assert page.eval_on_selector('#shotBrushWrap', 'el => el.hidden') is True
+        assert page.eval_on_selector('#shotBtmStrip', 'el => el.disabled') is True, '#shotBtmStrip disabled in crop'
+
+        page.click('#shotDialog [data-tool="draw"]')
+        assert page.eval_on_selector('#shotBrushWrap', 'el => el.hidden') is False, '#shotBrushWrap visible in draw'
+        assert page.eval_on_selector('#shotBtmStrip', 'el => el.disabled') is True, '#shotBtmStrip disabled in draw'
+
+        page.click('#shotDialog [data-tool="blur"]')
+        assert page.eval_on_selector('#shotBrushWrap', 'el => el.hidden') is True
+        assert page.eval_on_selector('#shotBtmStrip', 'el => el.disabled') is False
+
+        # Mask bottom strip in cover mode, then run Shot Editor OCR and verify clean unmasked red pixel
+        page.click('#shotDialog [data-tool="cover"]')
+        page.click('#shotBtmStrip')
+        page.wait_for_timeout(60)
+        page.click('#shotNoteOcr')
+        page.wait_for_timeout(100)
+        last_ocr = page.evaluate('window._ocrCalls[window._ocrCalls.length - 1]')
+        assert last_ocr['isCanvas'] is True, 'Shot Editor OCR must pass clean canvas'
+        assert last_ocr['opts'] == {'subtitleOnly': False, 'hanziOnly': True}, f'Shot Editor OCR opts wrong: {last_ocr["opts"]}'
+        r, g, b = last_ocr['sample']
+        assert r > 200 and g < 50 and b < 50, f'Shot Editor OCR must read unmasked clean canvas (red bottom pixel), got RGB={last_ocr["sample"]}'
+
+        page.click('#shotUse')
+        page.wait_for_timeout(180)
+        assert page.eval_on_selector('#imgOrigBadge', 'el => el.hidden') is False, '#imgOrigBadge must show after masking'
+        assert page.inner_text('#imgOrigBadge').strip() == 'Original saved for Back'
+        assert 'Masked + Original' in page.inner_text('#imgInfo')
+
+        # Unresolvable media: back hides badge
+        page.evaluate("""(front) => {
+            window._setMineDraftVars({ currentImageData: front, currentBackImageData: 'media:' + 'f'.repeat(64) + '.jpg' });
+            updateImagePreview();
+        }""", red_img_pair['front'])
+        assert page.eval_on_selector('#imgOrigBadge', 'el => el.hidden') is True, 'Unresolvable media: back must hide badge'
+
+        # Corrupt front hides badge via IDL onerror, valid pair recovers
+        page.evaluate("""(other) => {
+            window._setMineDraftVars({ currentImageData: 'data:image/jpeg;base64,AAAA', currentBackImageData: other });
+            updateImagePreview();
+        }""", red_img_pair['other'])
+        page.wait_for_timeout(150)
+        assert page.eval_on_selector('#imgOrigBadge', 'el => el.hidden') is True, 'Corrupt front must hide badge'
+        assert page.inner_text('#imgInfo').strip() == 'Saved image'
+
+        page.evaluate("""(pair) => {
+            window._setMineDraftVars({ currentImageData: pair.front, currentBackImageData: pair.other });
+            updateImagePreview();
+        }""", red_img_pair)
+        page.wait_for_timeout(150)
+        assert page.eval_on_selector('#imgOrigBadge', 'el => el.hidden') is False, 'Valid pair must recover badge visibility'
+        assert 'Masked + Original' in page.inner_text('#imgInfo')
+
+        # Remove hides badge
+        page.click('#imgClearRow button:has-text("Remove")')
+        page.wait_for_timeout(60)
+        assert page.eval_on_selector('#imgOrigBadge', 'el => el.hidden') is True, 'Remove must hide badge'
+
+        # Dark Ink smoke check on Quick Mine & Collections overlays
+        page.evaluate("setTheme('dark')")
+        page.wait_for_timeout(80)
+        assert page.eval_on_selector('meta[name="color-scheme"]', 'el => el.content') == 'dark'
+        assert page.evaluate('document.documentElement.dataset.theme') == 'dark'
+        assert_no_overflow(page, f'quick_mine_dark@{label}', 'quickMineOverlay')
+        page.click('#quickMineDismissBtn')
+        page.click('#nav-collections')
+        page.wait_for_timeout(80)
+        assert_no_overflow(page, f'collections_dark@{label}')
+        page.evaluate("setTheme('light')")
+
+        # 16. Phase 1 i1 Wave B — Carousel, Shot Editor, Quick Mine chips/STR-3/sticky dock, Export labels/danger-zone, Toast wrap
+        # 16a. Export & Settings <label class="toggle-row"> & .danger-zone (UI-13)
+        page.click('button[aria-label="Export and Settings"]')
+        page.wait_for_timeout(80)
+        assert page.locator('#exportSettingsOverlay .danger-zone button:has-text("Clear exported")').count() == 1
+        sc_before = page.eval_on_selector('#storyContextToggle', 'el => el.checked')
+        page.click('label.toggle-row:has(#storyContextToggle) span')
+        assert page.eval_on_selector('#storyContextToggle', 'el => el.checked') is (not sc_before), 'Clicking label text must toggle checkbox'
+        page.click('label.toggle-row:has(#storyContextToggle) span')
+        page.click('#exportSettingsOverlay .overlay-head button')
+
+        # 16b. Toast wrapping on narrow 360px phone (UI-16)
+        page.evaluate("toast('Saved metadata was damaged and backed up to dragonmine_meta_v2_corrupt_backup')")
+        page.wait_for_timeout(80)
+        t_info = page.evaluate("""() => {
+            const t = document.getElementById('toast');
+            const r = t.getBoundingClientRect();
+            const cs = getComputedStyle(t);
+            return { ws: cs.whiteSpace, sw: t.scrollWidth, cw: t.clientWidth, right: r.right, vw: window.innerWidth };
+        }""")
+        assert t_info['ws'] == 'normal' and t_info['sw'] <= t_info['cw'] + 2 and t_info['right'] <= t_info['vw'] + 1, f'Toast clipped/did not wrap (UI-16): {t_info}'
+        clear_toast(page)
+
+        # 16c. Quick Mine button.chip[aria-pressed], >=44px hit boxes, STR-3 leading-whitespace cloze, tablet 2-col & sticky #saveSceneBtn
+        page.evaluate("""() => {
+            window._setMineDraftVars({
+                currentImageData: '', currentBackImageData: '',
+                sentenceSlots: [{ text: '', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false }]
+            });
+            renderSentences();
+            DM2.clearMineDraft();
+        }""")
+        page.click('#fabQuickMine')
+        page.wait_for_timeout(80)
+        if viewport['width'] >= 768:
+            qm_cols = page.evaluate('getComputedStyle(document.getElementById("mineFormWrap")).gridTemplateColumns.split(" ").filter(Boolean).length')
+            assert qm_cols == 2, f'Expected 2-col #mineFormWrap at {label}, got {qm_cols}'
+        page.fill('#ta-0', '  我喝咖啡。')
+        page.dispatch_event('#ta-0', 'input')
+        chip_info = page.evaluate("""() => {
+            const btn = [...document.querySelectorAll('#chips-0 button.chip')].find(el => el.textContent.trim() === '咖啡');
+            const punct = document.querySelector('#chips-0 span.chip.punct');
+            const r = btn ? btn.getBoundingClientRect() : null;
+            return { found: !!btn, tag: btn ? btn.tagName : '', ap: btn ? btn.getAttribute('aria-pressed') : '', w: r ? r.width : 0, h: r ? r.height : 0, hasPunctSpan: !!punct };
+        }""")
+        assert chip_info['found'] and chip_info['tag'] == 'BUTTON' and chip_info['ap'] == 'false' and chip_info['hasPunctSpan'], f'Chips must be button[aria-pressed] with punct span: {chip_info}'
+        assert chip_info['w'] >= 43.5 and chip_info['h'] >= 43.5, f'Chip target <44px: {chip_info}'
+        page.click('#chips-0 button.chip:has-text("咖啡")')
+        assert page.eval_on_selector('#chips-0 button.chip:has-text("咖啡")', 'el => el.getAttribute("aria-pressed")') == 'true'
+        cards_before_ws = page.evaluate('loadCards().length')
+        page.click('#saveSceneBtn')
+        page.wait_for_timeout(120)
+        assert page.evaluate('loadCards().length') == cards_before_ws + 1
+        saved_ws_target = page.evaluate('loadCards()[0].sentences[0].targetWord')
+        assert saved_ws_target == '咖啡', f'Leading-whitespace cloze picked wrong token (STR-3): {saved_ws_target!r}'
+        page.click('#mineSavedState button:has-text("Mine Another")')
+        page.wait_for_timeout(80)
+        # Verify sticky #saveSceneBtn remains visible/reachable with image attached
+        page.evaluate("""(front) => {
+            window._setMineDraftVars({ currentImageData: front, currentBackImageData: '' });
+            updateImagePreview();
+        }""", red_img_pair['front'])
+        page.locator('#saveSceneBtn').scroll_into_view_if_needed()
+        sb_rect = page.evaluate("""() => { const r = document.getElementById('saveSceneBtn').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, vh: window.innerHeight }; }""")
+        assert sb_rect['top'] >= -1 and sb_rect['bottom'] <= sb_rect['vh'] + 1, f'#saveSceneBtn not reachable: {sb_rect}'
+        page.click('#quickMineDismissBtn')
+        page.wait_for_timeout(60)
+
+        # 16d. Standalone Carousel (UI-1, UI-2, UI-4, UI-5, UI-6, UI-7, UI-8)
+        assert page.eval_on_selector('#carouselDialog', 'el => el.getAttribute("role")') == 'dialog'
+        assert page.eval_on_selector('#carouselDialog', 'el => el.getAttribute("aria-modal")') == 'true'
+        page.evaluate("""(pair) => { openCarouselModal([pair.front, pair.other]); }""", red_img_pair)
+        page.wait_for_timeout(80)
+        assert page.evaluate('document.body.classList.contains("overlay-open")') is True, 'Standalone Carousel must lock body (UI-2)'
+        assert page.eval_on_selector('#fabQuickMine', 'el => getComputedStyle(el).display') == 'none', 'FAB must hide behind standalone Carousel'
+        assert_no_overflow(page, f'carousel@{label}', 'carouselDialog')
+        zoom_btns = page.evaluate("""() => [...document.querySelectorAll('#carouselDialog .car-zoom-step')].map(b => {
+            const r = b.getBoundingClientRect();
+            return { al: b.getAttribute('aria-label') || '', w: r.width, h: r.height };
+        })""")
+        assert len(zoom_btns) == 2 and all(b['al'] and b['w'] >= 43.5 and b['h'] >= 43.5 for b in zoom_btns), f'Carousel zoom buttons need aria-label & >=44px: {zoom_btns}'
+        page.click('#carZoomBtn')
+        assert page.evaluate('carScale > 1'), 'carToggleZoom must zoom in'
+        page.click('#carNext')
+        assert page.evaluate('carScale === 1'), 'carMove must reset zoom (UI-6)'
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(80)
+        assert page.eval_on_selector('#carouselDialog', 'el => el.style.display') == 'none', 'Escape must close Carousel (UI-1)'
+        assert page.evaluate('document.body.classList.contains("overlay-open")') is False, 'Closing Carousel must clear overlay-open'
+
+        # Stale carRunOcr() guard (UI-5)
+        page.evaluate("""(pair) => {
+            window._origCarOcr = window.runDragonOcr;
+            let res1;
+            window.runDragonOcr = () => new Promise(r => { res1 = r; });
+            window._resolveStaleCarOcr = () => res1('STALE_TEXT');
+            openCarouselModal([pair.front, pair.other]);
+            carRunOcr();
+            closeCarousel();
+            window.runDragonOcr = window._origCarOcr;
+            openCarouselModal([pair.front, pair.other]);
+        }""", red_img_pair)
+        page.wait_for_timeout(40)
+        page.evaluate('window._resolveStaleCarOcr()')
+        page.wait_for_timeout(80)
+        assert page.eval_on_selector('#carNote', 'el => el.value') == '', 'Stale Carousel OCR must not pollute new session'
+        assert page.eval_on_selector('#carOcr', 'el => el.disabled') is False, 'New Carousel OCR button must not be stuck disabled'
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(60)
+
+        # carApplyLines empty middle slot + accurate toast (UI-4)
+        page.evaluate("""(pair) => {
+            window._setMineDraftVars({
+                sentenceSlots: [
+                    { text: '甲', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false },
+                    { text: '', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false },
+                    { text: '乙', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false }
+                ]
+            });
+            renderSentences();
+            openCarouselModal([pair.front]);
+            document.getElementById('carNote').value = '中\\n丙\\n丁';
+            carApplyLines();
+        }""", red_img_pair)
+        page.wait_for_timeout(80)
+        applied_slots = page.evaluate('window._getMineDraftVars().sentenceSlots.map(s => s.text)')
+        assert applied_slots == ['甲', '中', '乙', '丙'], f'carApplyLines empty middle fill failed (UI-4): {applied_slots}'
+        assert 'Added 2 of 3 line(s) (max 4)' in page.inner_text('#toast'), f'Unexpected carApplyLines toast: {page.inner_text("#toast")!r}'
+
+        # 16e. Shot Editor fitCanvas aspect ratio, no backing-store realloc on pointermove, .shot-note-acts >=44px & portrait 600x1200 reachability (UI-9, UI-10, UI-15)
+        page.click('#fabQuickMine')
+        page.wait_for_timeout(60)
+        page.evaluate("""(front) => {
+            window._setMineDraftVars({ currentImageData: front, currentBackImageData: '' });
+            updateImagePreview();
+        }""", red_img_pair['front'])
+        page.click('#editShot')
+        page.wait_for_timeout(160)
+        shot_check = page.evaluate("""() => {
+            const cv = document.getElementById('shotCanvas');
+            const r = cv.getBoundingClientRect();
+            const ratioDiff = Math.abs((r.width / r.height) - (cv.width / cv.height));
+            const noteBtns = [...document.querySelectorAll('#shotDialog .shot-note-acts button')].map(b => b.getBoundingClientRect().height);
+            return { w: cv.width, h: cv.height, ratioDiff, noteBtns };
+        }""")
+        assert shot_check['ratioDiff'] < 0.05, f'Shot Editor canvas aspect ratio skewed (UI-10): {shot_check}'
+        assert all(h >= 43.5 for h in shot_check['noteBtns']), f'.shot-note-acts buttons <44px: {shot_check}'
+
+        # Monitor canvas.width setter during pointermove drag (UI-9)
+        width_writes = page.evaluate("""() => {
+            const cv = document.getElementById('shotCanvas');
+            const desc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');
+            let writes = 0;
+            Object.defineProperty(cv, 'width', {
+                configurable: true,
+                get: () => desc.get.call(cv),
+                set: (v) => { writes++; desc.set.call(cv, v); }
+            });
+            const r = cv.getBoundingClientRect();
+            const x1 = r.left + 20, y1 = r.top + 20, x2 = r.left + 80, y2 = r.top + 50;
+            cv.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, clientX: x1, clientY: y1, bubbles: true }));
+            for (let i = 1; i <= 4; i++) {
+                cv.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: x1 + i * 15, clientY: y1 + i * 8, bubbles: true }));
+            }
+            cv.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: x2, clientY: y2, bubbles: true }));
+            delete cv.width;
+            return writes;
+        }""")
+        assert width_writes == 0, f'Shot Editor reallocated canvas.width {width_writes}x during drag (UI-9)!'
+
+        # Portrait 600x1200 reachability check (UI-10)
+        page.set_viewport_size({'width': 600, 'height': 1200})
+        page.wait_for_timeout(120)
+        page.locator('#shotUse').scroll_into_view_if_needed()
+        page.locator('#shotNote').scroll_into_view_if_needed()
+        note_r = page.evaluate('(() => { const r = document.getElementById("shotNote").getBoundingClientRect(); return { bottom: r.bottom, vh: window.innerHeight }; })()')
+        assert note_r['bottom'] <= note_r['vh'] + 1, f'#shotNote clipped off-screen at 600x1200: {note_r}'
+        page.set_viewport_size(viewport)
+        page.wait_for_timeout(80)
+        page.click('#shotCancel')
+        page.wait_for_timeout(60)
+        page.click('#quickMineDismissBtn')
+
+        # 17. Verify zero CSS rules mix data-theme="dark" and :has( in the same selector list
+        mixed_rules = page.evaluate("""() => {
+            const bad = [];
+            for (const sheet of document.styleSheets) {
+                let rules;
+                try { rules = sheet.cssRules; } catch (_) { continue; }
+                for (const r of rules) {
+                    const sel = r.selectorText || '';
+                    if (sel && sel.includes('data-theme="dark"') && sel.includes(':has(')) {
+                        bad.push(sel);
+                    }
+                }
+            }
+            return bad;
+        }""")
+        assert not mixed_rules, f'CSS rules must not mix data-theme="dark" and :has(: {mixed_rules}'
+
+        collect_sec_errors()
+        ctx.close()
+
+        # 18. WebView < 105 unknown-:has() invalidation test (dm-theme.css intercepted with :has( -> :-dm-unsupported-has()
+        ctx2 = browser.new_context(viewport=viewport, device_scale_factor=1)
+        page2 = ctx2.new_page()
+        page2.on('pageerror', lambda e: errors.append(f'PAGEERROR(no-has): {e}'))
+        page2.on('console', lambda m: errors.append(f'CONSOLE.{m.type}(no-has): {m.text}') if m.type == 'error' else None)
+        page2.on('request', check_request)
+        page2.add_init_script("""
+          window._dmSecErrors = [];
+          document.addEventListener('securitypolicyviolation', (e) => {
+            window._dmSecErrors.push('CSP(no-has): ' + (e.violatedDirective || '') + ' blocked ' + (e.blockedURI || ''));
+          });
+          window.addEventListener('unhandledrejection', (e) => {
+            window._dmSecErrors.push('UNHANDLED_REJECTION(no-has): ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason)));
+          });
+        """)
+        css_patched = {'count': 0}
+        def patch_dm_theme(route):
+            resp = route.fetch()
+            css_text = resp.text()
+            assert ':has(' in css_text, 'Expected :has( rules in dm-theme.css to simulate WebView < 105'
+            patched = css_text.replace(':has(', ':-dm-unsupported-has(')
+            assert patched != css_text
+            css_patched['count'] += 1
+            route.fulfill(response=resp, body=patched)
+
+        page2.route('**/dm-theme.css', patch_dm_theme)
+        page2.goto(f'http://127.0.0.1:{port}/index.html')
+        page2.wait_for_load_state('networkidle')
+        assert css_patched['count'] >= 1, 'dm-theme.css interception did not execute'
+        page2.evaluate(make_seed_js(use_fixtures))
+        page2.wait_for_load_state('networkidle')
+
+        no_has_light = page2.evaluate("""() => ({
+            bg: getComputedStyle(document.body).backgroundColor,
+            seal: getComputedStyle(document.querySelector('.seal')).backgroundColor,
+            icoDark: getComputedStyle(document.querySelector('.theme-ico-to-dark')).display,
+            icoLight: getComputedStyle(document.querySelector('.theme-ico-to-light')).display
+        })""")
+        assert no_has_light['bg'] == 'rgb(245, 241, 232)', f'Unexpected light bg under no-:has: {no_has_light}'
+        assert no_has_light['icoDark'] != 'none' and no_has_light['icoLight'] == 'none', f'Unexpected light theme icons under no-:has: {no_has_light}'
+
+        page2.click('#themeToggleBtn')
+        page2.wait_for_timeout(120)
+        assert page2.eval_on_selector('meta[name="color-scheme"]', 'el => el.content') == 'dark'
+        assert page2.evaluate('document.documentElement.dataset.theme') == 'dark'
+        no_has_dark = page2.evaluate("""() => ({
+            bg: getComputedStyle(document.body).backgroundColor,
+            seal: getComputedStyle(document.querySelector('.seal')).backgroundColor,
+            icoDark: getComputedStyle(document.querySelector('.theme-ico-to-dark')).display,
+            icoLight: getComputedStyle(document.querySelector('.theme-ico-to-light')).display
+        })""")
+        assert no_has_dark['bg'] == 'rgb(19, 24, 21)', f'Dark Ink bg failed under WebView < 105 (:has invalidated): {no_has_dark}'
+        assert no_has_dark['seal'] == 'rgb(180, 51, 38)', f'Dark Ink .seal color failed under no-:has: {no_has_dark}'
+        assert no_has_dark['icoDark'] == 'none' and no_has_dark['icoLight'] in ('flex', 'inline-flex'), f'Dark Ink icon swap failed under no-:has: {no_has_dark}'
+
+        page2.evaluate("openWordDetail('着急')")
+        page2.wait_for_timeout(120)
+        wd_chop_dark = page2.evaluate("""() => {
+            const el = document.querySelector('#wordDetailOverlay .wd-chop--new');
+            if (!el) return null;
+            const cs = getComputedStyle(el);
+            return { bg: cs.backgroundColor, color: cs.color, border: cs.borderTopColor };
+        }""")
+        assert wd_chop_dark == {
+            'bg': 'rgb(180, 51, 38)',
+            'color': 'rgb(250, 247, 241)',
+            'border': 'rgb(180, 51, 38)',
+        }, f'Dark Ink .wd-chop--new failed under no-:has: {wd_chop_dark}'
+
+        errors.extend(page2.evaluate("() => Array.isArray(window._dmSecErrors) ? window._dmSecErrors.slice() : []"))
+        ctx2.close()
         browser.close()
 
-    assert not errors, f'Console/page errors on {label}: {errors}'
-    print(f"  PASS: {label} E2E suite (0 errors, 0 overflow)")
+    assert not external_requests, f'Unexpected external requests on {label}: {external_requests}'
+    assert not errors, f'Console/page/CSP errors on {label}: {errors}'
+    print(f"  PASS: {label} E2E suite (0 errors, 0 CSP violations, 0 overflow)")
 
 
 def main():
@@ -466,7 +1503,12 @@ def main():
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
-        for vp in ({'width': 360, 'height': 800}, {'width': 390, 'height': 844}):
+        for vp in (
+            {'width': 360, 'height': 800},
+            {'width': 390, 'height': 844},
+            {'width': 820, 'height': 1180},
+            {'width': 800, 'height': 360},
+        ):
             run_suite(port, vp)
         print("\nAll headless Chromium E2E checks passed!")
     finally:

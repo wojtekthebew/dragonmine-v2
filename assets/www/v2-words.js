@@ -19,6 +19,12 @@
   function escA(v) { return S().escAttr(v); }
   function toastMsg(m) { if (typeof global.toast === 'function') global.toast(m); }
   function ico(name, size, cls) { return typeof global.DMIcon === 'function' ? global.DMIcon(name, size, cls) : ''; }
+  function mediaUrl(x) {
+    if (!x || typeof x !== 'string') return '';
+    if (global.DM_MEDIA && typeof global.DM_MEDIA.resolveUrl === 'function') return global.DM_MEDIA.resolveUrl(x);
+    if (/^[\s\u0000-\u001f\u180e\u200b-\u200d\ufeff]*m[\t\n\r]*e[\t\n\r]*d[\t\n\r]*i[\t\n\r]*a[\t\n\r]*:/i.test(x)) return '';
+    return x;
+  }
 
   function sceneFallbackChar(sc) {
     var t = String((sc && sc._title) || '').trim();
@@ -27,7 +33,8 @@
   }
 
   function statusLabel(status) {
-    return S().WORD_STATUS_LABELS[status] || 'New';
+    var labels = S().WORD_STATUS_LABELS || {};
+    return Object.prototype.hasOwnProperty.call(labels, status) ? labels[status] : 'New';
   }
 
   function statusMarkHtml(status) {
@@ -138,7 +145,7 @@
     var dupInfo = S().detectWordDuplicates(all);
     var counts = { all: all.length, 'new': 0, learning: 0, familiar: 0, known: 0 };
     all.forEach(function(w) {
-      if (counts[w.status] !== undefined) counts[w.status]++;
+      if (Object.prototype.hasOwnProperty.call(counts, w.status)) counts[w.status]++;
     });
     var tabs = [
       ['all', 'All', counts.all],
@@ -170,25 +177,25 @@
     var existingInput = document.getElementById('wordsSearchIn');
     if (!existingInput) {
       el.innerHTML =
-        '<div class="toolbar-open">' +
+        '<div class="toolbar-open ledger-sticky">' +
           '<div class="words-search-row">' +
             '<div class="search-field">' +
               '<span class="search-ico" aria-hidden="true">' + ico('search', 16) + '</span>' +
               '<input id="wordsSearchIn" type="search" value="' + escA(st.query) + '" placeholder="Search Hanzi, Pinyin, meaning...">' +
               '<button type="button" id="wordsSearchClear" class="search-clear" aria-label="Clear search"' + (st.query ? '' : ' hidden') + '>' + ico('close', 14) + '</button>' +
             '</div>' +
-          '</div>' +
-          '<div class="filter-rail-wrap">' +
-            '<div id="wordsFilterBar" class="filter-rail" role="group" aria-label="Filter words by familiarity"></div>' +
-          '</div>' +
-          '<div class="words-meta-row">' +
-            '<span id="wordsCountLbl" class="words-count-lbl">0</span>' +
             '<select id="wordsSortSel" class="words-sort-sel" aria-label="Sort words">' +
               '<option value="recent"' + (st.sort === 'recent' ? ' selected' : '') + '>Recent</option>' +
               '<option value="count"' + (st.sort === 'count' ? ' selected' : '') + '>Most seen</option>' +
               '<option value="first"' + (st.sort === 'first' ? ' selected' : '') + '>First added</option>' +
               '<option value="pinyin"' + (st.sort === 'pinyin' ? ' selected' : '') + '>Pinyin A–Z</option>' +
             '</select>' +
+          '</div>' +
+          '<div class="words-toolbar-row2">' +
+            '<div class="filter-rail-wrap">' +
+              '<div id="wordsFilterBar" class="filter-rail" role="group" aria-label="Filter words by familiarity"></div>' +
+            '</div>' +
+            '<span id="wordsCountLbl" class="words-count-lbl">0</span>' +
           '</div>' +
         '</div>' +
         '<div id="wordsResultsBox" class="words-ledger"></div>';
@@ -321,10 +328,17 @@
       var colBtn = e.target.closest('[data-toggle-col]');
       if (colBtn && activeWord) {
         var cid = colBtn.getAttribute('data-toggle-col');
-        var added = S().toggleCollectionItem(cid, 'word', activeWord);
-        renderWordDetail();
-        renderWordsListOnly();
-        toastMsg(added ? 'Added to collection' : 'Removed from collection');
+        if (typeof S().toggleCollectionItemResult === 'function') {
+          var tRes = S().toggleCollectionItemResult(cid, 'word', activeWord);
+          renderWordDetail();
+          renderWordsListOnly();
+          if (tRes && tRes.ok) toastMsg(tRes.added ? 'Added to collection' : 'Removed from collection');
+        } else {
+          var added = S().toggleCollectionItem(cid, 'word', activeWord);
+          renderWordDetail();
+          renderWordsListOnly();
+          toastMsg(added ? 'Added to collection' : 'Removed from collection');
+        }
         return;
       }
       var unmBtn = e.target.closest('[data-unmerge-alias]');
@@ -395,12 +409,18 @@
     if (!name || !activeWord) { toastMsg('Enter a collection name'); return; }
     var col = S().createCollection(name);
     if (!col) return;
+    var savedOk = true;
     if (!col.items.some(function(it) { return it.type === 'word' && it.id === activeWord; })) {
-      S().toggleCollectionItem(col.id, 'word', activeWord);
+      if (typeof S().toggleCollectionItemResult === 'function') {
+        var r = S().toggleCollectionItemResult(col.id, 'word', activeWord);
+        savedOk = !!(r && r.ok);
+      } else {
+        savedOk = !!S().toggleCollectionItem(col.id, 'word', activeWord);
+      }
     }
     renderWordDetail();
     renderWordsListOnly();
-    toastMsg('Saved to "' + col.name + '"');
+    if (savedOk) toastMsg('Saved to "' + col.name + '"');
   }
 
   function openWordDetail(rawWord, opts) {
@@ -423,7 +443,8 @@
     if (!ov) return;
     bindWordOverlayOnce(ov);
     ov.hidden = false;
-    document.body.classList.add('overlay-open');
+    if (global.DM2Nav && global.DM2Nav.syncBodyLock) global.DM2Nav.syncBodyLock();
+    else document.body.classList.add('overlay-open');
     renderWordDetail();
     ov.scrollTop = Number(opts.restoreScrollTop || 0);
   }
@@ -499,10 +520,13 @@
         '<div class="row-gap wd-save-row">' +
           '<button type="button" id="wdSaveBtn" class="btn btn-primary btn-sm">Save Word</button>' +
           '<button type="button" id="wdCancelEditBtn" class="btn btn-outline btn-sm">Cancel</button>' +
-          (w.encounterCount === 0 && w.hasUserMeta
-            ? '<button type="button" id="wdDeleteMetaBtn" class="btn btn-danger btn-sm">Remove Entry</button>'
-            : '') +
         '</div>' +
+        ((w.encounterCount === 0 && w.hasUserMeta && !(w.aliases && w.aliases.length) && !w.archivedEncounterCount)
+          ? '<div class="danger-zone">' +
+              '<span class="mini">0 active encounters</span>' +
+              '<button type="button" id="wdDeleteMetaBtn" class="btn btn-danger btn-sm btn-split-danger">Remove Entry</button>' +
+            '</div>'
+          : '') +
       '</section>' +
 
       '<section class="wd-edit-section">' +
@@ -578,97 +602,104 @@
     var colSet = new Set(w.collectionIds);
     var assignedColNames = cols.filter(function(c) { return colSet.has(c.id); }).map(function(c) { return c.name; });
     var plecoUrl = 'plecoapi://x-callback-url/s?q=' + encodeURIComponent(w.headword);
-    var chopChar = STATUS_CHOP[w.status] || '新';
+    var chopChar = Object.prototype.hasOwnProperty.call(STATUS_CHOP, w.status) ? STATUS_CHOP[w.status] : '新';
 
     var bodyHtml;
     if (wordEditing) {
       bodyHtml = renderWordDetailEditSheet(w, dupCandidates, otherWords, cols, colSet);
     } else {
       bodyHtml =
-        '<div class="wd-hero">' +
-          '<div class="wd-hero-top">' +
-            '<h1 class="wd-hanzi" lang="zh-Hans">' + escH(w.headword) + '</h1>' +
-            '<span class="wd-chop wd-chop--' + escA(w.status) + '" lang="zh-Hans" role="img" aria-label="Status: ' + escA(statusLabel(w.status)) + '" title="' + escA(statusLabel(w.status)) + '">' + chopChar + '</span>' +
-          '</div>' +
-          '<div class="wd-py">' + (w.pinyinHtml || '<span class="mini">No Pinyin</span>') + '</div>' +
-          (w.meaning ? '<div class="wd-gloss">' + escH(w.meaning) + '</div>' : '') +
-          '<div class="wd-meta-row">' +
-            '<div class="wd-meta-line">' + buildMetaLineHtml(w) + '</div>' +
-            '<a class="wd-pleco-link" href="' + escA(plecoUrl) + '"><span>Pleco</span>' + ico('ext', 12) + '</a>' +
-          '</div>' +
-          (w.archivedEncounterCount
-            ? '<div class="mini wd-arch-note">+' + w.archivedEncounterCount + ' in archived scenes</div>'
-            : '') +
-        '</div>' +
+        '<div class="wd-layout">' +
+          '<div class="wd-left-col">' +
+            '<div class="wd-hero">' +
+              '<div class="wd-hero-top">' +
+                '<h1 class="wd-hanzi" lang="zh-Hans">' + escH(w.headword) + '</h1>' +
+                '<span class="wd-chop wd-chop--' + escA(w.status) + '" lang="zh-Hans" role="img" aria-label="Status: ' + escA(statusLabel(w.status)) + '" title="' + escA(statusLabel(w.status)) + '">' + chopChar + '</span>' +
+              '</div>' +
+              '<div class="wd-py">' + (w.pinyinHtml || '<span class="mini">No Pinyin</span>') + '</div>' +
+              (w.meaning ? '<div class="wd-gloss">' + escH(w.meaning) + '</div>' : '') +
+              '<div class="wd-meta-row">' +
+                '<div class="wd-meta-line">' + buildMetaLineHtml(w) + '</div>' +
+                '<a class="wd-pleco-link" href="' + escA(plecoUrl) + '"><span>Pleco</span>' + ico('ext', 12) + '</a>' +
+              '</div>' +
+              (w.archivedEncounterCount
+                ? '<div class="mini wd-arch-note">+' + w.archivedEncounterCount + ' in archived scenes</div>'
+                : '') +
+            '</div>' +
 
-        '<div class="status-seg wd-fam-band" role="group" aria-label="Familiarity status">' +
-          S().WORD_STATUSES.map(function(stKey) {
-            var active = w.status === stKey;
-            return '<button type="button" class="status-seg-btn' + (active ? ' active' : '') + '" data-wd-status="' + stKey + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
-              escH(statusLabel(stKey)) +
-            '</button>';
-          }).join('') +
-        '</div>' +
-
-        (w.notes
-          ? '<section class="wd-section">' +
-              '<h2 class="wd-section-title">Note</h2>' +
-              '<p class="wd-note-prose">' + escH(w.notes) + '</p>' +
-            '</section>'
-          : '') +
-
-        '<section class="wd-section">' +
-          '<h2 class="wd-section-title">In context <span class="wd-section-cnt">' + w.relatedSentences.length + '</span></h2>' +
-          (w.relatedSentences.length
-            ? w.relatedSentences.map(function(s) {
-                return '<article class="quote-row wd-context-row">' +
-                  '<div class="wd-context-main" data-open-scene="' + escA(s.sceneId) + '">' +
-                    '<div class="wd-context-hanzi" lang="zh-Hans">' + normalizeRevealHtml(s.revealHtml) + '</div>' +
-                    (s.pinyinHtml ? '<div class="wd-context-py">' + s.pinyinHtml + '</div>' : '') +
-                    '<div class="wd-context-meta">' +
-                      '<span>' + escH(s.sceneTitle) + '</span>' +
-                      (s.matchedForm !== w.headword ? ' · matched <span lang="zh-Hans">' + escH(s.matchedForm) + '</span>' : '') +
-                      (s.hint ? ' · ' + escH(s.hint) : '') +
-                    '</div>' +
-                  '</div>' +
-                  '<div class="wd-context-acts">' +
-                    '<button type="button" class="btn btn-subtle btn-icon btn-sm" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
-                    '<button type="button" class="btn btn-subtle btn-icon btn-sm" data-go-sentence="' + escA(s.sentenceId) + '" aria-label="Open sentence">' + ico('ext', 14) + '</button>' +
-                  '</div>' +
-                '</article>';
-              }).join('')
-            : '<p class="mini">No active sentence encounters yet.</p>') +
-        '</section>' +
-
-        '<section class="wd-section">' +
-          '<h2 class="wd-section-title">Appears in <span class="wd-section-cnt">' + w.relatedScenes.length + '</span></h2>' +
-          (w.relatedScenes.length
-            ? '<div class="wd-scene-strip">' + w.relatedScenes.map(function(sc) {
-                return '<button type="button" class="home-scene-tile wd-scene-card" data-open-scene="' + escA(sc.id) + '">' +
-                  '<span class="wd-scene-media">' +
-                    (sc.image
-                      ? '<img src="' + sc.image + '" alt="">'
-                      : '<span class="no-img" lang="zh-Hans">' + escH(sceneFallbackChar(sc)) + '</span>') +
-                  '</span>' +
-                  '<span class="wd-scene-cap">' + escH(sc._title) + '</span>' +
+            '<div class="status-seg wd-fam-band" role="group" aria-label="Familiarity status">' +
+              S().WORD_STATUSES.map(function(stKey) {
+                var active = w.status === stKey;
+                return '<button type="button" class="status-seg-btn' + (active ? ' active' : '') + '" data-wd-status="' + stKey + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+                  escH(statusLabel(stKey)) +
                 '</button>';
-              }).join('') + '</div>'
-            : '<p class="mini">No linked scenes yet.</p>') +
-        '</section>' +
+              }).join('') +
+            '</div>' +
 
-        ((assignedColNames.length || w.aliases.length || dupCandidates.length)
-          ? '<section class="wd-section wd-colophon">' +
-              (assignedColNames.length
-                ? '<div class="wd-colophon-line"><span class="wd-colophon-lbl">Collections</span><span>' + escH(assignedColNames.join(' · ')) + '</span></div>'
-                : '') +
-              (w.aliases.length
-                ? '<div class="wd-colophon-line"><span class="wd-colophon-lbl">Merged</span><span lang="zh-Hans">' + escH(w.aliases.join(', ')) + '</span></div>'
-                : '') +
-              (dupCandidates.length
-                ? '<div class="wd-colophon-line wd-dup-hint">' + statusMarkHtml('new') + '<span>Possible duplicate: <span lang="zh-Hans">' + escH(dupCandidates.map(function(d) { return d.word; }).join(', ')) + '</span> — tap Edit to merge.</span></div>'
-                : '') +
-            '</section>'
-          : '');
+            (w.notes
+              ? '<section class="wd-section">' +
+                  '<h2 class="wd-section-title">Note</h2>' +
+                  '<p class="wd-note-prose">' + escH(w.notes) + '</p>' +
+                '</section>'
+              : '') +
+          '</div>' +
+
+          '<div class="wd-right-col">' +
+            '<section class="wd-section">' +
+              '<h2 class="wd-section-title">In context <span class="wd-section-cnt">' + w.relatedSentences.length + '</span></h2>' +
+              (w.relatedSentences.length
+                ? w.relatedSentences.map(function(s) {
+                    return '<article class="quote-row wd-context-row">' +
+                      '<button type="button" class="wd-context-main" data-open-scene="' + escA(s.sceneId) + '">' +
+                        '<span class="wd-context-hanzi" lang="zh-Hans">' + normalizeRevealHtml(s.revealHtml) + '</span>' +
+                        (s.pinyinHtml ? '<span class="wd-context-py">' + s.pinyinHtml + '</span>' : '') +
+                        '<span class="wd-context-meta">' +
+                          '<span>' + escH(s.sceneTitle) + '</span>' +
+                          (s.matchedForm !== w.headword ? ' · matched <span lang="zh-Hans">' + escH(s.matchedForm) + '</span>' : '') +
+                          (s.hint ? ' · ' + escH(s.hint) : '') +
+                        '</span>' +
+                      '</button>' +
+                      '<div class="wd-context-acts">' +
+                        '<button type="button" class="btn btn-subtle btn-icon btn-sm" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
+                        '<button type="button" class="btn btn-subtle btn-icon btn-sm" data-go-sentence="' + escA(s.sentenceId) + '" data-go-scene="' + escA(s.sceneId) + '" aria-label="Open sentence">' + ico('ext', 14) + '</button>' +
+                      '</div>' +
+                    '</article>';
+                  }).join('')
+                : '<p class="mini">No active sentence encounters yet.</p>') +
+            '</section>' +
+
+            '<section class="wd-section">' +
+              '<h2 class="wd-section-title">Appears in <span class="wd-section-cnt">' + w.relatedScenes.length + '</span></h2>' +
+              (w.relatedScenes.length
+                ? '<div class="wd-scene-strip">' + w.relatedScenes.map(function(sc) {
+                    var imgUrl = mediaUrl(sc.image);
+                    return '<button type="button" class="home-scene-tile wd-scene-card" data-open-scene="' + escA(sc.id) + '">' +
+                      '<span class="wd-scene-media">' +
+                        (imgUrl
+                          ? '<img src="' + escA(imgUrl) + '" alt="">'
+                          : '<span class="no-img" lang="zh-Hans">' + escH(sceneFallbackChar(sc)) + '</span>') +
+                      '</span>' +
+                      '<span class="wd-scene-cap">' + escH(sc._title) + '</span>' +
+                    '</button>';
+                  }).join('') + '</div>'
+                : '<p class="mini">No linked scenes yet.</p>') +
+            '</section>' +
+
+            ((assignedColNames.length || w.aliases.length || dupCandidates.length)
+              ? '<section class="wd-section wd-colophon">' +
+                  (assignedColNames.length
+                    ? '<div class="wd-colophon-line"><span class="wd-colophon-lbl">Collections</span><span>' + escH(assignedColNames.join(' · ')) + '</span></div>'
+                    : '') +
+                  (w.aliases.length
+                    ? '<div class="wd-colophon-line"><span class="wd-colophon-lbl">Merged</span><span lang="zh-Hans">' + escH(w.aliases.join(', ')) + '</span></div>'
+                    : '') +
+                  (dupCandidates.length
+                    ? '<div class="wd-colophon-line wd-dup-hint">' + statusMarkHtml('new') + '<span>Possible duplicate: <span lang="zh-Hans">' + escH(dupCandidates.map(function(d) { return d.word; }).join(', ')) + '</span> — tap Edit to merge.</span></div>'
+                    : '') +
+                '</section>'
+              : '') +
+          '</div>' +
+        '</div>';
     }
 
     ov.innerHTML = renderWordDetailHeader(w) + '<div class="wrap wd-wrap">' + bodyHtml + '</div>';
