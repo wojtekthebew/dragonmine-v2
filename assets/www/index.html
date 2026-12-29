@@ -87,7 +87,7 @@
 
     <div class="card">
       <div class="lbl">Meaning <span id="mineLocalPill" class="mine-local-pill" hidden>Local only</span></div>
-      <input id="meaningInput" type="text" placeholder="Meaning / context (e.g. Don't rush yet!)" oninput="renderAllSlotPreviews();if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateQuickMineDismissLabel()">
+      <input id="meaningInput" type="text" placeholder="Meaning / context (e.g. Don't rush yet!)" oninput="renderAllSlotPreviews();sentenceSlots.forEach((_,i)=>{if(typeof renderLexSuggestion==='function')renderLexSuggestion(i);});if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateQuickMineDismissLabel()">
     </div>
 
     <details id="mineAdvDetails" class="disclosure-block mine-adv-details">
@@ -169,6 +169,12 @@
         <span>Include AnkiDroid <code>{{tts zh_CN}}</code></span>
         <input id="ttsToggle" type="checkbox" checked style="width:20px;height:20px">
       </label>
+      <label class="toggle-row">
+        <span>Sync Word &amp; Character lexicon on export</span>
+        <input id="syncLexiconAnkiToggle" type="checkbox" checked style="width:20px;height:20px">
+      </label>
+      <div id="exportPreflightBox" class="export-preflight-box" hidden></div>
+      <div id="exportRevertBar" class="export-revert-bar" hidden></div>
       <button type="button" class="btn btn-gold btn-block" onclick="exportToAnki()" style="margin-top:8px"><span data-dm-ico="export" data-dm-size="15"></span><span>Export .apkg to AnkiDroid</span></button>
       <button type="button" class="btn btn-ghost btn-sm" onclick="markAllNew()" style="width:100%;margin-top:8px">Mark all cards as New</button>
       <div class="row-gap" style="margin-top:8px">
@@ -621,6 +627,7 @@ function saveCards(cards) {
   try {
     if (!Array.isArray(cards) || cards.some(c => !c || typeof c !== 'object' || !Array.isArray(c.sentences))) throw Error('Invalid cards');
     localStorage.setItem(STORAGE_KEY, JSON.stringify(ensureSentenceIds(cards)));
+    if (window.DM2 && typeof window.DM2.notifyCardsChanged === 'function') window.DM2.notifyCardsChanged();
     return true;
   } catch (e) {
     toast('Could not save changes. Your saved cards are unchanged.');
@@ -642,6 +649,8 @@ function sanitizeSettings(raw) {
     exportNewOnly: p.exportNewOnly !== false,
     storyContext: p.storyContext === true,
     includeTts: p.includeTts !== false,
+    syncLexiconAnki: p.syncLexiconAnki !== false,
+    ttsRate: (p.ttsRate === 0.75 || p.ttsRate === '0.75') ? 0.75 : 1.0,
     minePrefs: sanitizeMinePrefs(p.minePrefs)
   };
 }
@@ -899,6 +908,9 @@ function segmentChinese(text) {
   const chars = Array.from(text || '');
   const phrases = window.PINYIN_PHRASES || {};
   const single = window.PINYIN_CHARS || {};
+  const userPhrases = (typeof window !== 'undefined' && window.DM2 && typeof window.DM2.getLexiconPhraseMap === 'function')
+    ? window.DM2.getLexiconPhraseMap()
+    : null;
   const tokens = [];
   let i = 0;
   while (i < chars.length) {
@@ -920,7 +932,13 @@ function segmentChinese(text) {
       if (i + len <= chars.length) {
         const sub = chars.slice(i, i + len).join('');
         if (phrases[sub]) {
-          tokens.push({ text: sub, py: phrases[sub], isHz: true });
+          tokens.push({ text: sub, py: (userPhrases && userPhrases.get(sub)) || phrases[sub], isHz: true });
+          i += len;
+          matched = true;
+          break;
+        } else if (userPhrases && userPhrases.has(sub)) {
+          const customPy = userPhrases.get(sub);
+          tokens.push({ text: sub, py: customPy || chars.slice(i, i + len).map(c => single[c] || c).join(' '), isHz: true });
           i += len;
           matched = true;
           break;
@@ -1176,17 +1194,108 @@ function toggleChip(sIdx, tIdx) {
   if (typeof updateMineAdvSummary === 'function') updateMineAdvSummary();
 }
 
+function buildLexWordLookup() {
+  const byForm = new Map();
+  if (!window.DM2 || typeof window.DM2.getWordsIndex !== 'function') return byForm;
+  try {
+    const words = window.DM2.getWordsIndex({ includeArchived: false });
+    words.forEach(w => {
+      if (!w || !w.headword) return;
+      byForm.set(w.headword, w);
+      if (Array.isArray(w.aliases)) {
+        w.aliases.forEach(a => { if (a && !byForm.has(a)) byForm.set(a, w); });
+      }
+    });
+  } catch (_) {}
+  return byForm;
+}
+
 function renderSlotChipsHtml(slot, onClickName, idxArg) {
   ensureSlotGroups(slot);
   const toks = segmentForSlot(slot.text, slot.charMode);
+  const lexMap = buildLexWordLookup();
   return toks.map((t, ti) => {
     if (!t.isHz && !t.isWord) return '<span class="chip punct">' + escHtml(t.text) + '</span>';
     const g = slot.clozeGroups[ti] || 0;
     const cls = g > 0 ? ' clozed g' + g : '';
+    let lexCls = '';
+    let lexAttr = '';
+    if (t.isHz && lexMap.size > 0) {
+      const hit = lexMap.get(t.text);
+      const st = (hit && ['new', 'learning', 'familiar', 'known'].includes(hit.status)) ? hit.status : 'unseen';
+      lexCls = ' lex-' + st;
+      lexAttr = ' data-lex-status="' + st + '"';
+    } else if (t.isHz) {
+      lexCls = ' lex-unseen';
+      lexAttr = ' data-lex-status="unseen"';
+    }
     const badge = g > 0 ? '<sup class="gbadge">' + g + '</sup>' : '';
     const args = idxArg !== null ? idxArg + ',' + ti : String(ti);
-    return '<button type="button" class="chip' + cls + '" aria-pressed="' + (g > 0 ? 'true' : 'false') + '" onclick="' + onClickName + '(' + args + ')">' + escHtml(t.text) + badge + '</button>';
+    return '<button type="button" class="chip' + cls + lexCls + '"' + lexAttr + ' aria-pressed="' + (g > 0 ? 'true' : 'false') + '" onclick="' + onClickName + '(' + args + ')">' + escHtml(t.text) + badge + '</button>';
   }).join('');
+}
+
+function renderLexSuggestion(idx) {
+  const box = document.getElementById('lex-sug-' + idx);
+  if (!box) return;
+  const slot = sentenceSlots[idx];
+  if (!slot || !slot.text || !slot.text.trim()) { box.innerHTML = ''; return; }
+  const meanEl = document.getElementById('meaningInput');
+  const mainEmpty = !!(meanEl && !meanEl.value.trim());
+  const hintEmpty = !(slot.hint && slot.hint.trim());
+  if (!mainEmpty && !hintEmpty) { box.innerHTML = ''; return; }
+
+  const lexMap = buildLexWordLookup();
+  if (!lexMap.size) { box.innerHTML = ''; return; }
+  const toks = segmentForSlot(slot.text, slot.charMode);
+  let found = null;
+  Object.keys(slot.clozeGroups || {}).sort((a, b) => Number(a) - Number(b)).forEach(k => {
+    if (found) return;
+    if ((slot.clozeGroups[k] || 0) <= 0) return;
+    const t = toks[Number(k)];
+    if (!t || !t.isHz) return;
+    const hit = lexMap.get(t.text);
+    if (hit && hit.meaning && hit.meaning.trim()) {
+      found = { word: hit.headword, meaning: hit.meaning.trim() };
+    }
+  });
+  if (!found) { box.innerHTML = ''; return; }
+  const targetLbl = mainEmpty ? 'Meaning' : ('Line ' + (idx + 1) + ' hint');
+  box.innerHTML = '<button type="button" class="btn btn-subtle btn-xs mine-lex-fill-btn"' +
+    ' data-lex-fill-slot="' + idx + '"' +
+    ' data-lex-fill-meaning="' + escHtml(found.meaning) + '">' +
+    '<span>Autofill ' + targetLbl + ' (<span lang="zh-Hans">' + escHtml(found.word) + '</span>): ' + escHtml(found.meaning) + '</span>' +
+  '</button>';
+}
+
+let _lexSugBound = false;
+function bindLexFillOnce(container) {
+  if (_lexSugBound || !container) return;
+  _lexSugBound = true;
+  container.addEventListener('click', function(e) {
+    const btn = e.target.closest('[data-lex-fill-slot]');
+    if (!btn) return;
+    e.stopPropagation();
+    const sIdx = parseInt(btn.getAttribute('data-lex-fill-slot'), 10);
+    const val = (btn.getAttribute('data-lex-fill-meaning') || '').trim();
+    if (!val || !Number.isFinite(sIdx) || !sentenceSlots[sIdx]) return;
+    const meanEl = document.getElementById('meaningInput');
+    if (meanEl && !meanEl.value.trim()) {
+      meanEl.value = val;
+    } else if (!(sentenceSlots[sIdx].hint && sentenceSlots[sIdx].hint.trim())) {
+      sentenceSlots[sIdx].hint = val;
+      const hintEl = document.getElementById('hint-' + sIdx);
+      if (hintEl) hintEl.value = val;
+    } else {
+      return;
+    }
+    if (typeof renderAllSlotPreviews === 'function') renderAllSlotPreviews();
+    sentenceSlots.forEach((_, i) => renderLexSuggestion(i));
+    if (window.v2SaveMineDraft) window.v2SaveMineDraft();
+    if (typeof updateQuickMineDismissLabel === 'function') updateQuickMineDismissLabel();
+    if (typeof updateMineAdvSummary === 'function') updateMineAdvSummary();
+    toast('Filled saved meaning');
+  });
 }
 
 function renderBlankBarHtml(slot, groupFn, modeFn, idxArg) {
@@ -1244,10 +1353,12 @@ function renderChipsAndPinyin(idx) {
   const pyEl = document.getElementById('py-' + idx);
   if (pyEl && !slot.pinyinEdited) pyEl.value = slot.pinyin;
   renderSlotPreview(idx);
+  renderLexSuggestion(idx);
 }
 
 function renderSentences() {
   const container = document.getElementById('sentencesList');
+  bindLexFillOnce(container);
   container.innerHTML = sentenceSlots.map((slot, idx) => {
     ensureSlotGroups(slot);
     const rmBtn = sentenceSlots.length > 1 ? '<button type="button" class="btn btn-danger btn-sm" onclick="removeSentenceSlot(' + idx + ')">Delete line</button>' : '<button type="button" class="btn btn-ghost btn-sm" onclick="onSentenceInput(' + idx + ', String());renderSentences()">Clear</button>';
@@ -1256,6 +1367,7 @@ function renderSentences() {
       '<textarea id="ta-' + idx + '" rows="2" style="resize:none" placeholder="Paste Simplified Chinese line..." oninput="onSentenceInput(' + idx + ', this.value)">' + escHtml(slot.text) + '</textarea>' +
       renderSlotModeBarHtml(slot, idx) +
       '<div class="chips" id="chips-' + idx + '"></div>' +
+      '<div id="lex-sug-' + idx + '" class="mine-lex-sug"></div>' +
       '<div id="preview-' + idx + '"></div>' +
       '<div class="py-row">' +
         '<input id="py-' + idx + '" type="text" placeholder="Auto-pinyin (Back only)" value="' + escHtml(slot.pinyin) + '" oninput="sentenceSlots[' + idx + '].pinyin=this.value; sentenceSlots[' + idx + '].pinyinEdited=true;if(window.v2SaveMineDraft)window.v2SaveMineDraft()">' +
@@ -1274,7 +1386,7 @@ function renderSentences() {
           '<label class="mine-adv-check"><input type="checkbox" ' + (slot.splitClozes ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].splitClozes=this.checked;saveMinePref(\'splitClozes\',this.checked);renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateMineAdvSummary()"><span>Split clozes (1 line per blank)</span></label>' +
           '<label class="mine-adv-check"><input type="checkbox" ' + (slot.mergeAdjacent !== false ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].mergeAdjacent=this.checked;saveMinePref(\'mergeAdjacent\',this.checked);renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateMineAdvSummary()"><span>Merge adjacent in same blank</span></label>' +
         '</div>' +
-        '<input id="hint-' + idx + '" type="text" placeholder="Line hint / meaning (optional)" value="' + escHtml(slot.hint || '') + '" oninput="sentenceSlots[' + idx + '].hint=this.value;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateQuickMineDismissLabel();updateMineAdvSummary()" style="margin-top:8px">' +
+        '<input id="hint-' + idx + '" type="text" placeholder="Line hint / meaning (optional)" value="' + escHtml(slot.hint || '') + '" oninput="sentenceSlots[' + idx + '].hint=this.value;renderSlotPreview(' + idx + ');renderLexSuggestion(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateQuickMineDismissLabel();updateMineAdvSummary()" style="margin-top:8px">' +
         '<label class="mine-adv-check" style="margin-top:6px"><input type="checkbox" ' + (slot.frontHint ? 'checked ' : '') + 'onchange="sentenceSlots[' + idx + '].frontHint=this.checked;renderSlotPreview(' + idx + ');if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateMineAdvSummary()"><span>Show hint inside [ ___ ] on Front</span></label>' +
       '</div>';
     }).join('');
@@ -1665,13 +1777,47 @@ async function runMineOcr() {
   }
 }
 
-function speakText(text) {
+function getTtsRate() {
+  const s = typeof loadSettings === 'function' ? loadSettings() : { ttsRate: 1.0 };
+  return s.ttsRate === 0.75 ? 0.75 : 1.0;
+}
+function syncTtsRateButtons() {
+  const rate = getTtsRate();
+  const isSlow = rate === 0.75;
+  const label = isSlow ? '0.75×' : '1×';
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  document.querySelectorAll('[data-toggle-tts-rate]').forEach(btn => {
+    btn.textContent = label;
+    btn.classList.toggle('is-slow', isSlow);
+    btn.setAttribute('aria-pressed', isSlow ? 'true' : 'false');
+  });
+}
+function toggleTtsRate() {
+  const s = loadSettings();
+  const next = s.ttsRate === 0.75 ? 1.0 : 0.75;
+  s.ttsRate = next;
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch (_) {}
+  syncTtsRateButtons();
+  toast(next === 0.75 ? 'Speech speed: 0.75× (slow)' : 'Speech speed: 1× (normal)');
+  return next;
+}
+window.getTtsRate = getTtsRate;
+window.syncTtsRateButtons = syncTtsRateButtons;
+window.toggleTtsRate = toggleTtsRate;
+
+function speakText(text, rateOverride) {
   if (!text || !text.trim()) return;
-  if (window.AndroidBridge && window.AndroidBridge.speak) {
+  const rawRate = (typeof rateOverride === 'number' && Number.isFinite(rateOverride)) ? rateOverride : getTtsRate();
+  const rate = Math.max(0.5, Math.min(1.75, rawRate));
+  if (window.AndroidBridge && typeof window.AndroidBridge.speakWithRate === 'function') {
+    window.AndroidBridge.speakWithRate(text, rate);
+  } else if (window.AndroidBridge && window.AndroidBridge.speak) {
     window.AndroidBridge.speak(text);
   } else if (window.speechSynthesis) {
+    try { window.speechSynthesis.cancel(); } catch (_) {}
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'zh-CN';
+    u.rate = rate;
     speechSynthesis.speak(u);
   }
 }
@@ -2764,26 +2910,154 @@ function markAllNew() {
   toast('All cards marked as New');
 }
 
-function exportToAnki() {
+function syncExportRevertBar() {
+  const bar = document.getElementById('exportRevertBar');
+  if (!bar) return;
+  const batch = window._lastExportBatch;
+  if (!batch || !Array.isArray(batch.newlyMarkedIds) || !batch.newlyMarkedIds.length) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  const n = batch.newlyMarkedIds.length;
+  bar.hidden = false;
+  bar.innerHTML =
+    '<span>Marked ' + n + ' scene' + (n === 1 ? '' : 's') + ' as exported.</span>' +
+    '<div class="export-revert-acts">' +
+      '<button type="button" id="exportRevertBtn" class="btn btn-outline btn-xs" onclick="revertLastExport()">Revert to New</button>' +
+      '<button type="button" class="btn btn-subtle btn-xs" onclick="dismissExportRevertBar()">Dismiss</button>' +
+    '</div>';
+}
+function dismissExportRevertBar() {
+  window._lastExportBatch = null;
+  syncExportRevertBar();
+}
+function revertLastExport() {
+  const batch = window._lastExportBatch;
+  if (!batch || !Array.isArray(batch.newlyMarkedIds) || !batch.newlyMarkedIds.length) return;
+  const idSet = new Set(batch.newlyMarkedIds);
+  const cards = loadCards();
+  let count = 0;
+  cards.forEach(c => {
+    if (c && idSet.has(c.id)) {
+      c.exported = false;
+      count++;
+    }
+  });
+  if (!saveCards(cards)) return;
+  if (window.DM2 && typeof window.DM2.setSceneMeta === 'function' && batch.prevExportedAt) {
+    batch.newlyMarkedIds.forEach(id => {
+      const prevTs = Number(batch.prevExportedAt[id] || 0);
+      window.DM2.setSceneMeta(id, { lastExportedAt: prevTs });
+    });
+  }
+  window._lastExportBatch = null;
+  syncExportRevertBar();
+  refreshUI();
+  toast('Reverted ' + count + ' scene(s) to New');
+}
+window.syncExportRevertBar = syncExportRevertBar;
+window.dismissExportRevertBar = dismissExportRevertBar;
+window.revertLastExport = revertLastExport;
+
+function renderExportPreflightBox(val) {
+  const pf = document.getElementById('exportPreflightBox');
+  if (!pf) return;
+  const validCount = Array.isArray(val.validCards) ? val.validCards.length : 0;
+  let html = '<div class="export-preflight-head">' +
+    (val.sizeError ? escHtml(val.sizeError) : ('Found ' + val.issues.length + ' scene issue' + (val.issues.length === 1 ? '' : 's') + ' before export:')) +
+  '</div>';
+  if (val.issues && val.issues.length) {
+    html += val.issues.slice(0, 8).map(it =>
+      '<div class="export-preflight-row">' +
+        '<span><b>' + escHtml(it.title) + '</b>: ' + escHtml(it.reason) + '</span>' +
+        (it.sceneId ? '<button type="button" class="btn btn-outline btn-xs" data-preflight-fix="' + escHtml(it.sceneId) + '">Fix</button>' : '') +
+      '</div>'
+    ).join('');
+  }
+  if (!val.sizeError && validCount > 0) {
+    html += '<button type="button" id="exportValidOnlyBtn" class="btn btn-gold btn-sm" style="margin-top:8px;width:100%" onclick="exportToAnki({ validOnly: true })">Export ' + validCount + ' Valid Only</button>';
+  }
+  pf.innerHTML = html;
+  pf.hidden = false;
+}
+
+function exportToAnki(opts) {
+  opts = opts || {};
+  saveExportOptions();
+  const pf = document.getElementById('exportPreflightBox');
   const allCards = loadCards();
   if (allCards.length === 0) { toast('Mine at least 1 card first!'); return; }
   const newOnly = document.getElementById('exportNewOnlyToggle') && document.getElementById('exportNewOnlyToggle').checked;
+  const syncLexEl = document.getElementById('syncLexiconAnkiToggle');
+  const syncLexicon = syncLexEl ? !!syncLexEl.checked : true;
+  const mode = document.getElementById('exportModeSelect').value === 'dynamic' ? 'dynamic' : 'separate';
+  const deckName = document.getElementById('deckNameInput').value.trim() || 'DragonMine Chinese';
+  const includeTts = document.getElementById('ttsToggle').checked;
+  const storyContext = !!(document.getElementById('storyContextToggle') && document.getElementById('storyContextToggle').checked);
+
   const activeCards = allCards.filter(c => !(window.isSceneArchived && window.isSceneArchived(c)) && !(window.isSceneLocalOnly && window.isSceneLocalOnly(c)));
-  const cards = newOnly ? activeCards.filter(c => !c.exported) : activeCards;
-  if (cards.length === 0) { toast('No new cards to export! Tap Mark all as New if needed.'); return; }
-  const payload = {
-    deckName: document.getElementById('deckNameInput').value.trim() || 'DragonMine Chinese',
-    mode: document.getElementById('exportModeSelect').value,
-    includeTts: document.getElementById('ttsToggle').checked,
-    storyContext: !!(document.getElementById('storyContextToggle') && document.getElementById('storyContextToggle').checked),
-    cards: cards
-  };
+  const candidates = newOnly ? activeCards.filter(c => !c.exported) : activeCards;
+  if (candidates.length === 0) { toast('No new cards to export! Tap Mark all as New if needed.'); return; }
+
+  const enriched = (window.DM2 && typeof window.DM2.enrichCardsForAnkiExport === 'function')
+    ? window.DM2.enrichCardsForAnkiExport(candidates, { syncLexicon: syncLexicon })
+    : JSON.parse(JSON.stringify(candidates));
+
+  let payload = { deckName: deckName, mode: mode, includeTts: includeTts, storyContext: storyContext, cards: enriched };
+  let payloadStr = JSON.stringify(payload);
+
+  if (window.DM2 && typeof window.DM2.validateExportCards === 'function') {
+    const val = window.DM2.validateExportCards(enriched, mode, payloadStr.length);
+    if (!val.ok && !opts.validOnly) {
+      renderExportPreflightBox(val);
+      toast(val.sizeError || 'Fix export issues or choose Export Valid Only');
+      return;
+    }
+    if (opts.validOnly) {
+      if (val.validCards.length === 0) {
+        renderExportPreflightBox(val);
+        toast('No valid scenes to export');
+        return;
+      }
+      payload = { deckName: deckName, mode: mode, includeTts: includeTts, storyContext: storyContext, cards: val.validCards };
+      payloadStr = JSON.stringify(payload);
+      if (payloadStr.length > 33554432) {
+        renderExportPreflightBox({ validCards: [], issues: [], sizeError: 'Export package exceeds the 32 MB limit. Export fewer scenes at a time.' });
+        toast('Export package exceeds 32 MB limit');
+        return;
+      }
+    }
+  }
+  if (pf) { pf.hidden = true; pf.innerHTML = ''; }
+
+  const finalCards = payload.cards;
   if (window.AndroidBridge && window.AndroidBridge.exportApkg) {
-    const res = window.AndroidBridge.exportApkg(JSON.stringify(payload));
+    const res = window.AndroidBridge.exportApkg(payloadStr);
     if (typeof res === 'string' && res.startsWith('OK:')) {
-      const exportedIds = new Set(cards.map(c => c.id));
-      allCards.forEach(c => { if (exportedIds.has(c.id)) c.exported = true; });
+      const exportTs = Date.now();
+      const exportedIds = new Set(finalCards.map(c => c.id));
+      const newlyMarkedIds = [];
+      const prevExportedAt = {};
+      allCards.forEach(c => {
+        if (!c || !exportedIds.has(c.id)) return;
+        const curSm = (window.DM2 && typeof window.DM2.getSceneMeta === 'function') ? window.DM2.getSceneMeta(c.id) : null;
+        prevExportedAt[c.id] = Number((curSm && curSm.lastExportedAt) || 0);
+        if (!c.exported) newlyMarkedIds.push(c.id);
+        c.exported = true;
+      });
       if (!saveCards(allCards)) return;
+      if (window.DM2 && typeof window.DM2.setSceneMeta === 'function') {
+        finalCards.forEach(c => {
+          if (c && c.id) window.DM2.setSceneMeta(c.id, { lastExportedAt: exportTs });
+        });
+      }
+      if (newlyMarkedIds.length > 0) {
+        window._lastExportBatch = { ts: exportTs, newlyMarkedIds: newlyMarkedIds, prevExportedAt: prevExportedAt, totalCount: finalCards.length };
+      } else {
+        window._lastExportBatch = null;
+      }
+      syncExportRevertBar();
       refreshUI();
       toast('Package ready. Finish importing in AnkiDroid.');
     } else toast('Export error: ' + (res || 'unknown'));
@@ -2797,11 +3071,13 @@ function readExportOptionsInto(s) {
   const newEl = document.getElementById('exportNewOnlyToggle');
   const ctxEl = document.getElementById('storyContextToggle');
   const ttsEl = document.getElementById('ttsToggle');
+  const syncLexEl = document.getElementById('syncLexiconAnkiToggle');
   const deckEl = document.getElementById('deckNameInput');
   if (modeEl) s.exportMode = modeEl.value === 'dynamic' ? 'dynamic' : 'separate';
   if (newEl) s.exportNewOnly = !!newEl.checked;
   if (ctxEl) s.storyContext = !!ctxEl.checked;
   if (ttsEl) s.includeTts = !!ttsEl.checked;
+  if (syncLexEl) s.syncLexiconAnki = !!syncLexEl.checked;
   if (deckEl && deckEl.value.trim()) s.deckName = deckEl.value.trim().slice(0, 120);
   return s;
 }
@@ -2820,6 +3096,7 @@ function applySettingsToForm(s) {
   const newEl = document.getElementById('exportNewOnlyToggle');
   const ctxEl = document.getElementById('storyContextToggle');
   const ttsEl = document.getElementById('ttsToggle');
+  const syncLexEl = document.getElementById('syncLexiconAnkiToggle');
   if (goalEl) goalEl.value = s.dailyGoal;
   if (timeEl) timeEl.value = String(s.remHour).padStart(2, '0') + ':' + String(s.remMinute).padStart(2, '0');
   if (remEl) remEl.checked = !!s.remEnabled;
@@ -2828,6 +3105,8 @@ function applySettingsToForm(s) {
   if (newEl) newEl.checked = s.exportNewOnly !== false;
   if (ctxEl) ctxEl.checked = s.storyContext === true;
   if (ttsEl) ttsEl.checked = s.includeTts !== false;
+  if (syncLexEl) syncLexEl.checked = s.syncLexiconAnki !== false;
+  if (typeof syncTtsRateButtons === 'function') syncTtsRateButtons();
   if (typeof applyMinePrefsToForm === 'function') applyMinePrefsToForm();
 }
 
@@ -3020,10 +3299,15 @@ window.toggleTheme = toggleTheme;
 (function init() {
   const s = loadSettings();
   applySettingsToForm(s);
-  ['exportModeSelect', 'exportNewOnlyToggle', 'storyContextToggle', 'ttsToggle'].forEach(elId => {
+  ['exportModeSelect', 'exportNewOnlyToggle', 'storyContextToggle', 'ttsToggle', 'syncLexiconAnkiToggle'].forEach(elId => {
     const el = document.getElementById(elId);
     if (el) el.addEventListener('change', saveExportOptions);
   });
+  const deckIn = document.getElementById('deckNameInput');
+  if (deckIn) {
+    deckIn.addEventListener('change', saveExportOptions);
+    deckIn.addEventListener('blur', saveExportOptions);
+  }
   const themeMeta = document.querySelector('meta[name="color-scheme"]');
   const themeVal = themeMeta && themeMeta.content === 'dark' ? 'dark' : 'light';
   if (document.documentElement && document.documentElement.dataset) document.documentElement.dataset.theme = themeVal;

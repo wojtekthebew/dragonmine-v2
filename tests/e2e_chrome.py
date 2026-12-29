@@ -95,10 +95,10 @@ def make_seed_js(use_fixtures=False):
             pinyin: 'xiān bié zháo jí',
             pinyinHtml: '<span class="t1">xiān</span> <span class="t2">bié</span> <span class="t2">zháo</span> <span class="t2">jí</span>',
             targetWord: '着急',
-            ankiCloze: '先别{{c1::着急}}！',
-            maskedHtml: '先别<span class="blank">[ ___ ]</span>！',
-            revealHtml: '先别<span style="color:#e2c685;text-decoration:underline">着急</span>！',
-            widgetTeaser: '先别 [ ___ ] ！',
+            ankiCloze: "先别'{{c1::着急}}'！",
+            maskedHtml: '先别\\'<span class="blank">[ ___ ]</span>\\'！',
+            revealHtml: '先别\\'<span style="color:#e2c685;text-decoration:underline">着急</span>\\'！',
+            widgetTeaser: "先别' [ ___ ] '！",
             hint: "Don't rush yet — have tea first."
           }]
         },
@@ -1489,6 +1489,215 @@ def run_suite(port, viewport):
 
         errors.extend(page2.evaluate("() => Array.isArray(window._dmSecErrors) ? window._dmSecErrors.slice() : []"))
         ctx2.close()
+
+        # Phase 1 Lexicon, Character Studio, Paste Gloss, Drift, 0.75x TTS, Chip Badges & Export Preflight
+        ctx3 = browser.new_context(viewport=viewport, device_scale_factor=2)
+        page3 = ctx3.new_page()
+        page3.on('console', lambda m: errors.append(f'console.{m.type}: {m.text}') if m.type == 'error' else None)
+        page3.on('pageerror', lambda e: errors.append(f'pageerror: {e}'))
+        page3.on('dialog', lambda d: d.accept())
+        page3.add_init_script("""(() => {
+            window._dmSecErrors = [];
+            document.addEventListener('securitypolicyviolation', e => {
+                window._dmSecErrors.push('CSP:' + e.violatedDirective + ':' + e.blockedURI);
+            });
+            window._mockTtsCalls = [];
+            window._mockApkgPayloads = [];
+            window.AndroidBridge = {
+                speakWithRate: (txt, rate) => { window._mockTtsCalls.push({ txt, rate }); },
+                speak: (txt) => { window._mockTtsCalls.push({ txt, rate: 1.0 }); },
+                stopSpeaking: () => {},
+                copyText: () => true,
+                readClipboardText: () => '',
+                openPleco: () => {},
+                exportApkg: (p) => { window._mockApkgPayloads.push(JSON.parse(p)); return 'OK:DragonMine_test.apkg'; }
+            };
+        })();""")
+        page3.route('**/*', lambda r: (external_requests.append(r.request.url), r.abort()) if not r.request.url.startswith(f'http://127.0.0.1:{port}') and not r.request.url.startswith(('data:', 'blob:')) else r.continue_())
+        page3.goto(f'http://127.0.0.1:{port}/index.html')
+        page3.wait_for_load_state('networkidle')
+        page3.evaluate(make_seed_js(use_fixtures))
+        page3.evaluate("""() => {
+            const now = Date.now();
+            const cards = loadCards();
+            // Mark dm_sc1 exported so we can test drift banner cleanly
+            cards.forEach(c => { if (c.id === 'dm_sc1') c.exported = true; });
+            // Add an unclozed ambient scene mentioning 着急 (clozing 学习 instead)
+            cards.push({
+                id: 'dm_amb',
+                createdAt: now - 3600000,
+                exported: false,
+                image: '',
+                backImage: '',
+                meaning: 'Ambient study',
+                hmm: '',
+                contextMode: 'off',
+                sceneFrontHint: false,
+                sentences: [{
+                    id: 'sent_amb',
+                    plain: '学习的时候别着急。',
+                    pinyin: 'xué xí de shí hou bié zháo jí',
+                    pinyinHtml: '<span class="t2">xué</span> <span class="t2">xí</span> <span class="t0">de</span> <span class="t2">shí</span> <span class="t0">hou</span> <span class="t2">bié</span> <span class="t2">zháo</span> <span class="t2">jí</span>',
+                    targetWord: '学习',
+                    ankiCloze: '{{c1::学习}}的时候别着急。',
+                    maskedHtml: '<span class="blank">[ ___ ]</span>的时候别着急。',
+                    revealHtml: '<span class="cloze-mark">学习</span>的时候别着急。',
+                    hint: 'When studying'
+                }]
+            });
+            // Add an invalid un-clozed non-local scene to trigger Export Preflight
+            cards.push({
+                id: 'dm_bad',
+                createdAt: now - 1800000,
+                exported: false,
+                image: '',
+                backImage: '',
+                meaning: 'Broken draft',
+                hmm: '',
+                contextMode: 'off',
+                sceneFrontHint: false,
+                sentences: [{
+                    id: 'sent_bad',
+                    plain: '还没有挖空。',
+                    pinyin: 'hái méi yǒu wā kōng',
+                    targetWord: '',
+                    ankiCloze: '{{c1::   }}',
+                    maskedHtml: '还没有挖空。',
+                    revealHtml: '还没有挖空。',
+                    hint: ''
+                }]
+            });
+            saveCards(cards);
+            DM2.setSceneMeta('dm_sc1', { lastExportedAt: now - 60000 });
+            DM2.setSceneMeta('dm_amb', { localOnly: false, archived: false });
+            DM2.setSceneMeta('dm_bad', { localOnly: false, archived: false });
+            DM2.createCollection('Focus Col');
+            v2Refresh();
+        }""")
+        page3.wait_for_timeout(120)
+
+        # 1. Word Detail -> ambient sightings, Character Breakdown Strip (>=44px) -> Character Studio -> Back
+        page3.evaluate("openWordDetail('着急')")
+        page3.wait_for_timeout(100)
+        assert_no_overflow(page3, f'p1_word_detail@{label}', 'wordDetailOverlay')
+        wd_txt = page3.inner_text('#wordDetailOverlay')
+        assert 'Ambient sightings' in wd_txt and '学习的时候别着急。' in wd_txt, f'Missing ambient sighting in Word Detail: {wd_txt[:300]}'
+        tile_box = page3.locator('#wordDetailOverlay .wd-char-tile[data-open-char="着"]').bounding_box()
+        assert tile_box and tile_box['width'] >= 44 and tile_box['height'] >= 44, f'Char tile hit box too small: {tile_box}'
+        page3.click('#wordDetailOverlay .wd-char-tile[data-open-char="着"]')
+        page3.wait_for_timeout(100)
+        assert_no_overflow(page3, f'p1_char_studio@{label}', 'wordDetailOverlay')
+        assert 'Words with 着' in page3.inner_text('#wordDetailOverlay'), 'Character Studio missing shared-char word graph'
+        assert page3.evaluate('window._handleAndroidBack()') is True
+        page3.wait_for_timeout(80)
+        assert 'Ambient sightings' in page3.inner_text('#wordDetailOverlay'), 'Back from Character Studio must restore Word Detail'
+
+        # 2. #wdPinyinIn placeholder vs value (no auto-pinyin freeze) + dirty draft preserved across collection toggle
+        page3.click('#wdEditToggleBtn')
+        page3.wait_for_timeout(80)
+        assert page3.input_value('#wdPinyinIn') == '', '#wdPinyinIn value must be empty when customPinyin unset'
+        assert page3.get_attribute('#wdPinyinIn', 'placeholder'), '#wdPinyinIn must show auto-pinyin as placeholder'
+        page3.fill('#wdNotesIn', 'Keep unsaved note')
+        page3.click('#wordDetailOverlay [data-toggle-col]')
+        page3.wait_for_timeout(80)
+        assert page3.input_value('#wdNotesIn') == 'Keep unsaved note', 'Dirty edit must survive collection toggle'
+
+        # 3. Paste Gloss inline fallback parses Pleco format
+        page3.click('#wdPasteGlossBtn')
+        page3.wait_for_timeout(100)
+        page3.fill('#wdPasteGlossArea', '着急 [zháo jí] anxious; worried')
+        page3.click('#wdApplyGlossBtn')
+        page3.wait_for_timeout(80)
+        assert page3.input_value('#wdPinyinIn') == 'zháo jí'
+        assert page3.input_value('#wdMeaningIn') == 'anxious; worried'
+
+        # 4. Not a dup dismisses duplicate suggestion (着及)
+        assert page3.locator('#wordDetailOverlay [data-dismiss-dup="着及"]').count() == 1
+        page3.click('#wordDetailOverlay [data-dismiss-dup="着及"]')
+        page3.wait_for_timeout(80)
+        assert page3.locator('#wordDetailOverlay [data-dismiss-dup="着及"]').count() == 0
+
+        # 5. Save -> Lexicon drift banner appears for exported dm_sc1 -> Queue Re-Export
+        page3.click('#wdSaveBtn')
+        page3.wait_for_timeout(100)
+        assert page3.locator('#wdQueueReexportBtn').count() == 1, 'Expected Lexicon->Anki drift banner after editing gloss'
+        page3.click('#wdQueueReexportBtn')
+        page3.wait_for_timeout(80)
+        assert page3.evaluate("loadCards().find(c => c.id === 'dm_sc1').exported") is False, 'Queue Re-Export must mark dm_sc1 unexported'
+
+        # 6. 0.75x/1x TTS speed toggle in Word Detail, Character Studio, and Scene Detail + persists across reload
+        page3.click('#wordDetailOverlay [data-toggle-tts-rate]')
+        page3.wait_for_timeout(60)
+        assert page3.inner_text('#wordDetailOverlay [data-toggle-tts-rate]').strip() == '0.75×'
+        page3.click('#wordDetailOverlay [data-speak="着急"]')
+        page3.wait_for_timeout(60)
+        assert page3.evaluate("window._mockTtsCalls.slice(-1)[0].rate") == 0.75
+        page3.click('#wordDetailOverlay .wd-char-tile[data-open-char="着"]')
+        page3.wait_for_timeout(80)
+        assert page3.inner_text('#wordDetailOverlay [data-toggle-tts-rate]').strip() == '0.75×'
+        page3.evaluate("openSceneDetail('dm_sc1')")
+        page3.wait_for_timeout(100)
+        assert_no_overflow(page3, f'p1_scene_detail@{label}', 'sceneDetailOverlay')
+        assert page3.inner_text('#sceneDetailOverlay [data-toggle-tts-rate]').strip() == '0.75×'
+        page3.reload()
+        page3.wait_for_load_state('networkidle')
+        assert page3.evaluate("loadSettings().ttsRate") == 0.75, 'ttsRate must persist across reload'
+
+        # 7. Quick Mine chip familiarity classes + 1-tap autofill (never overwrites non-empty input)
+        page3.click('#fabQuickMine')
+        page3.wait_for_timeout(120)
+        page3.fill('#ta-0', '别着急，学习吧。')
+        page3.dispatch_event('#ta-0', 'input')
+        page3.wait_for_timeout(80)
+        assert page3.locator('#chips-0 .chip[data-lex-status]').count() >= 1, 'Quick Mine chips must carry data-lex-status'
+        # Tap 着急 chip to cloze it so autofill suggestion appears
+        z_chip = page3.locator('#chips-0 .chip', has_text='着急')
+        assert z_chip.count() == 1, 'Expected single 着急 chip in Quick Mine'
+        z_chip.first.click()
+        page3.wait_for_timeout(80)
+        fill_btn = page3.locator('#lex-sug-0 [data-lex-fill-slot="0"]')
+        assert fill_btn.count() == 1, 'Expected 1-tap gloss autofill button for clozed lexicon word'
+        fill_btn.click()
+        page3.wait_for_timeout(80)
+        assert page3.input_value('#meaningInput') == 'anxious; worried'
+        page3.fill('#meaningInput', 'Custom user meaning')
+        page3.dispatch_event('#meaningInput', 'input')
+        assert page3.input_value('#meaningInput') == 'Custom user meaning', 'Autofill must never overwrite non-empty meaning'
+        page3.click('#quickMineOverlay .overlay-head button')
+        page3.wait_for_timeout(80)
+
+        # 8. Export Preflight detects invalid dm_bad -> Fix opens Scene Detail -> Export N Valid Only -> Revert to New
+        page3.evaluate("openExportSettings()")
+        page3.wait_for_timeout(100)
+        assert_no_overflow(page3, f'p1_export@{label}', 'exportSettingsOverlay')
+        page3.click('#exportSettingsOverlay button:has-text("Export .apkg to AnkiDroid")')
+        page3.wait_for_timeout(100)
+        assert page3.eval_on_selector('#exportPreflightBox', 'el => !el.hidden'), 'Export Preflight must appear for invalid scene'
+        assert page3.locator('#exportPreflightBox [data-preflight-fix="dm_bad"]').count() == 1
+        assert page3.evaluate("window._mockApkgPayloads.length") == 0, 'Export must be blocked while preflight fails'
+        page3.click('#exportPreflightBox [data-preflight-fix="dm_bad"]')
+        page3.wait_for_timeout(100)
+        assert page3.eval_on_selector('#sceneDetailOverlay', 'el => !el.hidden'), 'Preflight Fix must open offending Scene Detail'
+        page3.evaluate("window._handleAndroidBack()")
+        page3.wait_for_timeout(80)
+
+        page3.evaluate("openExportSettings()")
+        page3.wait_for_timeout(80)
+        page3.click('#exportSettingsOverlay button:has-text("Export .apkg to AnkiDroid")')
+        page3.wait_for_timeout(80)
+        page3.click('#exportValidOnlyBtn')
+        page3.wait_for_timeout(100)
+        assert page3.evaluate("window._mockApkgPayloads.length") == 1, 'Export Valid Only must export valid cards'
+        assert page3.eval_on_selector('#exportRevertBar', 'el => !el.hidden'), 'Revert bar must appear after export'
+        # dm_sc2 was already exported=true (not in newlyMarkedIds); dm_sc1 and dm_amb were newly marked
+        assert page3.evaluate("loadCards().find(c => c.id === 'dm_sc1').exported") is True
+        page3.click('#exportRevertBtn')
+        page3.wait_for_timeout(80)
+        assert page3.evaluate("loadCards().find(c => c.id === 'dm_sc1').exported") is False
+        assert page3.evaluate("loadCards().find(c => c.id === 'dm_sc2').exported") is True, 'Revert must only revert newly marked scenes'
+
+        errors.extend(page3.evaluate("() => Array.isArray(window._dmSecErrors) ? window._dmSecErrors.slice() : []"))
+        ctx3.close()
         browser.close()
 
     assert not external_requests, f'Unexpected external requests on {label}: {external_requests}'

@@ -321,7 +321,7 @@ test('v2-store.js unit tests: migration v3, Pinyin search, duplicates, merge/unm
   const DM2 = sandbox.DM2;
 
   const migrated = DM2.migrateToV2();
-  assert.strictEqual(migrated.schemaVersion, 3, 'schemaVersion should upgrade from 2 to 3');
+  assert.strictEqual(migrated.schemaVersion, 4, 'schemaVersion should upgrade from 2 to 4');
   assert.strictEqual(typeof migrated.wordMeta, 'object');
   assert(Array.isArray(migrated.collections));
 
@@ -610,7 +610,7 @@ test('v2-store.js Collections CRUD & restoreMineDraft (media: refs + default con
   sandbox.window = sandbox;
   vm.runInNewContext(storeSrc, sandbox, { filename: 'v2-store.js' });
   const DM2 = sandbox.DM2;
-  assert.strictEqual(DM2.SCHEMA_VERSION, 3, 'SCHEMA_VERSION must remain 3');
+  assert.strictEqual(DM2.SCHEMA_VERSION, 4, 'SCHEMA_VERSION must be 4');
 
   const c1 = DM2.createCollection('Chapter One');
   const c2 = DM2.createCollection('Chapter Two');
@@ -4520,8 +4520,10 @@ test('P1-i1 Native/APKG/Widget/Provider regressions (NAT-1, NAT-2/STR-2, NAT-7..
       '       "ok&lt;/span&gt;<span class=\\"t1\\">hi</span>", "stray close + unclosed span");',
       '    eq(ApkgBuilder.safeMarkup("<script>x</script>"),',
       '       "&lt;script&gt;x&lt;/script&gt;", "script escaped");',
-      '    // NAT-10: clozeOrdinals rejects empty answer & c0',
+      '    // NAT-10: clozeOrdinals rejects empty/whitespace answer & c0',
       '    eq(ApkgBuilder.clozeOrdinals("{{c1::::hint}}").size(), 0, "empty answer rejected");',
+      '    eq(ApkgBuilder.clozeOrdinals("{{c1::   }}").size(), 0, "whitespace answer rejected");',
+      '    eq(ApkgBuilder.clozeOrdinals("{{c1:: ::hint}}").size(), 0, "whitespace answer with hint rejected");',
       '    eq(ApkgBuilder.clozeOrdinals("{{c0::你好}}").size(), 0, "c0 rejected");',
       '    TreeSet<Integer> ords = ApkgBuilder.clozeOrdinals("我喝{{c1::咖啡::drink}}。{{c2::茶}}");',
       '    eq(ords.size(), 2, "two valid ordinals");',
@@ -6095,6 +6097,302 @@ test('P1-i2 regressions: UI-4/NAT-16, UI-7, STR-14, UI-2/UI-3, STR-6/STR-8/STR-1
       assert(standaloneDarkTargets.has(tgt), `CSS P1: :root:has(...) rule for "${tgt}" must have a matching standalone :root[data-theme="dark"] rule block`);
     }
   }
+});
+
+test('Phase 1 Android manifest queries, PROCESS_TEXT, MainActivity bridges, and ApkgBuilder cTmpl Pleco escaping', () => {
+  const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
+  assert(manifest.includes('<queries>'), 'AndroidManifest must declare <queries>');
+  assert(manifest.includes('android.intent.action.TTS_SERVICE'), 'queries must include TTS_SERVICE');
+  assert(manifest.includes('android:scheme="plecoapi"'), 'queries must include plecoapi scheme');
+  assert(manifest.includes('android.intent.action.PROCESS_TEXT'), 'MainActivity must handle ACTION_PROCESS_TEXT');
+  assert(manifest.includes('@string/process_text_label'), 'PROCESS_TEXT filter must use @string/process_text_label');
+
+  const strings = fs.readFileSync(path.join(ROOT, 'res', 'values', 'strings.xml'), 'utf8');
+  assert(strings.includes('name="process_text_label"'), 'strings.xml must define process_text_label');
+
+  const mainJava = fs.readFileSync(path.join(SRC, 'MainActivity.java'), 'utf8');
+  assert(mainJava.includes('Intent.ACTION_PROCESS_TEXT'), 'MainActivity must check ACTION_PROCESS_TEXT');
+  assert(mainJava.includes('Intent.EXTRA_PROCESS_TEXT'), 'MainActivity must read EXTRA_PROCESS_TEXT');
+  assert(!mainJava.includes('setResult('), 'MainActivity PROCESS_TEXT must not call setResult()');
+  for (const fn of ['openPleco(', 'copyText(', 'readClipboardText(', 'speakWithRate(', 'stopSpeaking(']) {
+    assert(mainJava.includes(fn), 'MainActivity AndroidBridge missing ' + fn);
+  }
+  assert(mainJava.includes('Math.max(0.5f, Math.min(1.75f, rate))'), 'speakWithRate must clamp rate to [0.5f, 1.75f]');
+
+  const apkgJava = fs.readFileSync(path.join(SRC, 'ApkgBuilder.java'), 'utf8');
+  assert(!apkgJava.includes("href='plecoapi://x-callback-url/s?q={{text:TargetWord}}'"),
+    'cTmpl afmt must not interpolate raw TargetWord into single-quoted href');
+  assert(apkgJava.includes("id='dm-pleco'") && apkgJava.includes('encodeURIComponent(tw.split(/\\\\s+/)[0])'),
+    'cTmpl afmt must build Pleco URL via JS encodeURIComponent');
+});
+
+test('Phase 1 v2-store.js: v3->v4 migration, memo cache, charMeta drift, ambient, O(N) dedup, scene rewrite merge/unmerge, sync & preflight', () => {
+  const storeSrc = fs.readFileSync(path.join(WWW, 'v2-store.js'), 'utf8');
+  const mem = new Map();
+  const ls = {
+    getItem: k => mem.has(k) ? mem.get(k) : null,
+    setItem: (k, v) => { mem.set(k, String(v)); },
+    removeItem: k => { mem.delete(k); }
+  };
+
+  const nowBase = 1735000000000;
+  const seedCards = [
+    {
+      id: 'sc_exp',
+      createdAt: nowBase,
+      exported: true,
+      meaning: 'Worried',
+      hmm: 'Original cue',
+      sentences: [{
+        id: 's_1',
+        plain: '先别着急！',
+        pinyin: 'xiān bié zháo jí',
+        pinyinHtml: '<span class="t1">xiān</span> <span class="t2">bié</span> <span class="t2">zháo</span> <span class="t2">jí</span>',
+        targetWord: '着急',
+        ankiCloze: '先别{{c1::着急}}！',
+        maskedHtml: '先别<span class="blank">[ ___ ]</span>！',
+        revealHtml: '先别<span class="cloze-mark">着急</span>！',
+        hint: ''
+      }]
+    },
+    {
+      id: 'sc_typo',
+      createdAt: nowBase + 1000,
+      exported: false,
+      meaning: 'Typo scene',
+      sentences: [{
+        id: 's_2',
+        plain: '他很着及。',
+        pinyin: 'tā hěn zhe jí',
+        targetWord: '着及',
+        ankiCloze: '他很{{c1::着及}}。',
+        maskedHtml: '他很<span class="blank">[ ___ ]</span>。',
+        revealHtml: '他很<span class="cloze-mark">着及</span>。',
+        hint: ''
+      }]
+    },
+    {
+      id: 'sc_amb',
+      createdAt: nowBase + 2000,
+      exported: false,
+      meaning: 'Purpose scene',
+      sentences: [{
+        id: 's_3',
+        plain: '此目的是学习，别着急。',
+        pinyin: 'cǐ mù dì shì xué xí bié zháo jí',
+        targetWord: '学习',
+        ankiCloze: '此目的是{{c1::学习}}，别着急。',
+        maskedHtml: '此目的是<span class="blank">[ ___ ]</span>，别着急。',
+        revealHtml: '此目的是<span class="cloze-mark">学习</span>，别着急。',
+        hint: ''
+      }]
+    },
+    {
+      id: 'sc_de',
+      createdAt: nowBase + 3000,
+      exported: false,
+      meaning: 'Particle scene',
+      sentences: [{
+        id: 's_4',
+        plain: '这是的。',
+        pinyin: 'zhè shì de',
+        targetWord: '的',
+        ankiCloze: '这是{{c1::的}}。',
+        hint: ''
+      }]
+    }
+  ];
+  ls.setItem('dragonmine_cards_v1', JSON.stringify(seedCards));
+  // Legacy v3 metadata (no charMeta, hmmCast, dismissedDupPairs, lastExportedAt)
+  ls.setItem('dragonmine_meta_v2', JSON.stringify({
+    schemaVersion: 3,
+    sceneMeta: { sc_exp: { title: 'Worried', notes: '', archived: false, localOnly: false, updatedAt: nowBase + 10 } },
+    wordMeta: { 着急: { headword: '着急', pinyin: '', meaning: '', notes: 'keep note', status: 'learning', aliases: [], mergedSnapshots: {}, createdAt: nowBase, updatedAt: nowBase } },
+    collections: [],
+    activity: []
+  }));
+
+  const dict = { 着: 'zhe', 急: 'jí', 及: 'jí', 先: 'xiān', 别: 'bié', 他: 'tā', 很: 'hěn', 我: 'wǒ', 的: 'de', 目: 'mù', 是: 'shì', 学: 'xué', 习: 'xí', 这: 'zhè' };
+  function mockSeg(text) {
+    const out = [];
+    const tokens = ['着急', '着及', '目的', '学习', '先别'];
+    let i = 0;
+    while (i < text.length) {
+      let hit = '';
+      for (const tk of tokens) {
+        if (text.startsWith(tk, i)) { hit = tk; break; }
+      }
+      if (hit) { out.push({ text: hit, py: '', isHz: true }); i += hit.length; continue; }
+      const ch = text[i];
+      out.push({ text: ch, py: dict[ch] || '', isHz: /[\u4e00-\u9fff]/.test(ch) });
+      i++;
+    }
+    return out;
+  }
+
+  const sandbox = {
+    window: null,
+    localStorage: ls,
+    document: { getElementById: () => null },
+    console,
+    Date,
+    PINYIN_CHARS: dict,
+    segmentChinese: mockSeg,
+    loadCards: () => JSON.parse(ls.getItem('dragonmine_cards_v1') || '[]'),
+    saveCards: c => { ls.setItem('dragonmine_cards_v1', JSON.stringify(c)); return true; },
+    autoPinyin: txt => Array.from(txt || '').filter(c => dict[c]).map(c => dict[c]).join(' '),
+    colorPinyinHtml: (py, set) => String(py || '').split(/\s+/).filter(Boolean).map((w, i) => '<span class="t1' + (set && set.has(i) ? ' py-cloze' : '') + '">' + w + '</span>').join(' '),
+    escHtml: s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+    toast: () => {},
+    freshId: () => 'id_' + Math.random().toString(36).slice(2, 8)
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(storeSrc, sandbox, { filename: 'v2-store.js' });
+  const DM2 = sandbox.DM2;
+
+  // 1. v3 -> v4 migration seeds lastExportedAt on exported scene without losing v3 fields
+  const mig = DM2.migrateToV2();
+  assert.strictEqual(mig.schemaVersion, 4);
+  assert.strictEqual(mig.sceneMeta.sc_exp.lastExportedAt, nowBase + 10);
+  assert.strictEqual(mig.wordMeta['着急'].notes, 'keep note');
+  assert(mig.charMeta && typeof mig.charMeta === 'object');
+  assert(mig.hmmCast && typeof mig.hmmCast === 'object');
+  assert(Array.isArray(mig.dismissedDupPairs));
+
+  // 2. Segmented ambient encounters: 着急 found in sc_amb (not clozed there); 的 does NOT match 目的 in sc_amb
+  const words1 = DM2.getWordsIndex();
+  const wZhaoji = words1.find(w => w.headword === '着急');
+  const wDe = words1.find(w => w.headword === '的');
+  assert(wZhaoji && wZhaoji.ambientCount === 1 && wZhaoji.ambientSentences[0].sceneId === 'sc_amb', 'Expected ambient sighting for 着急 in sc_amb');
+  assert(wDe && wDe.ambientCount === 0, 'Token 的 must NOT match inside segmented word 目的');
+
+  // 3. charMeta.lexiconUpdatedAt precision & drift detection
+  DM2.setCharMeta('着', { status: 'familiar', notes: 'private note' });
+  assert.strictEqual(DM2.getLexiconDriftForWord('着急').count, 0, 'Status/notes edit must not trigger Anki drift');
+  DM2.setCharMeta('着', { keyword: 'catch/feel', hmm: { actor: 'Alex', set: 'Cafe' } });
+  const driftAfterChar = DM2.getLexiconDriftForWord('着急');
+  assert.strictEqual(driftAfterChar.count, 1, 'Keyword/HMM edit should trigger Anki drift for sc_exp');
+  assert.strictEqual(driftAfterChar.dirtySceneIds[0], 'sc_exp');
+
+  // 4. getCharIndex returns shared-char word graph & reading priority
+  const chars = DM2.getCharIndex();
+  const cZhao = chars.find(c => c.char === '着');
+  assert(cZhao && cZhao.hasHmm === true && cZhao.wordCount >= 2, 'Character 着 should link 着急 and 着及 with hasHmm=true');
+
+  // 5. Memoized cache invalidates cleanly on notifyCardsChanged
+  const cachedLen = DM2.getWordsIndex().length;
+  const rawC = JSON.parse(ls.getItem('dragonmine_cards_v1'));
+  rawC.push({ id: 'sc_new', createdAt: nowBase + 9000, exported: false, meaning: 'Tea', sentences: [{ id: 's_new', plain: '喝茶', targetWord: '喝茶', ankiCloze: '{{c1::喝茶}}' }] });
+  ls.setItem('dragonmine_cards_v1', JSON.stringify(rawC));
+  DM2.notifyCardsChanged();
+  assert.strictEqual(DM2.getWordsIndex().length, cachedLen + 1, 'notifyCardsChanged must invalidate memo cache');
+
+  // 6. O(N) duplicate detection + dismiss + typo vs homophone + 500-word perf
+  const dups = DM2.detectWordDuplicates(DM2.getWordsIndex());
+  const zPair = (dups.byWord.get('着急') || []).find(d => d.word === '着及');
+  assert(zPair && zPair.kind === 'typo', 'Expected 着急/着及 duplicate tagged typo');
+  assert(DM2.dismissDuplicatePair('着及', '着急'));
+  const dupsAfterDismiss = DM2.detectWordDuplicates(DM2.getWordsIndex());
+  assert(!(dupsAfterDismiss.byWord.get('着急') || []).some(d => d.word === '着及'), 'Dismissed pair must be hidden');
+  assert(DM2.undismissDuplicatePair('着急', '着及'));
+
+  const synth = [];
+  for (let i = 0; i < 500; i++) {
+    synth.push({
+      headword: '词' + i,
+      pinyin: 'ci ' + i,
+      pinyinPlain: 'ci' + i,
+      pinyinSearch: DM2.normalizePinyinSearch('ci ' + i)
+    });
+  }
+  const t0 = Date.now();
+  DM2.detectWordDuplicates(synth);
+  assert(Date.now() - t0 < 1500, 'O(N) detectWordDuplicates should handle 500 words swiftly');
+
+  // 7. Homophone tagging
+  const hDups = DM2.detectWordDuplicates([
+    { headword: '公式', pinyin: 'gōng shì', pinyinPlain: 'gongshi', pinyinSearch: DM2.normalizePinyinSearch('gōng shì') },
+    { headword: '攻势', pinyin: 'gōng shì', pinyinPlain: 'gongshi', pinyinSearch: DM2.normalizePinyinSearch('gōng shì') }
+  ]);
+  assert((hDups.byWord.get('公式') || []).some(d => d.word === '攻势' && d.kind === 'homophone'), 'Expected homophone kind tag');
+
+  // 8. Reversible mergeWords(..., { rewriteScenes: true }) + lastExportedAt non-conflict + real conflict check
+  const mRes = DM2.mergeWords('着急', '着及', { rewriteScenes: true });
+  assert.strictEqual(mRes.ok, true);
+  assert.strictEqual(mRes.rewrittenCount, 1);
+  let afterMerge = JSON.parse(ls.getItem('dragonmine_cards_v1'));
+  const rwCard = afterMerge.find(c => c.id === 'sc_typo');
+  assert.strictEqual(rwCard.sentences[0].id, 's_2', 'Sentence ID must stay intact for v1 GUID');
+  assert.strictEqual(rwCard.sentences[0].ankiCloze, '他很{{c1::着急}}。');
+  // Patching only lastExportedAt must NOT bump updatedAt or trigger false unmerge conflict
+  const beforeExportUpdated = DM2.getSceneMeta('sc_typo').updatedAt;
+  DM2.setSceneMeta('sc_typo', { lastExportedAt: Date.now() + 5000 });
+  assert.strictEqual(DM2.getSceneMeta('sc_typo').updatedAt, beforeExportUpdated, 'lastExportedAt-only patch must preserve updatedAt');
+  const uResClean = DM2.unmergeWord('着急', '着及');
+  assert.strictEqual(uResClean.ok, true);
+  assert.strictEqual(uResClean.restoredCount, 1);
+  assert.strictEqual(uResClean.conflictCount, 0);
+  afterMerge = JSON.parse(ls.getItem('dragonmine_cards_v1'));
+  assert.strictEqual(afterMerge.find(c => c.id === 'sc_typo').sentences[0].ankiCloze, '他很{{c1::着及}}。');
+
+  // Conflict check: edit rewritten sentence after merge -> unmerge skips overwriting it
+  assert.strictEqual(DM2.mergeWords('着急', '着及', { rewriteScenes: true }).rewrittenCount, 1);
+  const edited = JSON.parse(ls.getItem('dragonmine_cards_v1'));
+  edited.find(c => c.id === 'sc_typo').sentences[0].ankiCloze = '他真的{{c1::着急}}！';
+  ls.setItem('dragonmine_cards_v1', JSON.stringify(edited));
+  DM2.notifyCardsChanged();
+  const uResConflict = DM2.unmergeWord('着急', '着及');
+  assert.strictEqual(uResConflict.conflictCount, 1);
+  assert.strictEqual(uResConflict.restoredCount, 0);
+  assert.strictEqual(JSON.parse(ls.getItem('dragonmine_cards_v1')).find(c => c.id === 'sc_typo').sentences[0].ankiCloze, '他真的{{c1::着急}}！');
+
+  // 9. Non-mutating enrichCardsForAnkiExport + queueLexiconReExport + getLexiconPhraseMap + v4 importMeta round-trip
+  DM2.setWordMeta('着急', { pinyin: 'zháo jí', meaning: 'anxious; worried' });
+  const lexPhrases = DM2.getLexiconPhraseMap();
+  assert(lexPhrases.has('着急') && lexPhrases.get('着急') === 'zháo jí', 'getLexiconPhraseMap must map 着急 -> zháo jí');
+  const rawScExp = JSON.parse(ls.getItem('dragonmine_cards_v1')).filter(c => c.id === 'sc_exp');
+  const origHint = rawScExp[0].sentences[0].hint;
+  const enriched = DM2.enrichCardsForAnkiExport(rawScExp, { syncLexicon: true });
+  assert.strictEqual(rawScExp[0].sentences[0].hint, origHint, 'enrichCardsForAnkiExport must not mutate input cards');
+  assert.strictEqual(enriched[0].sentences[0].hint, 'anxious; worried');
+  assert(enriched[0].sentences[0].pinyinHtml.includes('py-cloze'), 'Spliced pinyinHtml must highlight clozed span');
+  assert(!/<(?!\/?span\b|br\b)/i.test(enriched[0].sentences[0].pinyinHtml), 'pinyinHtml must stay SAFE_TAG clean');
+  assert(enriched[0].hmm.includes('着: catch/feel'), 'charMeta HMM cue must be appended to cloned hmm');
+  assert.strictEqual(DM2.queueLexiconReExport(['sc_exp']), 1);
+  assert.strictEqual(JSON.parse(ls.getItem('dragonmine_cards_v1')).find(c => c.id === 'sc_exp').exported, false);
+
+  const exportedMeta = DM2.exportMeta();
+  assert.strictEqual(exportedMeta.schemaVersion, 4);
+  assert.strictEqual(exportedMeta.charMeta['着'].keyword, 'catch/feel');
+  ls.removeItem('dragonmine_meta_v2');
+  DM2.notifyCardsChanged();
+  assert.strictEqual(DM2.importMeta(exportedMeta), true);
+  assert.strictEqual(DM2.getCharMeta('着').keyword, 'catch/feel');
+
+  // 10. extractClozeOrdinals & validateExportCards
+  const norm = v => JSON.parse(JSON.stringify(v));
+  assert.deepStrictEqual(norm(DM2.extractClozeOrdinals('{{c1::   }} {{c2:: ::hint}} {{c3::茶}}')), [2]);
+  const vRes = DM2.validateExportCards([
+    { id: 'sc_ok', meaning: 'OK', sentences: [{ id: 's1', plain: '喝茶', ankiCloze: '喝{{c1::茶}}' }] },
+    { id: 'sc_bad', meaning: 'Bad', sentences: [{ id: 's2', plain: '空', ankiCloze: '{{c1::   }}' }] }
+  ], 'separate', 100);
+  assert.strictEqual(vRes.ok, false);
+  assert.strictEqual(vRes.validCards.length, 1);
+  assert.deepStrictEqual(norm(vRes.invalidSceneIds), ['sc_bad']);
+  assert.strictEqual(DM2.validateExportCards([], 'separate', 34000000).ok, false);
+});
+
+test('Phase 1 DM2Words.parseGlossText handles Pleco, TSV, multiline, dash, and plain gloss formats', () => {
+  const wordsSrc = fs.readFileSync(path.join(WWW, 'v2-words.js'), 'utf8');
+  const sandbox = { window: null, DM2: { escAttr: s => String(s || '') }, document: { getElementById: () => null } };
+  sandbox.window = sandbox;
+  vm.runInNewContext(wordsSrc, sandbox, { filename: 'v2-words.js' });
+  const parse = (t, h) => JSON.parse(JSON.stringify(sandbox.DM2Words.parseGlossText(t, h)));
+  assert.deepStrictEqual(parse('着急 [zháo jí] anxious; worried', '着急'), { pinyin: 'zháo jí', meaning: 'anxious; worried' });
+  assert.deepStrictEqual(parse('着急\tzháo jí\tfeel anxious', '着急'), { pinyin: 'zháo jí', meaning: 'feel anxious' });
+  assert.deepStrictEqual(parse('着急\nzháo jí\nto rush\nto worry', '着急'), { pinyin: 'zháo jí', meaning: 'to rush; to worry' });
+  assert.deepStrictEqual(parse('zháo jí — anxious', '着急'), { pinyin: 'zháo jí', meaning: 'anxious' });
+  assert.deepStrictEqual(parse('worried and rushed', '着急'), { pinyin: '', meaning: 'worried and rushed' });
 });
 
 Promise.all(asyncPending).then(() => {

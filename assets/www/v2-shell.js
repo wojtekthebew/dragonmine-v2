@@ -95,6 +95,8 @@
     const wd = document.getElementById('wordDetailOverlay');
     if (sd && !sd.hidden && activeSceneId) {
       navStack.push({ type: 'scene', id: activeSceneId, scrollTop: sd.scrollTop || 0 });
+    } else if (wd && !wd.hidden && W() && typeof W().getActiveChar === 'function' && W().getActiveChar()) {
+      navStack.push({ type: 'char', id: W().getActiveChar(), scrollTop: wd.scrollTop || 0 });
     } else if (wd && !wd.hidden && W() && W().getActiveWord()) {
       navStack.push({ type: 'word', id: W().getActiveWord(), scrollTop: wd.scrollTop || 0 });
     } else {
@@ -136,7 +138,10 @@
     sdHideTargets = false;
     sdEditTarget = null;
     sdEditSlot = null;
-    if (W()) W().clearActiveWord();
+    if (W()) {
+      W().clearActiveWord();
+      if (typeof W().clearActiveChar === 'function') W().clearActiveChar();
+    }
   }
 
   function switchTab(tab, opts) {
@@ -235,6 +240,9 @@
     if (ov) {
       ov.hidden = false;
       syncBodyLock();
+      const pf = document.getElementById('exportPreflightBox');
+      if (pf) { pf.hidden = true; pf.innerHTML = ''; }
+      if (typeof global.syncExportRevertBar === 'function') global.syncExportRevertBar();
       if (typeof global.renderDeckList === 'function') global.renderDeckList();
     }
   }
@@ -291,6 +299,10 @@
           openSceneDetail(prev.id, { skipHistory: true, restoreScrollTop: prev.scrollTop || 0 });
           return true;
         }
+        if (prev.type === 'char' && W() && typeof W().openCharDetail === 'function') {
+          W().openCharDetail(prev.id, { skipHistory: true, restoreScrollTop: prev.scrollTop || 0 });
+          return true;
+        }
         if (prev.type === 'word' && W()) {
           W().openWordDetail(prev.id, { skipHistory: true, restoreScrollTop: prev.scrollTop || 0 });
           return true;
@@ -315,6 +327,10 @@
       const prev = navStack.pop();
       if (prev.type === 'scene') {
         openSceneDetail(prev.id, { skipHistory: true, restoreScrollTop: prev.scrollTop || 0 });
+        return true;
+      }
+      if (prev.type === 'char' && W() && typeof W().openCharDetail === 'function') {
+        W().openCharDetail(prev.id, { skipHistory: true, restoreScrollTop: prev.scrollTop || 0 });
         return true;
       }
       if (prev.type === 'word' && W()) {
@@ -1165,7 +1181,12 @@
         '<button type="button" class="btn btn-ghost btn-sm overlay-back-btn" onclick="window._handleAndroidBack()">' + ico('back', 16) + '<span>Scenes</span></button>' +
         '<div style="flex:1;min-width:0"></div>' +
         '<div style="display:flex;gap:4px;flex-shrink:0;align-items:center">' +
-          (firstPlain ? '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="border-color:transparent" data-speak="' + escA(firstPlain) + '" aria-label="Speak first sentence">' + ico('volume', 17) + '</button>' : '') +
+          (firstPlain ? (function() {
+            const r = typeof global.getTtsRate === 'function' ? global.getTtsRate() : 1.0;
+            const slow = r === 0.75;
+            return '<button type="button" class="btn btn-subtle btn-sm tts-rate-btn' + (slow ? ' is-slow' : '') + '" data-toggle-tts-rate="1" aria-pressed="' + (slow ? 'true' : 'false') + '" aria-label="Toggle speech speed">' + (slow ? '0.75×' : '1×') + '</button>' +
+              '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="border-color:transparent" data-speak="' + escA(firstPlain) + '" aria-label="Speak first sentence">' + ico('volume', 17) + '</button>';
+          })() : '') +
           '<button type="button" id="sdEditToggleBtn" class="btn btn-edit btn-sm" aria-pressed="' + sdEditMode + '">' + (sdEditMode ? 'Done' : 'Edit') + '</button>' +
         '</div>' +
       '</div>' +
@@ -1906,16 +1927,36 @@
     if (global._dm2ClicksBound) return;
     global._dm2ClicksBound = true;
     document.addEventListener('click', e => {
+      const rateEl = e.target.closest('[data-toggle-tts-rate]');
+      if (rateEl) {
+        e.stopPropagation();
+        if (typeof global.toggleTtsRate === 'function') global.toggleTtsRate();
+        return;
+      }
       const speakEl = e.target.closest('[data-speak]');
       if (speakEl) {
         e.stopPropagation();
         if (typeof global.speakText === 'function') global.speakText(speakEl.getAttribute('data-speak') || '');
         return;
       }
+      const pfFix = e.target.closest('[data-preflight-fix]');
+      if (pfFix) {
+        e.stopPropagation();
+        closeExportSettings();
+        openSceneDetail(pfFix.getAttribute('data-preflight-fix'));
+        return;
+      }
       const goSent = e.target.closest('[data-go-sentence]');
       if (goSent) {
         e.stopPropagation();
         goToSentence(goSent.getAttribute('data-go-sentence'), goSent.getAttribute('data-go-scene') || '');
+        return;
+      }
+      const openCharEl = e.target.closest('[data-open-char]');
+      if (openCharEl) {
+        e.stopPropagation();
+        closeGlobalSearch();
+        if (W() && typeof W().openCharDetail === 'function') W().openCharDetail(openCharEl.getAttribute('data-open-char'));
         return;
       }
       const openWordEl = e.target.closest('[data-open-word]');
@@ -1998,9 +2039,13 @@
       const sd = document.getElementById('sceneDetailOverlay');
       if (sd && !sd.hidden) renderSceneDetail();
     }
-    if (W() && W().getActiveWord()) {
-      const wd = document.getElementById('wordDetailOverlay');
-      if (wd && !wd.hidden) W().renderWordDetail();
+    const wd = document.getElementById('wordDetailOverlay');
+    if (wd && !wd.hidden && W()) {
+      if (typeof W().getActiveChar === 'function' && W().getActiveChar()) {
+        W().renderCharDetail();
+      } else if (W().getActiveWord()) {
+        W().renderWordDetail();
+      }
     }
   };
   global.v2GetTabState = () => tabState;

@@ -1,11 +1,11 @@
-// DragonMine v2 — Shared Data Store, Schema v3 Migration, Pinyin Search, Word Index & Draft Recovery
+// DragonMine v2 — Shared Data Store, Schema v4 Migration, Pinyin Search, Word & Char Index, Sync & Draft Recovery
 (function(global) {
   'use strict';
 
   const META_KEY = 'dragonmine_meta_v2';
   const META_CORRUPT_BACKUP_KEY = 'dragonmine_meta_v2_corrupt_backup';
   const DRAFT_KEY = 'dragonmine_draft_v2';
-  const SCHEMA_VERSION = 3;
+  const SCHEMA_VERSION = 4;
   const WORD_STATUSES = ['new', 'learning', 'familiar', 'known'];
   const WORD_STATUS_LABELS = {
     new: 'New',
@@ -18,6 +18,26 @@
   let _lastCorruptBackup = false;
   let _corruptWarned = false;
   let _lastDraftError = '';
+  let _storeRev = 0;
+  const _indexCache = {
+    rev: -1,
+    cardsRaw: null,
+    metaRaw: null,
+    wordsActive: null,
+    wordsAll: null,
+    charsActive: null,
+    charsAll: null,
+    lexiconPhrases: null
+  };
+
+  function invalidateIndexCache() {
+    _storeRev++;
+    _indexCache.wordsActive = null;
+    _indexCache.wordsAll = null;
+    _indexCache.charsActive = null;
+    _indexCache.charsAll = null;
+    _indexCache.lexiconPhrases = null;
+  }
 
   function hasOwn(obj, key) {
     return !!(obj && Object.prototype.hasOwnProperty.call(obj, key));
@@ -33,6 +53,10 @@
 
   function isValidSceneId(id) {
     return typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id) && isSafeKey(id);
+  }
+
+  function isHanziChar(ch) {
+    return typeof ch === 'string' && Array.from(ch).length === 1 && /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(ch);
   }
 
   const TONE_CHAR_MAP = {
@@ -99,7 +123,10 @@
   }
 
   function saveCardsSafe(cards) {
-    return typeof global.saveCards === 'function' ? global.saveCards(cards) : false;
+    if (typeof global.saveCards !== 'function') return false;
+    const ok = global.saveCards(cards);
+    if (ok) invalidateIndexCache();
+    return ok;
   }
 
   function autoPinyinSafe(text) {
@@ -359,12 +386,15 @@
       || (qNormCompact && norm.index.indexOf(qNormCompact) !== -1);
   }
 
-  // ===== META STORAGE & MIGRATION (SCHEMA v3) =====
+  // ===== META STORAGE & MIGRATION (SCHEMA v4) =====
   function emptyMeta(version) {
     return {
       schemaVersion: version || 0,
       sceneMeta: {},
       wordMeta: {},
+      charMeta: {},
+      hmmCast: { initials: {}, finals: {}, tones: {}, props: {} },
+      dismissedDupPairs: [],
       collections: [],
       activity: []
     };
@@ -392,6 +422,32 @@
     };
   }
 
+  function sanitizeRewrittenScenes(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (let i = 0; i < raw.length && out.length < 500; i++) {
+      const r = raw[i];
+      if (!isPlainObject(r)) continue;
+      if (!isValidSceneId(r.sceneId) || typeof r.sentenceId !== 'string' || !r.sentenceId) continue;
+      out.push({
+        sceneId: r.sceneId,
+        sentenceId: r.sentenceId.slice(0, 100),
+        plain: typeof r.plain === 'string' ? r.plain : '',
+        ankiCloze: typeof r.ankiCloze === 'string' ? r.ankiCloze : '',
+        targetWord: typeof r.targetWord === 'string' ? r.targetWord : '',
+        pinyin: typeof r.pinyin === 'string' ? r.pinyin : '',
+        pinyinHtml: typeof r.pinyinHtml === 'string' ? r.pinyinHtml : '',
+        targetPinyinHtml: typeof r.targetPinyinHtml === 'string' ? r.targetPinyinHtml : '',
+        maskedHtml: typeof r.maskedHtml === 'string' ? r.maskedHtml : '',
+        revealHtml: typeof r.revealHtml === 'string' ? r.revealHtml : '',
+        widgetTeaser: typeof r.widgetTeaser === 'string' ? r.widgetTeaser : '',
+        sceneUpdatedAt: Number.isFinite(r.sceneUpdatedAt) ? r.sceneUpdatedAt : 0,
+        postAnkiCloze: typeof r.postAnkiCloze === 'string' ? r.postAnkiCloze : ''
+      });
+    }
+    return out;
+  }
+
   function sanitizeSnapshots(raw) {
     const out = {};
     if (!isPlainObject(raw)) return out;
@@ -402,11 +458,17 @@
       const colIds = Array.isArray(snap.collectionIds)
         ? Array.from(new Set(snap.collectionIds.map(function(c) { return String(c || '').trim(); }).filter(isSafeKey)))
         : [];
-      out[k] = {
+      const entry = {
         meta: cloneBaseMetaFields(snap.meta),
         collectionIds: colIds,
         mergedAt: Number.isFinite(snap.mergedAt) ? snap.mergedAt : 0
       };
+      const rw = sanitizeRewrittenScenes(snap.rewrittenScenes);
+      if (rw.length > 0) {
+        entry.rewrittenScenes = rw;
+        entry.rewrittenAt = Number.isFinite(snap.rewrittenAt) ? snap.rewrittenAt : entry.mergedAt;
+      }
+      out[k] = entry;
     });
     return out;
   }
@@ -427,10 +489,95 @@
       aliases: aliases,
       mergedSnapshots: snapshots,
       createdAt: Number.isFinite(m.createdAt) ? m.createdAt : 0,
-      updatedAt: Number.isFinite(m.updatedAt) ? m.updatedAt : 0
+      updatedAt: Number.isFinite(m.updatedAt) ? m.updatedAt : 0,
+      lexiconUpdatedAt: Number.isFinite(m.lexiconUpdatedAt) ? m.lexiconUpdatedAt : 0
     };
     const mergeBase = cloneMergeBase(m.mergeBase);
     if (mergeBase && aliases.length > 0) out.mergeBase = mergeBase;
+    return out;
+  }
+
+  function normalizeCharMetaEntry(ch, raw) {
+    const m = isPlainObject(raw) ? raw : {};
+    const status = WORD_STATUSES.includes(m.status) ? m.status : 'new';
+    const rawHmm = isPlainObject(m.hmm) ? m.hmm : {};
+    const props = Array.isArray(rawHmm.props)
+      ? rawHmm.props.map(function(p) { return String(p || '').trim(); }).filter(Boolean).slice(0, 12)
+      : [];
+    const components = Array.isArray(m.components)
+      ? m.components.map(function(c) { return String(c || '').trim(); }).filter(Boolean).slice(0, 20)
+      : [];
+    return {
+      char: ch,
+      status: status,
+      keyword: typeof m.keyword === 'string' ? m.keyword.slice(0, 200) : '',
+      pinyin: typeof m.pinyin === 'string' ? m.pinyin.slice(0, 80) : '',
+      components: components,
+      hmm: {
+        actor: typeof rawHmm.actor === 'string' ? rawHmm.actor.slice(0, 120) : '',
+        set: typeof rawHmm.set === 'string' ? rawHmm.set.slice(0, 120) : '',
+        room: typeof rawHmm.room === 'string' ? rawHmm.room.slice(0, 120) : '',
+        props: props,
+        scene: typeof rawHmm.scene === 'string' ? rawHmm.scene.slice(0, 500) : ''
+      },
+      notes: typeof m.notes === 'string' ? m.notes.slice(0, 4000) : '',
+      updatedAt: Number.isFinite(m.updatedAt) ? m.updatedAt : 0,
+      lexiconUpdatedAt: Number.isFinite(m.lexiconUpdatedAt) ? m.lexiconUpdatedAt : 0
+    };
+  }
+
+  function normalizeHmmCast(raw) {
+    const src = isPlainObject(raw) ? raw : {};
+    const copyStrMap = function(obj) {
+      const out = {};
+      if (!isPlainObject(obj)) return out;
+      Object.keys(obj).forEach(function(k) {
+        if (!isSafeKey(k) || k.length > 40) return;
+        if (typeof obj[k] === 'string') out[k] = obj[k].slice(0, 200);
+      });
+      return out;
+    };
+    const props = {};
+    if (isPlainObject(src.props)) {
+      Object.keys(src.props).forEach(function(k) {
+        if (!isSafeKey(k) || k.length > 40) return;
+        const v = src.props[k];
+        if (isPlainObject(v)) {
+          props[k] = {
+            name: typeof v.name === 'string' ? v.name.slice(0, 120) : '',
+            desc: typeof v.desc === 'string' ? v.desc.slice(0, 300) : ''
+          };
+        }
+      });
+    }
+    return {
+      initials: copyStrMap(src.initials),
+      finals: copyStrMap(src.finals),
+      tones: copyStrMap(src.tones),
+      props: props
+    };
+  }
+
+  function canonicalDupPairKey(a, b) {
+    const wa = String(a || '').trim();
+    const wb = String(b || '').trim();
+    if (!isSafeKey(wa) || !isSafeKey(wb) || wa === wb) return '';
+    return [wa, wb].sort().join('|');
+  }
+
+  function sanitizeDismissedDupPairs(raw) {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < raw.length && out.length < 500; i++) {
+      const s = String(raw[i] || '').trim();
+      const idx = s.indexOf('|');
+      if (idx <= 0 || idx >= s.length - 1) continue;
+      const key = canonicalDupPairKey(s.slice(0, idx), s.slice(idx + 1));
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(key);
+    }
     return out;
   }
 
@@ -475,7 +622,9 @@
       if (!isSafeKey(k)) return;
       const v = raw[k];
       if (!isPlainObject(v)) return;
-      out[k] = Object.assign({}, v);
+      const entry = Object.assign({}, v);
+      entry.lastExportedAt = Number.isFinite(v.lastExportedAt) ? v.lastExportedAt : 0;
+      out[k] = entry;
     });
     return out;
   }
@@ -497,6 +646,13 @@
         });
         breakAliasCycles(wordMeta);
       }
+      const charMeta = {};
+      if (isPlainObject(m.charMeta)) {
+        Object.keys(m.charMeta).forEach(function(k) {
+          const ch = String(k || '').trim();
+          if (isHanziChar(ch) && isSafeKey(ch)) charMeta[ch] = normalizeCharMetaEntry(ch, m.charMeta[k]);
+        });
+      }
       const collections = Array.isArray(m.collections)
         ? m.collections.map(function(c, i) { return normalizeCollectionEntry(c, i); }).filter(Boolean)
         : [];
@@ -504,6 +660,9 @@
         schemaVersion: Number(m.schemaVersion || 0),
         sceneMeta: sanitizeSceneMetaMap(m.sceneMeta),
         wordMeta: wordMeta,
+        charMeta: charMeta,
+        hmmCast: normalizeHmmCast(m.hmmCast),
+        dismissedDupPairs: sanitizeDismissedDupPairs(m.dismissedDupPairs),
         collections: collections,
         activity: Array.isArray(m.activity) ? m.activity : []
       };
@@ -537,6 +696,7 @@
   function saveMeta(m) {
     try {
       global.localStorage.setItem(META_KEY, JSON.stringify(m));
+      invalidateIndexCache();
       return true;
     } catch (e) {
       toastSafe('Storage full! Clear exported cards or backup JSON.');
@@ -567,7 +727,8 @@
             notes: '',
             archived: false,
             localOnly: false,
-            updatedAt: c.createdAt || Date.now()
+            updatedAt: c.createdAt || Date.now(),
+            lastExportedAt: 0
           };
         }
       });
@@ -577,6 +738,29 @@
     if (meta.schemaVersion < 3) {
       if (!isPlainObject(meta.wordMeta)) meta.wordMeta = {};
       if (!Array.isArray(meta.collections)) meta.collections = [];
+      meta.schemaVersion = 3;
+      metaChanged = true;
+    }
+    if (meta.schemaVersion < 4) {
+      if (!isPlainObject(meta.charMeta)) meta.charMeta = {};
+      meta.hmmCast = normalizeHmmCast(meta.hmmCast);
+      meta.dismissedDupPairs = sanitizeDismissedDupPairs(meta.dismissedDupPairs);
+      cards.forEach(function(c) {
+        if (c && c.exported === true && isSafeKey(c.id)) {
+          if (!hasOwn(meta.sceneMeta, c.id)) {
+            meta.sceneMeta[c.id] = {
+              title: (c.meaning || '').trim(),
+              notes: '',
+              archived: false,
+              localOnly: false,
+              updatedAt: c.createdAt || Date.now(),
+              lastExportedAt: c.createdAt || Date.now()
+            };
+          } else if (!Number(meta.sceneMeta[c.id].lastExportedAt)) {
+            meta.sceneMeta[c.id].lastExportedAt = Number(meta.sceneMeta[c.id].updatedAt || c.createdAt || Date.now());
+          }
+        }
+      });
       meta.schemaVersion = SCHEMA_VERSION;
       metaChanged = true;
     }
@@ -596,7 +780,7 @@
     const meta = loadMeta();
     return (isSafeKey(id) && hasOwn(meta.sceneMeta, id))
       ? meta.sceneMeta[id]
-      : { title: '', notes: '', archived: false, localOnly: false, updatedAt: 0 };
+      : { title: '', notes: '', archived: false, localOnly: false, updatedAt: 0, lastExportedAt: 0 };
   }
 
   function setSceneMeta(id, patch) {
@@ -604,8 +788,61 @@
     const meta = loadMeta();
     const cur = hasOwn(meta.sceneMeta, id)
       ? meta.sceneMeta[id]
-      : { title: '', notes: '', archived: false, localOnly: false, updatedAt: 0 };
-    meta.sceneMeta[id] = Object.assign({}, cur, isPlainObject(patch) ? patch : {}, { updatedAt: Date.now() });
+      : { title: '', notes: '', archived: false, localOnly: false, updatedAt: 0, lastExportedAt: 0 };
+    const p = isPlainObject(patch) ? patch : {};
+    const pKeys = Object.keys(p);
+    const onlyExportTs = pKeys.length === 1 && pKeys[0] === 'lastExportedAt';
+    const nextUpdatedAt = hasOwn(p, 'updatedAt')
+      ? Number(p.updatedAt || 0)
+      : (onlyExportTs ? Number(cur.updatedAt || 0) : Date.now());
+    meta.sceneMeta[id] = Object.assign({}, cur, p, { updatedAt: nextUpdatedAt });
+    if (!Number.isFinite(meta.sceneMeta[id].lastExportedAt)) meta.sceneMeta[id].lastExportedAt = 0;
+    return saveMeta(meta);
+  }
+
+  // ===== CHAR META =====
+  function hasCharUserMeta(cm) {
+    if (!cm) return false;
+    const hmm = isPlainObject(cm.hmm) ? cm.hmm : {};
+    return !!(
+      (cm.keyword && cm.keyword.trim()) ||
+      (cm.pinyin && cm.pinyin.trim()) ||
+      (cm.notes && cm.notes.trim()) ||
+      (cm.status && cm.status !== 'new') ||
+      (Array.isArray(cm.components) && cm.components.length > 0) ||
+      (hmm.actor && hmm.actor.trim()) ||
+      (hmm.set && hmm.set.trim()) ||
+      (hmm.room && hmm.room.trim()) ||
+      (Array.isArray(hmm.props) && hmm.props.length > 0) ||
+      (hmm.scene && hmm.scene.trim())
+    );
+  }
+
+  function getCharMeta(ch) {
+    const c = String(ch || '').trim();
+    if (!isHanziChar(c)) return normalizeCharMetaEntry('', null);
+    const meta = loadMeta();
+    return normalizeCharMetaEntry(c, hasOwn(meta.charMeta, c) ? meta.charMeta[c] : null);
+  }
+
+  function setCharMeta(ch, patch) {
+    const c = String(ch || '').trim();
+    if (!isHanziChar(c) || !isSafeKey(c)) return false;
+    const meta = loadMeta();
+    const cur = normalizeCharMetaEntry(c, hasOwn(meta.charMeta, c) ? meta.charMeta[c] : null);
+    const p = isPlainObject(patch) ? patch : {};
+    const mergedHmm = Object.assign({}, cur.hmm, isPlainObject(p.hmm) ? p.hmm : {});
+    const now = Date.now();
+    const candidate = normalizeCharMetaEntry(c, Object.assign({}, cur, p, {
+      char: c,
+      hmm: mergedHmm,
+      updatedAt: now
+    }));
+    const lexChanged = (candidate.keyword !== cur.keyword)
+      || (candidate.pinyin !== cur.pinyin)
+      || (JSON.stringify(candidate.hmm) !== JSON.stringify(cur.hmm));
+    candidate.lexiconUpdatedAt = lexChanged ? now : (cur.lexiconUpdatedAt || 0);
+    meta.charMeta[c] = candidate;
     return saveMeta(meta);
   }
 
@@ -713,7 +950,8 @@
         _notes: m.notes || '',
         _archived: !!m.archived,
         _localOnly: !!m.localOnly,
-        _updatedAt: Number(m.updatedAt || c.createdAt || 0)
+        _updatedAt: Number(m.updatedAt || c.createdAt || 0),
+        _lastExportedAt: Number(m.lastExportedAt || 0)
       });
     }).sort(function(a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
   }
@@ -907,7 +1145,10 @@
     const next = normalizeWordMetaEntry(hw, Object.assign({}, cur, p, {
       headword: hw,
       createdAt: cur.createdAt || now,
-      updatedAt: now
+      updatedAt: now,
+      lexiconUpdatedAt: (hasOwn(p, 'pinyin') && String(p.pinyin || '') !== cur.pinyin) || (hasOwn(p, 'meaning') && String(p.meaning || '') !== cur.meaning)
+        ? now
+        : (cur.lexiconUpdatedAt || 0)
     }));
     // Keep mergeBase synced only for fields actually modified while merged
     if (cur.mergeBase && next.aliases.length > 0) {
@@ -980,9 +1221,142 @@
     return saveMeta(meta);
   }
 
+  function getCacheSnapshot() {
+    let cardsRaw = '';
+    let metaRaw = '';
+    try {
+      cardsRaw = global.localStorage.getItem('dragonmine_cards_v1') || '';
+      metaRaw = global.localStorage.getItem(META_KEY) || '';
+    } catch (e) {}
+    return { rev: _storeRev, cardsRaw: cardsRaw, metaRaw: metaRaw };
+  }
+
+  function ensureFreshCache() {
+    const snap = getCacheSnapshot();
+    if (_indexCache.rev !== snap.rev || _indexCache.cardsRaw !== snap.cardsRaw || _indexCache.metaRaw !== snap.metaRaw) {
+      _indexCache.rev = snap.rev;
+      _indexCache.cardsRaw = snap.cardsRaw;
+      _indexCache.metaRaw = snap.metaRaw;
+      _indexCache.wordsActive = null;
+      _indexCache.wordsAll = null;
+      _indexCache.charsActive = null;
+      _indexCache.charsAll = null;
+      _indexCache.lexiconPhrases = null;
+    }
+  }
+
+  function getLexiconPhraseMap() {
+    ensureFreshCache();
+    if (_indexCache.lexiconPhrases) return _indexCache.lexiconPhrases;
+    const phraseMap = new Map();
+    const meta = loadMeta();
+    const aliasMap = buildAliasMap(meta.wordMeta);
+
+    function addForm(form, customPy) {
+      const clean = String(form || '').trim();
+      if (!clean) return;
+      const chars = Array.from(clean);
+      if (chars.length < 2 || chars.length > 6) return;
+      for (let i = 0; i < chars.length; i++) {
+        if (!isHanziChar(chars[i])) return;
+      }
+      const py = String(customPy || '').trim();
+      if (!phraseMap.has(clean) || (py && !phraseMap.get(clean))) {
+        phraseMap.set(clean, py);
+      }
+    }
+
+    Object.keys(meta.wordMeta).forEach(function(hw) {
+      if (!isSafeKey(hw) || !hasOwn(meta.wordMeta, hw)) return;
+      const wm = meta.wordMeta[hw];
+      const py = (wm && typeof wm.pinyin === 'string') ? wm.pinyin.trim() : '';
+      addForm(hw, py);
+      if (wm && Array.isArray(wm.aliases)) {
+        wm.aliases.forEach(function(a) { addForm(a, py); });
+      }
+    });
+
+    const cards = loadCardsSafe();
+    cards.forEach(function(c) {
+      if (!c || !Array.isArray(c.sentences)) return;
+      c.sentences.forEach(function(s) {
+        extractSentenceWords(s).forEach(function(tok) {
+          const hw = resolveFromAliasMap(tok, aliasMap);
+          const py = (isSafeKey(hw) && hasOwn(meta.wordMeta, hw) && typeof meta.wordMeta[hw].pinyin === 'string')
+            ? meta.wordMeta[hw].pinyin.trim()
+            : '';
+          addForm(tok, py);
+          addForm(hw, py);
+        });
+      });
+    });
+
+    _indexCache.lexiconPhrases = phraseMap;
+    return phraseMap;
+  }
+
+  function segmentSentenceTokens(plain) {
+    const txt = String(plain || '');
+    if (!txt) return [];
+    if (typeof global.segmentChinese === 'function') {
+      try { return global.segmentChinese(txt) || []; } catch (e) {}
+    }
+    const chars = Array.from(txt);
+    const phrases = (global.PINYIN_PHRASES && isPlainObject(global.PINYIN_PHRASES)) ? global.PINYIN_PHRASES : null;
+    const lexPhrases = getLexiconPhraseMap();
+    const out = [];
+    let i = 0;
+    while (i < chars.length) {
+      const ch = chars[i];
+      if (isHanziChar(ch)) {
+        let matched = false;
+        for (let len = 4; len >= 2; len--) {
+          if (i + len <= chars.length) {
+            const sub = chars.slice(i, i + len).join('');
+            if ((phrases && hasOwn(phrases, sub)) || lexPhrases.has(sub)) {
+              out.push({ text: sub, py: '', isHz: true });
+              i += len;
+              matched = true;
+              break;
+            }
+          }
+        }
+        if (!matched) {
+          out.push({ text: ch, py: '', isHz: true });
+          i++;
+        }
+      } else if (/[A-Za-z0-9]/.test(ch)) {
+        let j = i + 1;
+        while (j < chars.length && /[A-Za-z0-9]/.test(chars[j])) j++;
+        out.push({ text: chars.slice(i, j).join(''), py: '', isHz: false, isWord: true });
+        i = j;
+      } else {
+        out.push({ text: ch, py: '', isHz: false, isWord: false });
+        i++;
+      }
+    }
+    return out;
+  }
+
+  function isCharFamiliar(ch, charMeta, wordStatusMap) {
+    if (isSafeKey(ch) && hasOwn(charMeta, ch)) {
+      const st = charMeta[ch].status;
+      if (st === 'familiar' || st === 'known') return true;
+    }
+    if (wordStatusMap.has(ch)) {
+      const wst = wordStatusMap.get(ch);
+      if (wst === 'familiar' || wst === 'known') return true;
+    }
+    return false;
+  }
+
   function getWordsIndex(opts) {
     opts = opts || {};
     const includeArchived = !!opts.includeArchived;
+    ensureFreshCache();
+    const cached = includeArchived ? _indexCache.wordsAll : _indexCache.wordsActive;
+    if (cached) return cached.slice();
+
     const meta = loadMeta();
     const aliasMap = buildAliasMap(meta.wordMeta);
     const scenes = getScenes();
@@ -1019,10 +1393,17 @@
           samplePlain: '',
           encounterCount: 0,
           archivedEncounterCount: 0,
+          ambientCount: 0,
+          ambientSceneCount: 0,
+          ambientSentences: [],
+          charCoverage: { total: 0, familiar: 0 },
           firstSeen: wm.createdAt || 0,
           lastSeen: 0,
+          lexiconUpdatedAt: wm.lexiconUpdatedAt || 0,
           _sentIds: new Set(),
           _sceneIds: new Set(),
+          _ambientSentIds: new Set(),
+          _ambientSceneIds: new Set(),
           relatedSentences: [],
           relatedScenes: [],
           collectionIds: Array.from(wordCols.get(hw) || []),
@@ -1096,6 +1477,46 @@
       });
     });
 
+    // Segmented ambient encounters (token-matched only, never raw .includes, excluding clozed scenes)
+    scenes.forEach(function(sc) {
+      if (sc._archived && !includeArchived) return;
+      const ts = sc.createdAt || 0;
+      (sc.sentences || []).forEach(function(s, sIdx) {
+        if (!s || !s.plain) return;
+        const sentId = s.id || (sc.id + '_s' + sIdx);
+        const sentKey = sc.id + ':' + sentId;
+        const segs = segmentSentenceTokens(s.plain);
+        if (!segs.length) return;
+        const sPy = s.pinyin || autoPinyinSafe(s.plain || '');
+        const sPyHtml = s.pinyinHtml || colorPinyinSafe(sPy, null);
+        for (let ti = 0; ti < segs.length; ti++) {
+          const tok = segs[ti];
+          if (!tok || !tok.isHz || !tok.text) continue;
+          const hw = resolveFromAliasMap(tok.text, aliasMap);
+          if (!map.has(hw)) continue;
+          const entry = map.get(hw);
+          if (entry._sceneIds.has(sc.id) || entry._ambientSentIds.has(sentKey)) continue;
+          entry._ambientSentIds.add(sentKey);
+          entry._ambientSceneIds.add(sc.id);
+          entry.ambientCount++;
+          entry.ambientSentences.push({
+            sentenceId: sentId,
+            sceneId: sc.id,
+            sceneTitle: sc._title,
+            matchedForm: tok.text,
+            plain: s.plain || '',
+            pinyin: sPy,
+            pinyinHtml: sPyHtml,
+            hint: s.hint || '',
+            createdAt: ts
+          });
+        }
+      });
+    });
+
+    const wordStatusMap = new Map();
+    map.forEach(function(entry) { wordStatusMap.set(entry.headword, entry.status); });
+
     const out = [];
     map.forEach(function(entry) {
       if (entry.encounterCount === 0 && !entry.hasUserMeta) return;
@@ -1108,12 +1529,145 @@
       entry.meaning = (entry.customMeaning || '').trim() || entry.sampleMeaning || '';
       entry.relatedSentences.sort(function(a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
       entry.relatedScenes.sort(function(a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+      entry.ambientSentences.sort(function(a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+      entry.ambientSceneCount = entry._ambientSceneIds.size;
+      const uniqChars = Array.from(new Set(Array.from(entry.headword).filter(isHanziChar)));
+      let famCount = 0;
+      for (let ci = 0; ci < uniqChars.length; ci++) {
+        if (isCharFamiliar(uniqChars[ci], meta.charMeta, wordStatusMap)) famCount++;
+      }
+      entry.charCoverage = { total: uniqChars.length, familiar: famCount };
       delete entry._sentIds;
       delete entry._sceneIds;
+      delete entry._ambientSentIds;
+      delete entry._ambientSceneIds;
       out.push(entry);
     });
 
-    return out.sort(function(a, b) { return (b.lastSeen || 0) - (a.lastSeen || 0) || a.headword.localeCompare(b.headword); });
+    out.sort(function(a, b) { return (b.lastSeen || 0) - (a.lastSeen || 0) || a.headword.localeCompare(b.headword); });
+    if (includeArchived) _indexCache.wordsAll = out;
+    else _indexCache.wordsActive = out;
+    return out.slice();
+  }
+
+  function getCharIndex(opts) {
+    opts = opts || {};
+    const includeArchived = !!opts.includeArchived;
+    ensureFreshCache();
+    const cached = includeArchived ? _indexCache.charsAll : _indexCache.charsActive;
+    if (cached) return cached.slice();
+
+    const meta = loadMeta();
+    const words = getWordsIndex({ includeArchived: includeArchived });
+    const scenes = getScenes();
+    const pinyinDict = (global.PINYIN_CHARS && isPlainObject(global.PINYIN_CHARS)) ? global.PINYIN_CHARS : {};
+    const map = new Map();
+
+    function ensureChar(ch) {
+      if (!map.has(ch)) {
+        const cm = normalizeCharMetaEntry(ch, hasOwn(meta.charMeta, ch) ? meta.charMeta[ch] : null);
+        map.set(ch, {
+          char: ch,
+          status: cm.status,
+          customPinyin: cm.pinyin,
+          pinyin: '',
+          pinyinHtml: '',
+          keyword: cm.keyword,
+          notes: cm.notes,
+          components: cm.components.slice(),
+          hmm: {
+            actor: cm.hmm.actor,
+            set: cm.hmm.set,
+            room: cm.hmm.room,
+            props: cm.hmm.props.slice(),
+            scene: cm.hmm.scene
+          },
+          hasHmm: !!(cm.hmm.actor || cm.hmm.set || cm.hmm.room || cm.hmm.props.length || cm.hmm.scene),
+          words: [],
+          wordCount: 0,
+          _wordSceneIds: new Set(),
+          _wordSyl: '',
+          ambientSentences: [],
+          updatedAt: cm.updatedAt || 0,
+          hasUserMeta: hasCharUserMeta(cm)
+        });
+      }
+      return map.get(ch);
+    }
+
+    Object.keys(meta.charMeta).forEach(function(ch) {
+      if (isHanziChar(ch)) ensureChar(ch);
+    });
+
+    words.forEach(function(w) {
+      const hzChars = Array.from(w.headword).filter(isHanziChar);
+      const syls = (w.pinyin || '').trim().split(/\s+/).filter(Boolean);
+      const aligned = syls.length === hzChars.length;
+      const seenInWord = new Set();
+      hzChars.forEach(function(ch, idx) {
+        const ce = ensureChar(ch);
+        if (!ce._wordSyl && aligned && syls[idx]) ce._wordSyl = syls[idx];
+        if (!seenInWord.has(ch)) {
+          seenInWord.add(ch);
+          ce.words.push(w);
+        }
+        (w.relatedScenes || []).forEach(function(sc) {
+          if (sc && sc.id) ce._wordSceneIds.add(sc.id);
+        });
+      });
+    });
+
+    // Collect ambient sentences per char from scenes not already linked via words
+    scenes.forEach(function(sc) {
+      if (sc._archived && !includeArchived) return;
+      const ts = sc.createdAt || 0;
+      (sc.sentences || []).forEach(function(s, sIdx) {
+        if (!s || !s.plain) return;
+        const sentId = s.id || (sc.id + '_s' + sIdx);
+        const sChars = Array.from(new Set(Array.from(s.plain).filter(isHanziChar)));
+        const sPy = s.pinyin || autoPinyinSafe(s.plain || '');
+        const sPyHtml = s.pinyinHtml || colorPinyinSafe(sPy, null);
+        sChars.forEach(function(ch) {
+          if (!map.has(ch)) return;
+          const ce = map.get(ch);
+          if (ce._wordSceneIds.has(sc.id)) return;
+          ce.ambientSentences.push({
+            sentenceId: sentId,
+            sceneId: sc.id,
+            sceneTitle: sc._title,
+            plain: s.plain || '',
+            pinyin: sPy,
+            pinyinHtml: sPyHtml,
+            hint: s.hint || '',
+            createdAt: ts
+          });
+        });
+      });
+    });
+
+    const out = [];
+    map.forEach(function(ce) {
+      if (!ce.words.length && !ce.hasUserMeta) return;
+      const py = (ce.customPinyin || '').trim() || ce._wordSyl || (hasOwn(pinyinDict, ce.char) ? String(pinyinDict[ce.char] || '') : '');
+      ce.pinyin = py;
+      ce.pinyinHtml = py ? colorPinyinSafe(py, null) : '';
+      ce.words.sort(function(a, b) {
+        const ra = STATUS_RANK[a.status] !== undefined ? STATUS_RANK[a.status] : 0;
+        const rb = STATUS_RANK[b.status] !== undefined ? STATUS_RANK[b.status] : 0;
+        return (ra - rb) || (b.encounterCount - a.encounterCount) || a.headword.localeCompare(b.headword);
+      });
+      ce.wordCount = ce.words.length;
+      ce.ambientSentences.sort(function(a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+      if (ce.ambientSentences.length > 30) ce.ambientSentences = ce.ambientSentences.slice(0, 30);
+      delete ce._wordSceneIds;
+      delete ce._wordSyl;
+      out.push(ce);
+    });
+
+    out.sort(function(a, b) { return (b.wordCount - a.wordCount) || a.char.localeCompare(b.char); });
+    if (includeArchived) _indexCache.charsAll = out;
+    else _indexCache.charsActive = out;
+    return out.slice();
   }
 
   // ===== DUPLICATE DETECTION & REVERSIBLE MERGE / UNMERGE =====
@@ -1121,59 +1675,144 @@
     return String(w || '').replace(/[\s.,!?;:，。！？；：、"'“”‘’·•\-—_（）()\[\]【】]/g, '').toLowerCase();
   }
 
+  function isDuplicateDismissed(a, b, metaOpt) {
+    const key = canonicalDupPairKey(a, b);
+    if (!key) return false;
+    const meta = metaOpt || loadMeta();
+    return Array.isArray(meta.dismissedDupPairs) && meta.dismissedDupPairs.indexOf(key) !== -1;
+  }
+
+  function dismissDuplicatePair(a, b) {
+    const key = canonicalDupPairKey(a, b);
+    if (!key) return false;
+    const meta = loadMeta();
+    const list = sanitizeDismissedDupPairs(meta.dismissedDupPairs);
+    if (list.indexOf(key) === -1) {
+      if (list.length >= 500) list.shift();
+      list.push(key);
+      meta.dismissedDupPairs = list;
+      meta.activity.unshift({ text: 'Dismissed duplicate pair "' + key.replace('|', ' / ') + '"', ts: Date.now() });
+      meta.activity = meta.activity.slice(0, 20);
+      return saveMeta(meta);
+    }
+    return true;
+  }
+
+  function undismissDuplicatePair(a, b) {
+    const key = canonicalDupPairKey(a, b);
+    if (!key) return false;
+    const meta = loadMeta();
+    const before = (meta.dismissedDupPairs || []).length;
+    meta.dismissedDupPairs = sanitizeDismissedDupPairs((meta.dismissedDupPairs || []).filter(function(k) { return k !== key; }));
+    if (meta.dismissedDupPairs.length !== before) return saveMeta(meta);
+    return true;
+  }
+
+  function pushBucket(map, key, idx) {
+    if (!key) return;
+    let arr = map.get(key);
+    if (!arr) { arr = []; map.set(key, arr); }
+    arr.push(idx);
+  }
+
   function detectWordDuplicates(wordsList) {
     const list = Array.isArray(wordsList) ? wordsList : getWordsIndex();
+    const meta = loadMeta();
+    const dismissed = new Set(Array.isArray(meta.dismissedDupPairs) ? meta.dismissedDupPairs : []);
     const byWord = new Map();
     const pairs = [];
-    const addCandidate = (w1, w2, reason) => {
+    const seenPairs = new Set();
+    const MAX_BUCKET = 40;
+
+    function addCandidate(idxA, idxB, reason, kind) {
+      if (idxA === idxB) return;
+      const w1 = list[idxA].headword;
+      const w2 = list[idxB].headword;
+      const key = canonicalDupPairKey(w1, w2);
+      if (!key || dismissed.has(key) || seenPairs.has(key)) return;
+      seenPairs.add(key);
+      const effKind = kind || 'typo';
       if (!byWord.has(w1)) byWord.set(w1, []);
       if (!byWord.has(w2)) byWord.set(w2, []);
-      if (!byWord.get(w1).some(x => x.word === w2)) byWord.get(w1).push({ word: w2, reason });
-      if (!byWord.get(w2).some(x => x.word === w1)) byWord.get(w2).push({ word: w1, reason });
-      pairs.push({ a: w1, b: w2, reason });
-    };
+      byWord.get(w1).push({ word: w2, reason: reason, kind: effKind });
+      byWord.get(w2).push({ word: w1, reason: reason, kind: effKind });
+      pairs.push({ a: w1, b: w2, reason: reason, kind: effKind });
+    }
+
+    const keys = new Array(list.length);
+    const lens = new Array(list.length);
+    const byNorm = new Map();
+    const byErhua = new Map();
+    const byWildcard = new Map();
+    const byNumPy = new Map();
+    const byPlainPy = new Map();
 
     for (let i = 0; i < list.length; i++) {
-      for (let j = i + 1; j < list.length; j++) {
-        const A = list[i], B = list[j];
-        const aKey = normHanziKey(A.headword);
-        const bKey = normHanziKey(B.headword);
-        const aLen = Array.from(aKey).length;
-        const bLen = Array.from(bKey).length;
-        if (!aKey || !bKey) continue;
+      const A = list[i];
+      const aKey = normHanziKey(A.headword);
+      const aChars = Array.from(aKey);
+      const aLen = aChars.length;
+      keys[i] = aKey;
+      lens[i] = aLen;
+      if (!aKey) continue;
 
-        if (aKey === bKey) {
-          addCandidate(A.headword, B.headword, 'Same normalized text');
-          continue;
+      pushBucket(byNorm, aKey, i);
+      const noEr = aLen >= 2 ? aKey.replace(/儿$/, '') : aKey;
+      if (noEr && noEr.length >= 1) pushBucket(byErhua, noEr, i);
+
+      // 1-char substitution wildcard masks catch OCR typos (e.g. 着急 / 着及)
+      if (aLen >= 2 && aLen <= 6 && aChars.every(isHanziChar)) {
+        for (let k = 0; k < aLen; k++) {
+          const mask = aChars.slice(0, k).join('') + '*' + aChars.slice(k + 1).join('');
+          pushBucket(byWildcard, mask, i);
         }
-        const aNoEr = aLen >= 2 ? aKey.replace(/儿$/, '') : aKey;
-        const bNoEr = bLen >= 2 ? bKey.replace(/儿$/, '') : bKey;
-        if (aNoEr === bNoEr && aNoEr.length >= 1) {
-          addCandidate(A.headword, B.headword, 'Erhua variant');
-          continue;
+      }
+
+      const sylSpaced = (A.pinyinSearch && A.pinyinSearch.plainSpaced) ? A.pinyinSearch.plainSpaced : '';
+      const sylCount = sylSpaced ? sylSpaced.split(/\s+/).filter(Boolean).length : 0;
+      if (sylCount >= 2) {
+        if (A.pinyinSearch && A.pinyinSearch.numSpaced) pushBucket(byNumPy, A.pinyinSearch.numSpaced, i);
+        if (A.pinyinPlain) pushBucket(byPlainPy, A.pinyinPlain, i);
+      }
+    }
+
+    function connectBucketMap(bMap, reasonFn, kind) {
+      bMap.forEach(function(indices) {
+        if (indices.length < 2 || indices.length > MAX_BUCKET) return;
+        for (let i = 0; i < indices.length; i++) {
+          for (let j = i + 1; j < indices.length; j++) {
+            addCandidate(indices[i], indices[j], reasonFn(list[indices[i]], list[indices[j]]), kind);
+          }
         }
-        const sylCountA = (A.pinyinSearch && A.pinyinSearch.plainSpaced) ? A.pinyinSearch.plainSpaced.split(/\s+/).filter(Boolean).length : 0;
-        const sylCountB = (B.pinyinSearch && B.pinyinSearch.plainSpaced) ? B.pinyinSearch.plainSpaced.split(/\s+/).filter(Boolean).length : 0;
-        if (sylCountA >= 2 && sylCountA === sylCountB && A.pinyinPlain && A.pinyinPlain === B.pinyinPlain) {
-          addCandidate(A.headword, B.headword, 'Same Pinyin (' + A.pinyin + ')');
-          continue;
-        }
-        const minLen = Math.min(aLen, bLen);
-        if (minLen >= 2 && (aKey.includes(bKey) || bKey.includes(aKey))) {
-          addCandidate(A.headword, B.headword, 'Substring overlap');
-          continue;
-        }
-        if (minLen === 1 && (aKey.includes(bKey) || bKey.includes(aKey))) {
-          const scenesA = new Set((A.relatedScenes || []).map(s => s.id));
-          const sharedScene = (B.relatedScenes || []).some(s => scenesA.has(s.id));
-          const sameMeaning = A.meaning && B.meaning && A.meaning.toLowerCase() === B.meaning.toLowerCase();
-          if (sharedScene && sameMeaning) {
-            addCandidate(A.headword, B.headword, 'Shared scene & meaning');
+      });
+    }
+
+    // Priority order ensures strongest reason wins per unique pair
+    connectBucketMap(byNorm, function() { return 'Same normalized text'; }, 'typo');
+    connectBucketMap(byErhua, function() { return 'Erhua variant'; }, 'typo');
+    connectBucketMap(byWildcard, function() { return 'Likely typo / variant'; }, 'typo');
+    connectBucketMap(byNumPy, function(A) { return 'Homophone (' + (A.pinyin || '') + ')'; }, 'homophone');
+    connectBucketMap(byPlainPy, function(A) { return 'Same Pinyin (' + (A.pinyin || '') + ')'; }, 'homophone');
+
+    // Bounded substring containment lookup via byNorm hash map (O(N * L^2))
+    for (let i = 0; i < list.length; i++) {
+      const aKey = keys[i];
+      const aLen = lens[i];
+      if (aLen < 3 || aLen > 10) continue;
+      const aChars = Array.from(aKey);
+      for (let start = 0; start < aLen; start++) {
+        for (let subLen = 2; subLen < aLen && start + subLen <= aLen; subLen++) {
+          const sub = aChars.slice(start, start + subLen).join('');
+          const hits = byNorm.get(sub);
+          if (!hits || hits.length > MAX_BUCKET) continue;
+          for (let h = 0; h < hits.length; h++) {
+            addCandidate(i, hits[h], 'Substring overlap', 'typo');
           }
         }
       }
     }
-    return { byWord, pairs };
+
+    return { byWord: byWord, pairs: pairs };
   }
 
   function collectWordColIds(meta, headword, aliasMap) {
@@ -1213,7 +1852,72 @@
     return out;
   }
 
-  function mergeWords(targetRaw, sourceRaw) {
+  function stripClozeMarkersToPlain(ankiCloze) {
+    return String(ankiCloze || '').replace(/\{\{c[1-9][0-9]{0,2}::([^:}][^}]*)\}\}/g, function(_, body) {
+      const sep = body.indexOf('::');
+      return sep >= 0 ? body.slice(0, sep) : body;
+    });
+  }
+
+  function buildMarkupFromCloze(ankiCloze) {
+    let maskedHtml = '';
+    let revealHtml = '';
+    let widgetTeaser = '';
+    const re = /\{\{c([1-9][0-9]{0,2})::([^:}][^}]*)\}\}/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(ankiCloze)) !== null) {
+      if (m.index > last) {
+        const chunk = ankiCloze.slice(last, m.index);
+        maskedHtml += escHtmlSafe(chunk);
+        revealHtml += escHtmlSafe(chunk);
+        widgetTeaser += chunk;
+      }
+      const body = m[2];
+      const sep = body.indexOf('::');
+      const ans = sep >= 0 ? body.slice(0, sep) : body;
+      const hint = sep >= 0 ? body.slice(sep + 2) : '';
+      maskedHtml += '<span class="blank">' + (hint ? ('[ ' + escHtmlSafe(hint) + ' ]') : '[ ___ ]') + '</span>';
+      revealHtml += '<span class="cloze-mark">' + escHtmlSafe(ans) + '</span>';
+      widgetTeaser += ' ' + (hint ? ('[' + hint + ']') : '[ ___ ]') + ' ';
+      last = m.index + m[0].length;
+    }
+    if (last < ankiCloze.length) {
+      const tail = ankiCloze.slice(last);
+      maskedHtml += escHtmlSafe(tail);
+      revealHtml += escHtmlSafe(tail);
+      widgetTeaser += tail;
+    }
+    return { maskedHtml: maskedHtml, revealHtml: revealHtml, widgetTeaser: widgetTeaser.trim() };
+  }
+
+  function computeClozedSylSet(ankiCloze) {
+    const set = new Set();
+    const re = /\{\{c([1-9][0-9]{0,2})::([^:}][^}]*)\}\}/g;
+    let last = 0;
+    let syl = 0;
+    let m;
+    while ((m = re.exec(ankiCloze)) !== null) {
+      if (m.index > last) {
+        syl += Array.from(ankiCloze.slice(last, m.index)).filter(isHanziChar).length;
+      }
+      const body = m[2];
+      const sep = body.indexOf('::');
+      const ans = sep >= 0 ? body.slice(0, sep) : body;
+      const hzCount = Array.from(ans).filter(isHanziChar).length;
+      for (let k = 0; k < hzCount; k++) set.add(syl + k);
+      syl += hzCount;
+      last = m.index + m[0].length;
+    }
+    if (last < ankiCloze.length) {
+      syl += Array.from(ankiCloze.slice(last)).filter(isHanziChar).length;
+    }
+    return { totalHz: syl, clozedSylSet: set };
+  }
+
+  function mergeWords(targetRaw, sourceRaw, opts) {
+    opts = opts || {};
+    const rewriteScenes = !!opts.rewriteScenes;
     const meta = loadMeta();
     const aliasMap = buildAliasMap(meta.wordMeta);
     const target = resolveFromAliasMap(targetRaw, aliasMap);
@@ -1241,6 +1945,89 @@
     const sourceOwnMeta = sMeta.mergeBase ? cloneBaseMetaFields(sMeta.mergeBase.meta) : cloneBaseMetaFields(sMeta);
     const sourceOwnColIds = sMeta.mergeBase ? sMeta.mergeBase.collectionIds.slice() : sourceColIdsBefore.slice();
 
+    // Optional token-scoped cloze target rewrite (preserves card.id and sent.id for v1 GUIDs)
+    const rewrittenScenes = [];
+    let prevCards = null;
+    let cardsDirty = false;
+    if (rewriteScenes) {
+      const cards = loadCardsSafe();
+      prevCards = JSON.parse(JSON.stringify(cards));
+      const sourceForms = new Set([source].concat(sMeta.aliases || []));
+      const safeTarget = target.replace(/:{2,}/g, ':').replace(/[{}]/g, '');
+      const clozeRe = /\{\{c([1-9][0-9]{0,2})::([^:}][^}]*)\}\}/g;
+      for (let ci = 0; ci < cards.length; ci++) {
+        const c = cards[ci];
+        if (!c || !Array.isArray(c.sentences)) continue;
+        let cardTouched = false;
+        for (let si = 0; si < c.sentences.length; si++) {
+          const s = c.sentences[si];
+          if (!s || typeof s.ankiCloze !== 'string' || !s.ankiCloze) continue;
+          let sentMatched = false;
+          const nextCloze = s.ankiCloze.replace(clozeRe, function(full, ord, body) {
+            const sep = body.indexOf('::');
+            const ans = sep >= 0 ? body.slice(0, sep) : body;
+            const hint = sep >= 0 ? body.slice(sep + 2) : '';
+            if (sourceForms.has(ans.trim())) {
+              sentMatched = true;
+              return '{{c' + ord + '::' + safeTarget + (hint ? ('::' + hint) : '') + '}}';
+            }
+            return full;
+          });
+          if (!sentMatched) continue;
+          const origSnap = {
+            sceneId: c.id,
+            sentenceId: s.id || ('legacy-' + si),
+            plain: s.plain || '',
+            ankiCloze: s.ankiCloze || '',
+            targetWord: s.targetWord || '',
+            pinyin: s.pinyin || '',
+            pinyinHtml: s.pinyinHtml || '',
+            targetPinyinHtml: s.targetPinyinHtml || '',
+            maskedHtml: s.maskedHtml || '',
+            revealHtml: s.revealHtml || '',
+            widgetTeaser: s.widgetTeaser || '',
+            sceneUpdatedAt: (isSafeKey(c.id) && hasOwn(meta.sceneMeta, c.id) && Number.isFinite(meta.sceneMeta[c.id].updatedAt))
+              ? meta.sceneMeta[c.id].updatedAt
+              : (c.createdAt || 0),
+            postAnkiCloze: nextCloze
+          };
+          const nextPlain = stripClozeMarkersToPlain(nextCloze);
+          const nextToks = extractSentenceWords(s).map(function(tok) { return sourceForms.has(tok) ? target : tok; });
+          const uniqToks = [];
+          nextToks.forEach(function(tok) { if (tok && uniqToks.indexOf(tok) === -1) uniqToks.push(tok); });
+          const nextPy = autoPinyinSafe(nextPlain);
+          const sylInfo = computeClozedSylSet(nextCloze);
+          const pyWords = nextPy ? nextPy.trim().split(/\s+/).filter(Boolean) : [];
+          const useSylSet = pyWords.length === sylInfo.totalHz ? sylInfo.clozedSylSet : null;
+          const markup = buildMarkupFromCloze(nextCloze);
+          const targetPy = uniqToks.length ? autoPinyinSafe(uniqToks.join(' ')) : '';
+
+          s.ankiCloze = nextCloze;
+          s.plain = nextPlain;
+          s.targetWord = uniqToks.join(' ');
+          s.pinyin = nextPy;
+          s.pinyinHtml = colorPinyinSafe(nextPy, useSylSet);
+          s.targetPinyinHtml = targetPy ? colorPinyinSafe(targetPy, null) : '';
+          s.maskedHtml = markup.maskedHtml;
+          s.revealHtml = markup.revealHtml;
+          s.widgetTeaser = markup.widgetTeaser;
+          rewrittenScenes.push(origSnap);
+          cardTouched = true;
+        }
+        if (cardTouched) {
+          c.exported = false;
+          if (isSafeKey(c.id)) {
+            const curSm = hasOwn(meta.sceneMeta, c.id) ? meta.sceneMeta[c.id] : { title: (c.meaning || '').trim(), notes: '', archived: false, localOnly: false, updatedAt: 0, lastExportedAt: 0 };
+            meta.sceneMeta[c.id] = Object.assign({}, curSm, { updatedAt: now });
+          }
+          cardsDirty = true;
+        }
+      }
+      if (cardsDirty) {
+        if (!saveCardsSafe(cards)) return { ok: false, error: 'Could not rewrite matching scenes.' };
+      }
+    }
+
     // Move source (and any alias resolving to source) in collections over to target without duplicating target
     meta.collections.forEach(function(col) {
       const hasSource = col.items.some(function(it) {
@@ -1260,11 +2047,16 @@
     });
 
     // Snapshot source's own baseline (never flattened with transitive aliases)
-    tMeta.mergedSnapshots[source] = {
+    const snapEntry = {
       meta: sourceOwnMeta,
       collectionIds: sourceOwnColIds,
       mergedAt: now
     };
+    if (rewrittenScenes.length > 0) {
+      snapEntry.rewrittenScenes = rewrittenScenes;
+      snapEntry.rewrittenAt = now;
+    }
+    tMeta.mergedSnapshots[source] = snapEntry;
 
     // Preserve any existing transitive snapshots from source verbatim
     Object.keys(sMeta.mergedSnapshots || {}).forEach(function(k) {
@@ -1290,10 +2082,13 @@
     meta.wordMeta[target] = tMeta;
     delete meta.wordMeta[source];
     breakAliasCycles(meta.wordMeta);
-    meta.activity.unshift({ text: 'Merged "' + source + '" into "' + target + '"', ts: now });
+    meta.activity.unshift({ text: 'Merged "' + source + '" into "' + target + '"' + (rewrittenScenes.length ? (' (' + rewrittenScenes.length + ' line(s) rewritten)') : ''), ts: now });
     meta.activity = meta.activity.slice(0, 20);
-    if (!saveMeta(meta)) return { ok: false, error: 'Could not save merge.' };
-    return { ok: true, target: target, merged: source };
+    if (!saveMeta(meta)) {
+      if (cardsDirty && prevCards) saveCardsSafe(prevCards);
+      return { ok: false, error: 'Could not save merge.' };
+    }
+    return { ok: true, target: target, merged: source, rewrittenCount: rewrittenScenes.length };
   }
 
   function unmergeWord(targetRaw, aliasRaw) {
@@ -1312,6 +2107,44 @@
     const snap = hasOwn(tMeta.mergedSnapshots, alias) ? tMeta.mergedSnapshots[alias] : null;
     delete tMeta.mergedSnapshots[alias];
     tMeta.updatedAt = now;
+
+    // Restore rewritten scenes with conflict detection
+    let restoredCount = 0;
+    let conflictCount = 0;
+    if (snap && Array.isArray(snap.rewrittenScenes) && snap.rewrittenScenes.length > 0) {
+      const cards = loadCardsSafe();
+      let cardsChanged = false;
+      const rwAt = Number(snap.rewrittenAt || snap.mergedAt || 0);
+      snap.rewrittenScenes.forEach(function(entry) {
+        const c = cards.find(function(x) { return x && x.id === entry.sceneId; });
+        const s = (c && Array.isArray(c.sentences))
+          ? c.sentences.find(function(x) { return x && x.id === entry.sentenceId; })
+          : null;
+        const smUpdated = (c && isSafeKey(c.id) && hasOwn(meta.sceneMeta, c.id)) ? Number(meta.sceneMeta[c.id].updatedAt || 0) : 0;
+        if (!c || !s || s.ankiCloze !== entry.postAnkiCloze || (rwAt > 0 && smUpdated > rwAt)) {
+          conflictCount++;
+          return;
+        }
+        s.plain = entry.plain;
+        s.ankiCloze = entry.ankiCloze;
+        s.targetWord = entry.targetWord;
+        s.pinyin = entry.pinyin;
+        s.pinyinHtml = entry.pinyinHtml;
+        s.targetPinyinHtml = entry.targetPinyinHtml;
+        s.maskedHtml = entry.maskedHtml;
+        s.revealHtml = entry.revealHtml;
+        s.widgetTeaser = entry.widgetTeaser;
+        c.exported = false;
+        if (isSafeKey(c.id) && hasOwn(meta.sceneMeta, c.id)) {
+          meta.sceneMeta[c.id].updatedAt = now;
+        }
+        restoredCount++;
+        cardsChanged = true;
+      });
+      if (cardsChanged) {
+        if (!saveCardsSafe(cards)) return { ok: false, error: 'Could not restore rewritten scenes.' };
+      }
+    }
 
     // Restore alias metadata & collection memberships
     if (snap && snap.meta) {
@@ -1378,7 +2211,7 @@
     meta.activity.unshift({ text: 'Unmerged "' + alias + '" from "' + target + '"', ts: now });
     meta.activity = meta.activity.slice(0, 20);
     if (!saveMeta(meta)) return { ok: false, error: 'Could not save unmerge.' };
-    return { ok: true, target: target, unmerged: alias };
+    return { ok: true, target: target, unmerged: alias, restoredCount: restoredCount, conflictCount: conflictCount };
   }
 
   // ===== COLLECTIONS (SHARED FOUNDATION) =====
@@ -1539,7 +2372,8 @@
             notes: typeof sm.notes === 'string' ? sm.notes.slice(0, 100000) : '',
             archived: sm.archived === true,
             localOnly: sm.localOnly === true,
-            updatedAt: Number.isFinite(sm.updatedAt) ? sm.updatedAt : Date.now()
+            updatedAt: Number.isFinite(sm.updatedAt) ? sm.updatedAt : Date.now(),
+            lastExportedAt: Number.isFinite(sm.lastExportedAt) ? sm.lastExportedAt : 0
           };
         }
       });
@@ -1552,6 +2386,34 @@
           meta.wordMeta[cleanHw] = normalizeWordMetaEntry(cleanHw, incoming.wordMeta[hw]);
         }
       });
+    }
+    if (isPlainObject(incoming.charMeta)) {
+      if (!isPlainObject(meta.charMeta)) meta.charMeta = {};
+      Object.keys(incoming.charMeta).forEach(function(rawCh) {
+        const ch = String(rawCh || '').trim();
+        if (!isHanziChar(ch) || !isSafeKey(ch)) return;
+        if (!hasOwn(meta.charMeta, ch)) {
+          meta.charMeta[ch] = normalizeCharMetaEntry(ch, incoming.charMeta[rawCh]);
+        }
+      });
+    }
+    if (isPlainObject(incoming.hmmCast)) {
+      const curCast = normalizeHmmCast(meta.hmmCast);
+      const incCast = normalizeHmmCast(incoming.hmmCast);
+      ['initials', 'finals', 'tones'].forEach(function(sec) {
+        Object.keys(incCast[sec]).forEach(function(k) {
+          if (!hasOwn(curCast[sec], k)) curCast[sec][k] = incCast[sec][k];
+        });
+      });
+      Object.keys(incCast.props).forEach(function(k) {
+        if (!hasOwn(curCast.props, k)) curCast.props[k] = incCast.props[k];
+      });
+      meta.hmmCast = curCast;
+    }
+    if (Array.isArray(incoming.dismissedDupPairs)) {
+      meta.dismissedDupPairs = sanitizeDismissedDupPairs(
+        (meta.dismissedDupPairs || []).concat(incoming.dismissedDupPairs)
+      );
     }
     breakAliasCycles(meta.wordMeta);
     if (Array.isArray(incoming.collections)) {
@@ -1805,6 +2667,250 @@
     return !!(collectMineDraft(true));
   }
 
+  // ===== LEXICON -> ANKI SYNC & EXPORT PREFLIGHT =====
+  function formatCharHmmCue(ch, cm) {
+    if (!cm) return '';
+    const hmm = isPlainObject(cm.hmm) ? cm.hmm : {};
+    const parts = [];
+    if (cm.keyword && cm.keyword.trim()) parts.push(cm.keyword.trim());
+    if (hmm.actor && hmm.actor.trim()) parts.push(hmm.actor.trim());
+    if (hmm.set && hmm.set.trim()) parts.push(hmm.set.trim());
+    if (hmm.room && hmm.room.trim()) parts.push(hmm.room.trim());
+    if (Array.isArray(hmm.props) && hmm.props.length) parts.push(hmm.props.join(', '));
+    const head = parts.join(' · ');
+    const scene = (hmm.scene && hmm.scene.trim()) ? hmm.scene.trim() : '';
+    if (!head && !scene) return '';
+    if (head && scene) return ch + ': ' + head + ' — ' + scene;
+    return ch + ': ' + (head || scene);
+  }
+
+  function getLexiconDriftForWord(rawWord) {
+    const meta = loadMeta();
+    const aliasMap = buildAliasMap(meta.wordMeta);
+    const hw = resolveFromAliasMap(rawWord, aliasMap);
+    if (!isSafeKey(hw)) return { headword: '', dirtySceneIds: [], count: 0 };
+    const wm = normalizeWordMetaEntry(hw, hasOwn(meta.wordMeta, hw) ? meta.wordMeta[hw] : null);
+    let latestLexTs = Number(wm.lexiconUpdatedAt || 0);
+    const chars = Array.from(new Set(Array.from(hw).filter(isHanziChar)));
+    chars.forEach(function(ch) {
+      if (hasOwn(meta.charMeta, ch)) {
+        const cts = Number(meta.charMeta[ch].lexiconUpdatedAt || 0);
+        if (cts > latestLexTs) latestLexTs = cts;
+      }
+    });
+    if (latestLexTs <= 0) return { headword: hw, dirtySceneIds: [], count: 0 };
+
+    const dirtySceneIds = [];
+    const scenes = getScenes();
+    scenes.forEach(function(sc) {
+      if (sc._archived || sc._localOnly || !sc.exported) return;
+      const hasWord = (sc.sentences || []).some(function(s) {
+        return extractSentenceWords(s).some(function(tok) {
+          return resolveFromAliasMap(tok, aliasMap) === hw;
+        });
+      });
+      if (!hasWord) return;
+      const lastExp = Number(sc._lastExportedAt || 0);
+      if (latestLexTs > lastExp) dirtySceneIds.push(sc.id);
+    });
+    return { headword: hw, dirtySceneIds: dirtySceneIds, count: dirtySceneIds.length };
+  }
+
+  function queueLexiconReExport(sceneIds) {
+    const idSet = toStringSet(sceneIds);
+    if (!idSet.size) return 0;
+    const cards = loadCardsSafe();
+    let count = 0;
+    cards.forEach(function(c) {
+      if (c && idSet.has(c.id) && c.exported) {
+        c.exported = false;
+        count++;
+      }
+    });
+    if (count > 0) {
+      if (!saveCardsSafe(cards)) return 0;
+      recordActivity('Queued ' + count + ' scene(s) for Anki re-export');
+    }
+    return count;
+  }
+
+  function parseClozeChunks(ankiCloze) {
+    const chunks = [];
+    const re = /\{\{c([1-9][0-9]{0,2})::([^:}][^}]*)\}\}/g;
+    let last = 0;
+    let syl = 0;
+    let m;
+    const clozedSylSet = new Set();
+    while ((m = re.exec(ankiCloze)) !== null) {
+      if (m.index > last) {
+        syl += Array.from(ankiCloze.slice(last, m.index)).filter(isHanziChar).length;
+      }
+      const body = m[2];
+      const sep = body.indexOf('::');
+      const ans = (sep >= 0 ? body.slice(0, sep) : body).trim();
+      const hzCount = Array.from(ans).filter(isHanziChar).length;
+      if (hzCount > 0) {
+        chunks.push({ ans: ans, start: syl, count: hzCount });
+        for (let k = 0; k < hzCount; k++) clozedSylSet.add(syl + k);
+        syl += hzCount;
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < ankiCloze.length) {
+      syl += Array.from(ankiCloze.slice(last)).filter(isHanziChar).length;
+    }
+    return { totalHz: syl, chunks: chunks, clozedSylSet: clozedSylSet };
+  }
+
+  function enrichCardsForAnkiExport(cards, opts) {
+    opts = opts || {};
+    const cloned = JSON.parse(JSON.stringify(Array.isArray(cards) ? cards : []));
+    if (opts.syncLexicon === false) return cloned;
+
+    const meta = loadMeta();
+    const aliasMap = buildAliasMap(meta.wordMeta);
+
+    cloned.forEach(function(c) {
+      if (!c || !Array.isArray(c.sentences)) return;
+      const sceneTargetChars = new Set();
+      c.sentences.forEach(function(s) {
+        if (!s) return;
+        const tWords = extractSentenceWords(s);
+        let fallbackMeaning = '';
+        let firstCustomTargetPy = '';
+        tWords.forEach(function(tok) {
+          Array.from(tok).filter(isHanziChar).forEach(function(ch) { sceneTargetChars.add(ch); });
+          const hw = resolveFromAliasMap(tok, aliasMap);
+          if (isSafeKey(hw) && hasOwn(meta.wordMeta, hw)) {
+            const wm = meta.wordMeta[hw];
+            if (!fallbackMeaning && wm.meaning && wm.meaning.trim()) fallbackMeaning = wm.meaning.trim();
+            if (!firstCustomTargetPy && wm.pinyin && wm.pinyin.trim()) firstCustomTargetPy = wm.pinyin.trim();
+          }
+        });
+        if (!(s.hint && s.hint.trim()) && fallbackMeaning) {
+          s.hint = fallbackMeaning;
+        }
+        // Splice wordMeta.pinyin onto exact cloze chunk Hanzi syllable span (SAFE_TAG-compliant)
+        const clozeStr = String(s.ankiCloze || '');
+        if (clozeStr) {
+          const info = parseClozeChunks(clozeStr);
+          const pySyls = String(s.pinyin || autoPinyinSafe(s.plain || '')).trim().split(/\s+/).filter(Boolean);
+          let spliced = false;
+          if (info.totalHz > 0 && pySyls.length === info.totalHz) {
+            info.chunks.forEach(function(chk) {
+              const hw = resolveFromAliasMap(chk.ans, aliasMap);
+              if (!isSafeKey(hw) || !hasOwn(meta.wordMeta, hw)) return;
+              const customPy = String(meta.wordMeta[hw].pinyin || '').trim();
+              if (!customPy) return;
+              const cSyls = customPy.split(/\s+/).filter(Boolean);
+              if (cSyls.length === chk.count) {
+                for (let k = 0; k < cSyls.length; k++) pySyls[chk.start + k] = cSyls[k];
+                spliced = true;
+              }
+            });
+          }
+          if (spliced) {
+            s.pinyin = pySyls.join(' ');
+            s.pinyinHtml = colorPinyinSafe(s.pinyin, info.clozedSylSet);
+            const targetSyls = Array.from(info.clozedSylSet).sort(function(a, b) { return a - b; }).map(function(idx) { return pySyls[idx]; }).join(' ');
+            if (targetSyls) s.targetPinyinHtml = colorPinyinSafe(targetSyls, null);
+          } else if (firstCustomTargetPy) {
+            s.targetPinyinHtml = colorPinyinSafe(firstCustomTargetPy, null);
+          }
+        }
+      });
+
+      // Append synthesized charMeta HMM cues non-destructively to cloned card.hmm
+      const existingHmm = String(c.hmm || '').trim();
+      const additions = [];
+      sceneTargetChars.forEach(function(ch) {
+        if (!isSafeKey(ch) || !hasOwn(meta.charMeta, ch)) return;
+        const cue = formatCharHmmCue(ch, meta.charMeta[ch]);
+        if (cue && existingHmm.indexOf(cue) === -1) additions.push(cue);
+      });
+      if (additions.length) {
+        c.hmm = existingHmm ? (existingHmm + ' | ' + additions.join(' | ')) : additions.join(' | ');
+      }
+    });
+
+    return cloned;
+  }
+
+  function extractClozeOrdinals(text) {
+    const out = [];
+    const seen = new Set();
+    if (!text || typeof text !== 'string') return out;
+    const re = /\{\{c([1-9][0-9]{0,2})::([^:}][^}]*)\}\}/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const body = m[2];
+      const sep = body.indexOf('::');
+      const ans = (sep >= 0 ? body.slice(0, sep) : body).trim();
+      if (!ans) continue;
+      const ord = parseInt(m[1], 10) - 1;
+      if (!seen.has(ord)) {
+        seen.add(ord);
+        out.push(ord);
+      }
+    }
+    return out.sort(function(a, b) { return a - b; });
+  }
+
+  function validateExportCards(cards, mode, payloadByteLen) {
+    const MAX_PAYLOAD_BYTES = 33554432;
+    const list = Array.isArray(cards) ? cards : [];
+    const effMode = mode === 'dynamic' ? 'dynamic' : 'separate';
+    const sizeError = Number(payloadByteLen || 0) > MAX_PAYLOAD_BYTES
+      ? 'Export package exceeds the 32 MB limit. Export fewer scenes at a time.'
+      : '';
+    const validCards = [];
+    const invalidSceneSet = new Set();
+    const issues = [];
+
+    list.forEach(function(c, idx) {
+      if (!c || !isValidSceneId(c.id)) {
+        issues.push({ sceneId: (c && c.id) ? String(c.id) : '', title: 'Scene #' + (idx + 1), reason: 'Invalid scene ID' });
+        return;
+      }
+      const title = (c._title || c.meaning || '').trim() || ('Scene ' + c.id);
+      if (!Array.isArray(c.sentences) || !c.sentences.length) {
+        invalidSceneSet.add(c.id);
+        issues.push({ sceneId: c.id, title: title, reason: 'No sentences in scene' });
+        return;
+      }
+      let badReason = '';
+      for (let i = 0; i < c.sentences.length; i++) {
+        const s = c.sentences[i];
+        if (!s || typeof s.plain !== 'string' || !s.plain.trim()) {
+          badReason = 'Line ' + (i + 1) + ' is empty';
+          break;
+        }
+        if (typeof s.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(s.id)) {
+          badReason = 'Line ' + (i + 1) + ' has an invalid ID';
+          break;
+        }
+        if (effMode !== 'dynamic' && extractClozeOrdinals(s.ankiCloze || '').length === 0) {
+          badReason = 'Line ' + (i + 1) + ' is missing a valid cloze blank';
+          break;
+        }
+      }
+      if (badReason) {
+        invalidSceneSet.add(c.id);
+        issues.push({ sceneId: c.id, title: title, reason: badReason });
+      } else {
+        validCards.push(c);
+      }
+    });
+
+    return {
+      ok: !sizeError && issues.length === 0,
+      validCards: validCards,
+      invalidSceneIds: Array.from(invalidSceneSet),
+      issues: issues,
+      sizeError: sizeError
+    };
+  }
+
   const DM2 = {
     META_KEY,
     META_CORRUPT_BACKUP_KEY,
@@ -1812,6 +2918,7 @@
     SCHEMA_VERSION,
     WORD_STATUSES,
     WORD_STATUS_LABELS,
+    isHanziChar,
     escAttr,
     fmtDate,
     fmtDateFull,
@@ -1819,6 +2926,7 @@
     matchesPinyinQuery,
     loadMeta,
     saveMeta,
+    notifyCardsChanged: invalidateIndexCache,
     consumeCorruptMetaWarning,
     get lastCorruptBackup() { return _lastCorruptBackup; },
     get lastDraftError() { return _lastDraftError; },
@@ -1841,8 +2949,15 @@
     getWordMeta,
     setWordMeta,
     deleteWordMeta,
+    getCharMeta,
+    setCharMeta,
     getWordsIndex,
+    getCharIndex,
+    getLexiconPhraseMap,
     detectWordDuplicates,
+    isDuplicateDismissed,
+    dismissDuplicatePair,
+    undismissDuplicatePair,
     mergeWords,
     unmergeWord,
     getCollections,
@@ -1853,6 +2968,11 @@
     toggleCollectionItem,
     toggleCollectionItemResult,
     removeCollectionItem,
+    getLexiconDriftForWord,
+    queueLexiconReExport,
+    enrichCardsForAnkiExport,
+    extractClozeOrdinals,
+    validateExportCards,
     exportMeta,
     importMeta,
     saveMineDraft,

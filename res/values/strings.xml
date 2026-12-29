@@ -3,4 +3,5 @@
     <string name="app_name">DragonMine v2</string>
     <string name="widget_4x2_name">DragonMine v2 Recall (4x2)</string>
     <string name="widget_4x1_name">DragonMine v2 Bar (4x1)</string>
+    <string name="process_text_label">Mine in DragonMine</string>
 </resources>

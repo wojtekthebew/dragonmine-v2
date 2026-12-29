@@ -510,6 +510,10 @@ public class ApkgBuilder {
         if (text == null || text.isEmpty()) return ords;
         Matcher m = CLOZE_PATTERN.matcher(text);
         while (m.find()) {
+            String body = m.group(2);
+            int sep = body.indexOf("::");
+            String ans = (sep >= 0 ? body.substring(0, sep) : body).trim();
+            if (ans.isEmpty()) continue;
             ords.add(Integer.parseInt(m.group(1)) - 1);
         }
         return ords;
@@ -702,7 +706,7 @@ public class ApkgBuilder {
         cTmpl.put("name", "Cloze");
         cTmpl.put("ord", 0);
         cTmpl.put("qfmt", "<div class='sentence'>{{cloze:Text}}</div><div class='scene-img'>{{Image}}</div>");
-        cTmpl.put("afmt", "<div class='sentence'>{{cloze:Text}}</div><hr id='answer'>{{#TargetWord}}<div class='spotlight'>{{TargetWord}} <a class='pleco' href='plecoapi://x-callback-url/s?q={{text:TargetWord}}'>&#x1F50D; Pleco</a></div>{{/TargetWord}}<div class='pinyin'>{{Pinyin}}</div><div id='dm-mean' class='meaning'>{{Meaning}}</div>{{#HMM}}<div class='hmm'>&#x1F3AC; {{HMM}}</div>{{/HMM}}<div class='scene-img'>{{BackImage}}</div>{{#BackContext}}{{BackContext}}{{/BackContext}}{{#WordTTS}}<div class='tts-word'>Word: {{tts zh_CN:WordTTS}}</div>{{/WordTTS}}{{#TTS}}<div class='tts'>Line: {{tts zh_CN:TTS}}</div>{{/TTS}}");
+        cTmpl.put("afmt", "<div class='sentence'>{{cloze:Text}}</div><hr id='answer'>{{#TargetWord}}<div class='spotlight'><span id='dm-tw'>{{TargetWord}}</span> <a id='dm-pleco' class='pleco' href='#'>&#x1F50D; Pleco</a></div><script>(function(){try{var el=document.getElementById('dm-tw');var tw=(el&&el.textContent?el.textContent:'').trim();var a=document.getElementById('dm-pleco');if(a&&tw){a.href='plecoapi://x-callback-url/s?q='+encodeURIComponent(tw.split(/\\s+/)[0]);}}catch(e){}})();</script>{{/TargetWord}}<div class='pinyin'>{{Pinyin}}</div><div id='dm-mean' class='meaning'>{{Meaning}}</div>{{#HMM}}<div class='hmm'>&#x1F3AC; {{HMM}}</div>{{/HMM}}<div class='scene-img'>{{BackImage}}</div>{{#BackContext}}{{BackContext}}{{/BackContext}}{{#WordTTS}}<div class='tts-word'>Word: {{tts zh_CN:WordTTS}}</div>{{/WordTTS}}{{#TTS}}<div class='tts'>Line: {{tts zh_CN:TTS}}</div>{{/TTS}}");
         cTmpl.put("bqfmt", "");
         cTmpl.put("bafmt", "");
         cTmpl.put("did", JSONObject.NULL);

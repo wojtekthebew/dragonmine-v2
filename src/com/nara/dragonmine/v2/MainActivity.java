@@ -3,6 +3,7 @@ package com.nara.dragonmine.v2;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -60,6 +61,7 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private TextToSpeech tts;
+    private ClipboardManager clipboardManager;
     private volatile boolean ttsReady = false;
     private ValueCallback<Uri[]> filePathCallback;
 
@@ -75,6 +77,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        clipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         webView = new WebView(this);
         setContentView(webView);
 
@@ -157,22 +160,7 @@ public class MainActivity extends Activity {
                         if (uri.isHierarchical()
                             && "x-callback-url".equalsIgnoreCase(uri.getHost())
                             && "/s".equals(uri.getPath())) {
-                            String q = uri.getQueryParameter("q");
-                            if (q != null && !q.isEmpty() && !q.trim().isEmpty() && q.length() <= 200) {
-                                Uri safeUri = new Uri.Builder()
-                                    .scheme("plecoapi")
-                                    .authority("x-callback-url")
-                                    .path("/s")
-                                    .appendQueryParameter("q", q)
-                                    .build();
-                                try {
-                                    startActivity(new Intent(Intent.ACTION_VIEW, safeUri));
-                                } catch (ActivityNotFoundException e) {
-                                    Toast.makeText(MainActivity.this, "Pleco is not installed", Toast.LENGTH_SHORT).show();
-                                } catch (SecurityException e) {
-                                    Toast.makeText(MainActivity.this, "Unable to open Pleco", Toast.LENGTH_SHORT).show();
-                                }
-                            }
+                            openPlecoQuery(uri.getQueryParameter("q"));
                         }
                         return true;
                     }
@@ -287,6 +275,31 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void openPlecoQuery(final String rawQuery) {
+        if (rawQuery == null) return;
+        final String q = rawQuery.trim();
+        if (q.isEmpty() || q.length() > 200) return;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed()) return;
+                Uri safeUri = new Uri.Builder()
+                    .scheme("plecoapi")
+                    .authority("x-callback-url")
+                    .path("/s")
+                    .appendQueryParameter("q", q)
+                    .build();
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, safeUri));
+                } catch (ActivityNotFoundException e) {
+                    Toast.makeText(MainActivity.this, "Pleco is not installed", Toast.LENGTH_SHORT).show();
+                } catch (SecurityException e) {
+                    Toast.makeText(MainActivity.this, "Unable to open Pleco", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+    }
+
     private void handleIntent(Intent intent) {
         if (intent == null) return;
         String tab = intent.getStringExtra("open_tab");
@@ -310,6 +323,14 @@ public class MainActivity extends Activity {
                 Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
                 if (uri != null && "content".equals(uri.getScheme())) {
                     newSharedImage = readCompressedDataUrl(uri);
+                }
+            }
+        } else if (Intent.ACTION_PROCESS_TEXT.equals(action)) {
+            CharSequence cs = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
+            if (cs != null) {
+                String txt = cs.toString().trim();
+                if (!txt.isEmpty()) {
+                    newSharedText = txt.substring(0, Math.min(5000, txt.length()));
                 }
             }
         }
@@ -574,12 +595,53 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void openPleco(String query) {
+            if (migrationPage || query == null) return;
+            openPlecoQuery(query);
+        }
+
+        @JavascriptInterface
+        public boolean copyText(String text) {
+            if (migrationPage || text == null || text.length() > 8000 || clipboardManager == null) return false;
+            try {
+                clipboardManager.setPrimaryClip(ClipData.newPlainText("DragonMine", text));
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String readClipboardText() {
+            if (migrationPage || clipboardManager == null) return "";
+            try {
+                ClipData clip = clipboardManager.getPrimaryClip();
+                if (clip == null || clip.getItemCount() == 0) return "";
+                ClipData.Item item = clip.getItemAt(0);
+                if (item == null) return "";
+                CharSequence cs = item.coerceToText(MainActivity.this);
+                if (cs == null) return "";
+                String s = cs.toString();
+                return s.length() > 4000 ? s.substring(0, 4000) : s;
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
         public void speak(String text) {
+            speakWithRate(text, 1.0f);
+        }
+
+        @JavascriptInterface
+        public void speakWithRate(String text, float rate) {
             if (migrationPage || text == null || text.length() > 4000) return;
+            float safeRate = Float.isNaN(rate) ? 1.0f : Math.max(0.5f, Math.min(1.75f, rate));
             boolean spoke = false;
             if (!text.trim().isEmpty()) {
                 synchronized (ttsLock) {
                     if (tts != null && ttsReady) {
+                        tts.setSpeechRate(safeRate);
                         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dm_tts");
                         spoke = true;
                     }
@@ -594,6 +656,19 @@ public class MainActivity extends Activity {
                         }
                     }
                 });
+            }
+        }
+
+        @JavascriptInterface
+        public void stopSpeaking() {
+            if (migrationPage) return;
+            synchronized (ttsLock) {
+                if (tts != null) {
+                    try {
+                        tts.stop();
+                    } catch (Exception ignored) {
+                    }
+                }
             }
         }
 

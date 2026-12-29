@@ -21,9 +21,9 @@
 - `pinyin_dict.js` — offline Simplified Chinese phrase/character pinyin dictionary.
 - `ocr-helper.js` — offline Tesseract WASM wrapper exposing `window.runDragonOcr` (`subtitleOnly` preprocessing + clean-canvas passthrough).
 - `ocr/` — bundled `chi_sim.traineddata.gz`, `tesseract-core-lstm.wasm`, `tesseract-core-lstm.wasm.js`, `tesseract.min.js`, `worker.min.js`.
-- `v2-store.js` — shared data store (`dragonmine_meta_v2` `schemaVersion: 3`, corrupt-meta backup + `consumeCorruptMetaWarning()`, `dragonmine_draft_v2` recovery), Pinyin search normalizer (tone-marked, ASCII, `v`/`ü`, tone numbers), live word index, duplicate detection, reversible `mergeWords`/`unmergeWord`, and collections CRUD (`toggleCollectionItemResult(colId, type, rawId)`, sentence/scene pruning).
-- `v2-words.js` — Words ledger (`#tab-words`, 2-row sticky toolbar, no dim fade mask) and reading-first Word Detail (`#wordDetailOverlay`, tablet 2-col `.wd-layout`, `button.wd-context-main`, `.danger-zone` delete gate, distinct `.wd-chop--*`).
-- `v2-shell.js` — 5-section navigation shell (`home`, `scenes`, `words`, `sentences`, `collections`), unified `navStack` & `_handleAndroidBack()` (Carousel -> Shot Editor -> overlays -> Edit -> stack), Home `.home-grid`, Scenes sticky toolbar + `88px` horizontal ledger rows, reading-first Scene Detail (`Ctx:` + `Front hint` metadata, `data-sd-*` actions, `.danger-zone`), Sentences sticky toolbar + `data-scene-id` matching, Collections deduped counts + `.col-custom-grid`, and Global Search parity.
+- `v2-store.js` — shared data store (`dragonmine_meta_v2` `schemaVersion: 4`: `sceneMeta.lastExportedAt`, `wordMeta.lexiconUpdatedAt`, `charMeta`, `hmmCast`, `dismissedDupPairs`, `rewrittenScenes` snapshots; corrupt-meta backup + `consumeCorruptMetaWarning()`, `dragonmine_draft_v2` recovery), `_storeRev` + raw-storage memoization on `getWordsIndex()`/`getCharIndex()`, segmented ambient encounters, O(N) hash-bucketed duplicate detection (`typo` vs `homophone` + `dismissDuplicatePair`), reversible `mergeWords(..., { rewriteScenes })`/`unmergeWord` with conflict detection, non-mutating `enrichCardsForAnkiExport()`, drift/re-export helpers, `extractClozeOrdinals()`/`validateExportCards()`, and collections CRUD (`toggleCollectionItemResult(colId, type, rawId)`, sentence/scene pruning).
+- `v2-words.js` — Words ledger (`#tab-words`, 2-row sticky toolbar, no dim fade mask), reading-first Word Detail (`#wordDetailOverlay`, Character Breakdown Strip, Lexicon→Anki drift banner + `Queue Re-Export`, segmented ambient sightings, `Paste Gloss` + `parseGlossText()`, `copyTextSafe()`, native `openPleco`, smart dup triage with `Not a dup` & opt-in scene-rewrite merge, `#wdPinyinIn` placeholder vs `value` + dirty draft preservation, `0.75×/1×` TTS toggle), and Character Studio (`openCharDetail`, Shared-Character Word Graph, keyword/pinyin/notes/HMM editor, ambient sightings).
+- `v2-shell.js` — 5-section navigation shell (`home`, `scenes`, `words`, `sentences`, `collections`), unified `navStack` (`tab`/`scene`/`word`/`char`) & `_handleAndroidBack()` (Carousel -> Shot Editor -> overlays -> Edit -> stack), Home `.home-grid`, Scenes sticky toolbar + `88px` horizontal ledger rows, reading-first Scene Detail (`Ctx:` + `Front hint` metadata, `0.75×/1×` TTS toggle, `data-sd-*` actions, `.danger-zone`), Sentences sticky toolbar + `data-scene-id` matching, Collections deduped counts + `.col-custom-grid`, Export preflight `data-preflight-fix` handoff, and Global Search parity.
 - `shot-editor.js` — screenshot crop, cover/blur/draw editor (`#101510` mask fill, `fitCanvas()` padding + `visualViewport` `0.44`/`0.58` ratio, zero-rect guard, no backing-store realloc on `pointermove`), `Btm strip`, clean-canvas OCR, undo stack.
 - `migrate.html` — one-shot `file://` → `https://appassets.local` localStorage bridge.
 
@@ -32,12 +32,15 @@
   - `android:allowBackup="false"`
   - `ReminderReceiver` `android:exported="false"`
   - `ApkgFileProvider` `android:authorities="com.nara.dragonmine.v2.files"`, `android:exported="false"`, `android:grantUriPermissions="true"`.
+  - `<queries>` declares `android.intent.action.TTS_SERVICE` and `ACTION_VIEW` (`android:scheme="plecoapi"`) for Android 11–15 package visibility.
+  - `ACTION_PROCESS_TEXT` (`text/plain`, label `"Mine in DragonMine"`) on `MainActivity` feeds selected text into Quick Mine without calling `setResult()`.
 - **`MainActivity.java`:**
   - Virtual HTTPS origin: `https://appassets.local/www/index.html` with `Content-Security-Policy` and `X-Content-Type-Options: nosniff`.
   - Keep `setAllowFileAccess(false)`, `setBlockNetworkLoads(true)`, `setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW)`, `setAllowFileAccessFromFileURLs(false)`, `setAllowUniversalAccessFromFileURLs(false)`.
   - `onPageFinished` calls `view.clearHistory()` on `APP_URL`, and `onBackPressed()` exits directly when `_handleAndroidBack()` returns `'0'` (no `webView.goBack()` into `migrate.html`).
   - One-shot migration flag `fileMigrated_v116` backed by private file `files/pending_migration.json` (with legacy `pendingMigrationJson` pref fallback).
   - Native backup `exportBackupJson` streams `media:` refs from disk and appends `:MISSING=<n>` to `OK:<filename>` when any image is absent.
+  - Bridge methods (guarded by `!migrationPage`): `openPleco(query)`, `copyText(text)`, `readClipboardText()` (user-tap, `<=4000` chars), `speakWithRate(text, rate)` (clamped `[0.5f, 1.75f]`, `ttsLock`; `speak()` resets `1.0f`), and `stopSpeaking()`.
   - Omit `@Override` above `shouldOverrideUrlLoading(WebView, WebResourceRequest)` for `android-23` SDK compatibility.
   - Asset path allowlist (`validAsset`) and `readAssetBase64` restricted to `ocr/` prefix.
   - `onActivityResult` supports multi-pick (`ClipData`, max `30`) and enforces `content://` scheme on every URI.
@@ -47,9 +50,9 @@
 ## 4. Anki `.apkg` Schema & Compatibility Invariants (`ApkgBuilder.java`)
 - **Fixed IDs:** `DECK_ID = 1734620001001L`, `MODEL_CLOZE_ID = 1734620002001L`, `MODEL_DYN_ID = 1734620003001L`.
 - **v1 GUID compatibility:** Deterministic UUIDv3 namespace stays `"com.nara.dragonmine/" + mode + "/" + cardId + "/" + sentId` (not `.v2`) so Anki updates match v1 exports.
-- **10-field `DragonMine Cloze` note type:** `Text`, `Image`, `Pinyin`, `Meaning`, `HMM`, `TTS`, `BackImage`, `TargetWord`, `WordTTS`, `BackContext`.
+- **10-field `DragonMine Cloze` note type:** `Text`, `Image`, `Pinyin`, `Meaning`, `HMM`, `TTS`, `BackImage`, `TargetWord`, `WordTTS`, `BackContext` (`cTmpl` `afmt` builds Pleco links via JS `encodeURIComponent` instead of single-quoted template interpolation).
 - **7-field `DragonMine Dynamic` note type:** `SentencesJson`, `Image`, `Meaning`, `HMM`, `TTS`, `BackImage`, `TargetWord`.
-- **Security & dedup:** `SafeMarkup` / `SAFE_TAG` markup normalization & sanitizer, SHA-256 media filenames (`dm_<sha256>.<ext>`), image dimension/MIME validation, atomic `.partial` → `.apkg` rename, 14-day `pruneExports`.
+- **Security & dedup:** `SafeMarkup` / `SAFE_TAG` markup normalization & sanitizer, trimmed non-empty cloze answer validation in `clozeOrdinals()`, SHA-256 media filenames (`dm_<sha256>.<ext>`), image dimension/MIME validation, atomic `.partial` → `.apkg` rename, 14-day `pruneExports`.
 - **`notes` table:** `guid text not null unique`.
 
 ## 5. Verification & Release Commands
