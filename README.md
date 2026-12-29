@@ -10,6 +10,8 @@ Offline Simplified Chinese sentence-mining Android app for immersion learning �
 - `tests/verify.js` — zero-dependency JS, Android build (`aapt2` + `javac` + `d8`), hygiene, invariant, and unit test suite.
 - `tests/e2e_chrome.py` — headless Chromium Playwright E2E suite (`360×800` & `390×844` under `MainActivity`'s exact CSP).
 - `scripts/release.sh` — opt-in clean source zip exporter (`git archive`).
+- `PRINCIPLES.md` — 8 core product, learning (strict `i+1` & 3-deck skill separation), design, and engineering principles.
+- `SPEC.md` — architecture overview, Android security/migration invariants, and Anki `.apkg` schema contract.
 
 ## Verification
 ```bash

@@ -4,6 +4,7 @@
 - **Package:** `com.nara.dragonmine.v2` (`app_name`: `DragonMine v2`, FileProvider authority: `com.nara.dragonmine.v2.files`).
 - **SDK:** `minSdkVersion="23"`, `targetSdkVersion="33"`.
 - **Keystore:** Never commit or zip `*.jks`, `*.keystore`, `*.p12`, or `*.pem`.
+- **Core Principles:** [PRINCIPLES.md](PRINCIPLES.md) — non-negotiable product, learning (strict `i+1` & 3-deck skill separation), editorial UI, and engineering charter.
 
 ## 1. Workflow Rules
 - **Single flat Android root layout:** `AndroidManifest.xml`, `src/`, `res/`, `assets/www/` (matching `wojtekthebew/opening-reps`).

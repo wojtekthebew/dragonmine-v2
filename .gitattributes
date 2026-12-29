@@ -3,5 +3,6 @@
 .gitattributes export-ignore
 README.md export-ignore
 SPEC.md export-ignore
+PRINCIPLES.md export-ignore
 tests export-ignore
 scripts export-ignore
