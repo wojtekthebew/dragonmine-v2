@@ -5,6 +5,7 @@
 - **SDK:** `minSdkVersion="23"`, `targetSdkVersion="33"`.
 - **Keystore:** Never commit or zip `*.jks`, `*.keystore`, `*.p12`, or `*.pem`.
 - **Core Principles:** [PRINCIPLES.md](PRINCIPLES.md) — non-negotiable product, learning (strict `i+1` & 3-deck skill separation), editorial UI, and engineering charter.
+- **Roadmap:** [ROADMAP.md](ROADMAP.md) — locked milestone order (3-Deck Export + Batch Paste → Offline `i+1` Reader → Native Audio Looper & `[sound:...]` → HMM Studio) and explicit non-goals.
 
 ## 1. Workflow Rules
 - **Single flat Android root layout:** `AndroidManifest.xml`, `src/`, `res/`, `assets/www/` (matching `wojtekthebew/opening-reps`).

@@ -11,6 +11,7 @@ Offline Simplified Chinese sentence-mining Android app for immersion learning �
 - `tests/e2e_chrome.py` — headless Chromium Playwright E2E suite (`360×800` & `390×844` under `MainActivity`'s exact CSP).
 - `scripts/release.sh` — opt-in clean source zip exporter (`git archive`).
 - `PRINCIPLES.md` — 8 core product, learning (strict `i+1` & 3-deck skill separation), design, and engineering principles.
+- `ROADMAP.md` — prioritized milestones (3-Deck Export, Offline `i+1` Reader, Native Audio Looper, HMM Studio) and explicit non-goals.
 - `SPEC.md` — architecture overview, Android security/migration invariants, and Anki `.apkg` schema contract.
 
 ## Verification
