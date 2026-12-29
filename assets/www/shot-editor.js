@@ -113,6 +113,8 @@
     if (!note) return 0;
     const lines = note.value.split(String.fromCharCode(10)).map(s => s.trim()).filter(Boolean);
     if (!lines.length) { if (!quiet) toast('Sticky note is empty'); return 0; }
+    const maxLines = (typeof MAX_SCENE_LINES === 'number' ? MAX_SCENE_LINES : 12);
+    const prefs = (typeof getMinePrefs === 'function') ? getMinePrefs() : { splitClozes: false, mergeAdjacent: true };
     let added = 0;
     for (const line of lines) {
       const emptySlot = sentenceSlots.find(s => !s.text.trim());
@@ -124,8 +126,8 @@
         emptySlot.pinyin = autoPinyin(line);
         emptySlot.pinyinEdited = false;
         added++;
-      } else if (sentenceSlots.length < 4) {
-        sentenceSlots.push({ text: line, clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: autoPinyin(line), pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false });
+      } else if (sentenceSlots.length < maxLines) {
+        sentenceSlots.push({ text: line, clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: autoPinyin(line), pinyinEdited: false, splitClozes: !!prefs.splitClozes, mergeAdjacent: prefs.mergeAdjacent !== false, hint: '', frontHint: false });
         added++;
       } else {
         break;
@@ -134,7 +136,11 @@
     renderSentences();
     note.value = '';
     if (window.v2SaveMineDraft) window.v2SaveMineDraft();
-    if (added && !quiet) toast('Added ' + added + ' line(s) to Scene Sentences');
+    if (!quiet) {
+      if (added === 0) toast('Max ' + maxLines + ' lines per scene');
+      else if (lines.length > added) toast('Added ' + added + ' of ' + lines.length + ' line(s) (max ' + maxLines + ')');
+      else toast('Added ' + added + ' line(s) to Scene Sentences');
+    }
     return added;
   }
   canvas.addEventListener('pointerdown',e=>{
@@ -226,7 +232,7 @@
       if(editingId){
         const cards=loadCards(),c=cards.find(x=>x&&x.id===editingId);
         if(c){
-          c.image=frontVal;c.backImage=backVal;c.exported=false;
+          c.image=frontVal;c.backImage=backVal;c.exported=false;c.exportedDecks={reading:0,listening:0,speaking:0};
           if(!saveCards(cards))return;
           close();
           if(window.v2RecordActivity)window.v2RecordActivity('Edited scene image');

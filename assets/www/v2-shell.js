@@ -48,10 +48,99 @@
     return raw.replace(/<span\s+style="color:\s*#e2c685;\s*text-decoration:\s*underline">/gi, '<span class="cloze-mark">');
   }
 
+  function zeroedExportedDecks() {
+    return { reading: 0, listening: 0, speaking: 0 };
+  }
+
+  function effectiveSourceType(sc, s) {
+    if (S() && typeof S().getEffectiveSourceType === 'function') return S().getEffectiveSourceType(sc, s);
+    const isAi = v => typeof v === 'string' && v.trim().toLowerCase() === 'ai';
+    return ((sc && isAi(sc.sourceType)) || (s && isAi(s.sourceType))) ? 'ai' : 'native';
+  }
+
+  function cardIsStudied(sc) {
+    if (S() && typeof S().isCardStudied === 'function') return S().isCardStudied(sc);
+    return !(sc && sc.studied === false);
+  }
+
+  function cardNeedsCloze(sc) {
+    if (S() && typeof S().cardNeedsCloze === 'function') {
+      if (sc && sc._localOnly) return false;
+      return S().cardNeedsCloze(sc);
+    }
+    if (!sc || sc._localOnly) return false;
+    if (Array.isArray(sc.targetDecks) && sc.targetDecks.length > 0 && !sc.targetDecks.includes('speaking') && !sc.targetDecks.includes('legacy')) {
+      return false;
+    }
+    return true;
+  }
+
+  function cardTargetWords(sc) {
+    if (S() && typeof S().getCardTargetWords === 'function') return S().getCardTargetWords(sc);
+    if (!sc || typeof sc.targetWord !== 'string' || !sc.targetWord.trim()) return [];
+    return sc.targetWord.split(/[\s,，、;；\/]+/).map(t => t.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+|[^\u4e00-\u9fffA-Za-z0-9]+$/g, '')).filter(Boolean);
+  }
+
+  function effSentTargetWords(sc, s) {
+    if (S() && typeof S().getEffectiveSentenceTargetWords === 'function') return S().getEffectiveSentenceTargetWords(sc, s);
+    const out = [];
+    const seen = new Set();
+    const add = w => { if (w && !seen.has(w)) { seen.add(w); out.push(w); } };
+    if (S() && typeof S().extractSentenceWords === 'function') S().extractSentenceWords(s).forEach(add);
+    cardTargetWords(sc).forEach(add);
+    return out;
+  }
+
+  function normExportedDecks(raw) {
+    if (S() && typeof S().normalizeExportedDecks === 'function') return S().normalizeExportedDecks(raw);
+    const d = (raw && typeof raw === 'object') ? raw : {};
+    const ok = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0) ? v : 0;
+    return { reading: ok(d.reading), listening: ok(d.listening), speaking: ok(d.speaking) };
+  }
+
+  function sceneDeckMarksHtml(sc) {
+    if (!sc) return '';
+    const ed = normExportedDecks(sc.exportedDecks);
+    const targets = Array.isArray(sc.targetDecks) ? sc.targetDecks : [];
+    const hasAny = ed.reading > 0 || ed.listening > 0 || ed.speaking > 0 || targets.some(d => d === 'reading' || d === 'listening' || d === 'speaking');
+    if (!hasAny) return '';
+    const defs = [['reading', 'R', 'Reading'], ['listening', 'L', 'Listening'], ['speaking', 'S', 'Speaking']];
+    const parts = [];
+    defs.forEach(([k, ch, lbl]) => {
+      const done = ed[k] > 0;
+      const targeted = targets.includes(k);
+      if (!done && !targeted) return;
+      parts.push('<span class="sc-dk' + (done ? ' is-done' : '') + '" title="' + lbl + (done ? ' exported' : ' queued') + '">' + ch + '</span>');
+    });
+    return parts.length ? ('<span class="sc-micro-decks" aria-label="Deck export status">' + parts.join('·') + '</span>') : '';
+  }
+
+  function sceneRowMicroHtml(sc) {
+    if (!sc) return '';
+    const bits = [];
+    if (effectiveSourceType(sc) === 'ai') bits.push('<span class="sc-micro sc-micro--ai">AI</span>');
+    const dk = sceneDeckMarksHtml(sc);
+    if (dk) bits.push(dk);
+    return bits.join(' ');
+  }
+
+  function markSceneReady(sceneId) {
+    const cards = global.loadCards();
+    const c = cards.find(x => x && x.id === sceneId);
+    if (!c) return;
+    c.studied = true;
+    if (!global.saveCards(cards)) return;
+    S().recordActivity('Marked ready: ' + ((c.meaning || '').trim() || 'Scene'));
+    if (typeof global.refreshUI === 'function') global.refreshUI();
+    if (activeSceneId === sceneId) renderSceneDetail();
+    toastMsg('Marked Ready for Anki');
+  }
+
   function sceneStatusKey(sc) {
     if (!sc) return 'ready';
     if (sc._archived) return 'archived';
     if (sc._localOnly) return 'local';
+    if (!cardIsStudied(sc)) return 'unstudied';
     if (sc.exported) return 'exported';
     return 'ready';
   }
@@ -60,6 +149,7 @@
     const k = sceneStatusKey(sc);
     if (k === 'archived') return 'Archived';
     if (k === 'local') return 'Local note';
+    if (k === 'unstudied') return 'To Study';
     if (k === 'exported') return 'Exported';
     return 'Ready for Anki';
   }
@@ -68,6 +158,7 @@
     const k = sceneStatusKey(sc);
     if (k === 'archived') return 'Archived';
     if (k === 'local') return 'Local';
+    if (k === 'unstudied') return 'To Study';
     if (k === 'exported') return 'Exported';
     return 'Ready';
   }
@@ -242,6 +333,7 @@
       syncBodyLock();
       const pf = document.getElementById('exportPreflightBox');
       if (pf) { pf.hidden = true; pf.innerHTML = ''; }
+      if (typeof global.syncExportDeckCounts === 'function') global.syncExportDeckCounts();
       if (typeof global.syncExportRevertBar === 'function') global.syncExportRevertBar();
       if (typeof global.renderDeckList === 'function') global.renderDeckList();
     }
@@ -368,7 +460,7 @@
     const scenes = S().getScenes().filter(s => !s._archived);
     const sents = S().getAllSentences().filter(s => !s.archived);
     const words = S().getWordsIndex();
-    const ready = scenes.filter(s => !s.exported && !s._localOnly).length;
+    const ready = scenes.filter(s => !s.exported && !s._localOnly && cardIsStudied(s)).length;
     const cols = S().getCollections();
     const hasDraft = S().hasMineDraft();
     syncDraftDot();
@@ -451,7 +543,7 @@
                 (w.meaning ? '<span class="hw-mean">' + escH(w.meaning) + '</span>' : '') +
               '</button>'
             ).join('') + '</div>'
-          : '<div class="mini" style="padding:0 var(--pad-x) 16px">Words appear automatically from your mined cloze targets.</div>') +
+          : '<div class="mini" style="padding:0 var(--pad-x) 16px">Words appear automatically from your mined targets.</div>') +
       '</section>';
 
     // Quiet Saved Sentences below the fold
@@ -507,12 +599,13 @@
     const qLower = q.toLowerCase();
     return S().getScenes().filter(sc => {
       if (st.filter === 'all' && sc._archived) return false;
-      if (st.filter === 'new' && (sc._archived || sc.exported || sc._localOnly)) return false;
+      if (st.filter === 'new' && (sc._archived || sc.exported || sc._localOnly || !cardIsStudied(sc))) return false;
+      if (st.filter === 'unstudied' && (sc._archived || sc._localOnly || cardIsStudied(sc))) return false;
       if (st.filter === 'exported' && (sc._archived || !sc.exported)) return false;
       if (st.filter === 'local' && (sc._archived || !sc._localOnly)) return false;
       if (st.filter === 'archived' && !sc._archived) return false;
       if (!q) return true;
-      const blob = [sc._title, sc.meaning, sc.hmm, sc._notes, ...(sc.sentences || []).map(s => (s.plain || '') + ' ' + (s.targetWord || '') + ' ' + (s.hint || ''))].join(' ').toLowerCase();
+      const blob = [sc._title, sc.meaning, sc.hmm, sc._notes, sc.targetWord || '', ...(sc.sentences || []).map(s => (s.plain || '') + ' ' + effSentTargetWords(sc, s).join(' ') + ' ' + (s.hint || ''))].join(' ').toLowerCase();
       if (blob.includes(qLower)) return true;
       return (sc.sentences || []).some(s => S().matchesPinyinQuery(s.pinyin || '', q));
     });
@@ -566,12 +659,15 @@
     const all = S().getScenes();
     const counts = {
       all: all.filter(s => !s._archived).length,
-      new: all.filter(s => !s._archived && !s.exported && !s._localOnly).length,
+      new: all.filter(s => !s._archived && !s.exported && !s._localOnly && cardIsStudied(s)).length,
+      unstudied: all.filter(s => !s._archived && !s._localOnly && !cardIsStudied(s)).length,
       exported: all.filter(s => !s._archived && s.exported).length,
       local: all.filter(s => !s._archived && s._localOnly).length,
       archived: all.filter(s => s._archived).length
     };
-    const items = [['all', 'Active'], ['new', 'Ready'], ['exported', 'Exported'], ['local', 'Local'], ['archived', 'Archived']];
+    const items = [['all', 'Active'], ['new', 'Ready']];
+    if (counts.unstudied > 0 || st.filter === 'unstudied') items.push(['unstudied', 'To Study']);
+    items.push(['exported', 'Exported'], ['local', 'Local'], ['archived', 'Archived']);
     bar.innerHTML = items.map(([k, lbl]) => {
       const act = st.filter === k;
       return '<button type="button" class="filter-tab' + (act ? ' active' : '') + '" aria-pressed="' + act + '" data-scene-filter="' + k + '">' +
@@ -627,6 +723,7 @@
       box.innerHTML = '<div class="scene-grid">' + list.map(sc => {
         const firstPlain = sc.sentences && sc.sentences[0] && sc.sentences[0].plain ? sc.sentences[0].plain : '';
         const imgUrl = mediaUrl(sc.image);
+        const microHtml = sceneRowMicroHtml(sc);
         return '<button type="button" class="scene-tile" data-open-scene="' + escA(sc.id) + '">' +
           '<span class="scene-media">' +
             (imgUrl
@@ -636,7 +733,7 @@
           '<span class="scene-tile-body">' +
             '<span class="scene-tile-title">' + escH(sc._title) + '</span>' +
             (firstPlain ? '<span class="scene-tile-zh" lang="zh-Hans">' + escH(firstPlain) + '</span>' : '') +
-            '<span class="scene-tile-st">' + sceneStatusInline(sc, true) + '</span>' +
+            '<span class="scene-tile-st">' + sceneStatusInline(sc, true) + microHtml + '</span>' +
           '</span>' +
         '</button>';
       }).join('') + '</div>';
@@ -646,6 +743,7 @@
       const firstPlain = sc.sentences && sc.sentences[0] && sc.sentences[0].plain ? sc.sentences[0].plain : '';
       const nLines = (sc.sentences || []).length;
       const imgUrl = mediaUrl(sc.image);
+      const microHtml = sceneRowMicroHtml(sc);
       return '<button type="button" class="scene-ledger-row" data-open-scene="' + escA(sc.id) + '">' +
         '<span class="scene-ledger-thumb">' +
           (imgUrl
@@ -658,7 +756,7 @@
             sceneStatusInline(sc, true) +
           '</span>' +
           (firstPlain ? '<span class="scene-ledger-zh" lang="zh-Hans">' + escH(firstPlain) + '</span>' : '') +
-          '<span class="scene-ledger-meta">' + nLines + (nLines === 1 ? ' line' : ' lines') + ' · ' + escH(S().fmtDate(sc.createdAt)) + '</span>' +
+          '<span class="scene-ledger-meta">' + nLines + (nLines === 1 ? ' line' : ' lines') + ' · ' + escH(S().fmtDate(sc.createdAt)) + (microHtml ? ' ' + microHtml : '') + '</span>' +
         '</span>' +
       '</button>';
     }).join('');
@@ -724,8 +822,29 @@
     const rawCtx = document.getElementById('sdContextSel') ? document.getElementById('sdContextSel').value : 'default';
     const ctxMode = ['off', 'front', 'back'].includes(rawCtx) ? rawCtx : 'default';
     const localOnly = !!(document.getElementById('sdLocalChk') && document.getElementById('sdLocalChk').checked);
+    const srcEl = document.getElementById('sdSourceSel');
+    const prevSource = effectiveSourceType(scView);
+    const hasAiSent = Array.isArray(scView.sentences) && scView.sentences.some(s => s && effectiveSourceType(null, s) === 'ai');
+    const sourceType = srcEl ? (String(srcEl.value || '').trim().toLowerCase() === 'ai' ? 'ai' : 'native') : prevSource;
+    const studiedEl = document.getElementById('sdStudiedChk');
+    const studied = studiedEl ? !!studiedEl.checked : cardIsStudied(scView);
+    const dkIds = [['reading', 'sdDeckReadingChk'], ['listening', 'sdDeckListeningChk'], ['speaking', 'sdDeckSpeakingChk'], ['legacy', 'sdDeckLegacyChk']];
+    const hasDeckInputs = dkIds.some(([, id]) => !!document.getElementById(id));
+    const nextTargetDecks = hasDeckInputs
+      ? dkIds.filter(([, id]) => { const el = document.getElementById(id); return !!(el && el.checked); }).map(([k]) => k)
+      : (Array.isArray(scView.targetDecks) ? scView.targetDecks.slice() : []);
 
-    if (!localOnly && !S().sceneHasAllClozes(scView)) {
+    const blockingAiSent = hasAiSent && !(prevSource === 'ai' && sourceType === 'native');
+    if ((sourceType === 'ai' || blockingAiSent) && nextTargetDecks.includes('speaking')) {
+      syncSdAiSpeakWarn();
+      toastMsg(sourceType === 'ai'
+        ? 'AI variations cannot target 3. Chinese Speaking. Uncheck Speaking or switch Source to Native.'
+        : 'AI-tagged line(s) in this scene cannot target 3. Chinese Speaking. Uncheck Speaking first.');
+      return;
+    }
+
+    const scCheck = Object.assign({}, scView, { _localOnly: localOnly, targetDecks: nextTargetDecks.length ? nextTargetDecks : undefined });
+    if (!localOnly && cardNeedsCloze(scCheck) && !S().sceneHasAllClozes(scView)) {
       toastMsg('Cloze at least 1 word on each sentence before enabling Anki export.');
       return;
     }
@@ -737,13 +856,30 @@
       const prevHmm = c.hmm || '';
       const prevFh = !!c.sceneFrontHint;
       const prevCtx = ['off', 'front', 'back'].includes(c.contextMode) ? c.contextMode : 'default';
-      const ankiChanged = (title !== prevMeaning) || (hmm !== prevHmm) || (frontHint !== prevFh) || (ctxMode !== prevCtx);
+      const prevDecksKey = Array.isArray(c.targetDecks) ? c.targetDecks.slice().sort().join(',') : '';
+      const nextDecksKey = nextTargetDecks.slice().sort().join(',');
+      const contentChanged = (title !== prevMeaning) || (hmm !== prevHmm) || (frontHint !== prevFh) || (ctxMode !== prevCtx) || (sourceType !== prevSource) || (nextDecksKey !== prevDecksKey);
       c.meaning = title;
       c.hmm = hmm;
       c.sceneFrontHint = frontHint;
+      c.studied = studied;
+      if (sourceType === 'ai') {
+        c.sourceType = 'ai';
+      } else {
+        c.sourceType = 'native';
+        if (prevSource === 'ai' && Array.isArray(c.sentences)) {
+          c.sentences.forEach(s => {
+            if (s && typeof s.sourceType === 'string' && /^\s*ai\s*$/i.test(s.sourceType)) delete s.sourceType;
+          });
+        }
+      }
+      if (hasDeckInputs) {
+        if (nextTargetDecks.length) c.targetDecks = nextTargetDecks;
+        else delete c.targetDecks;
+      }
       if (ctxMode === 'default') delete c.contextMode;
       else c.contextMode = ctxMode;
-      if (ankiChanged) {
+      if (contentChanged) {
         (c.sentences || []).forEach(s => {
           if (s.hint) return;
           const cue = c.sceneFrontHint ? c.meaning : '';
@@ -753,6 +889,7 @@
           s.widgetTeaser = (s.ankiCloze || s.plain || '').replace(/\{\{c\d+::([^}]*?)\}\}/g, () => ' ' + (cue ? '[' + cue + ']' : '[ ___ ]') + ' ').trim();
         });
         c.exported = false;
+        c.exportedDecks = zeroedExportedDecks();
       }
       if (!global.saveCards(cards)) return;
     }
@@ -908,27 +1045,36 @@
       return;
     }
     const localOnly = S().getSceneMeta(sdEditTarget.sceneId).localOnly;
-    const cg = sdEditSlot.clozeGroups || {};
-    if (!localOnly && !Object.keys(cg).some(k => cg[k] > 0)) {
-      toastMsg('Tap at least 1 word to cloze');
-      return;
-    }
     const cards = global.loadCards();
     const card = cards.find(x => x.id === sdEditTarget.sceneId);
     if (!card) return;
+    const needsCloze = !localOnly && cardNeedsCloze(Object.assign({}, card, { _localOnly: !!localOnly }));
+    const cg = sdEditSlot.clozeGroups || {};
+    if (needsCloze && !Object.keys(cg).some(k => cg[k] > 0)) {
+      toastMsg('Tap at least 1 word to cloze');
+      return;
+    }
     sdEditSlot._sceneMeaning = card.meaning || '';
     sdEditSlot._sceneFrontHint = !!card.sceneFrontHint;
-    const recs = global.buildSentenceRecords(sdEditSlot, { allowEmptyCloze: !!localOnly });
+    const recs = global.buildSentenceRecords(sdEditSlot, { allowEmptyCloze: !needsCloze });
     if (sdEditTarget.isNew) {
       recs.forEach(r => { r.id = global.freshId(); });
       card.sentences.push(...recs);
     } else {
       const sIdx = card.sentences.findIndex(s => s.id === sdEditTarget.sentenceId);
       if (sIdx < 0) return;
-      recs.forEach((r, i) => { r.id = i === 0 ? card.sentences[sIdx].id : global.freshId(); });
+      const prevSent = card.sentences[sIdx];
+      const prevSourceType = (prevSent && typeof prevSent.sourceType === 'string' && prevSent.sourceType.trim())
+        ? (prevSent.sourceType.trim().toLowerCase() === 'ai' ? 'ai' : prevSent.sourceType.trim())
+        : '';
+      recs.forEach((r, i) => {
+        r.id = i === 0 ? prevSent.id : global.freshId();
+        if (prevSourceType) r.sourceType = prevSourceType;
+      });
       card.sentences.splice(sIdx, 1, ...recs);
     }
     card.exported = false;
+    card.exportedDecks = zeroedExportedDecks();
     if (!global.saveCards(cards)) return;
     const msg = sdEditTarget.isNew ? 'Sentence added' : 'Sentence updated';
     S().recordActivity(msg + ' in "' + ((card.meaning || '').trim() || 'Scene') + '"');
@@ -985,6 +1131,7 @@
     if (!confirm('Delete this sentence from the scene?')) return;
     card.sentences.splice(sIdx, 1);
     card.exported = false;
+    card.exportedDecks = zeroedExportedDecks();
     if (!global.saveCards(cards)) return;
     pruneDeletedSentenceFromCollections(card.id, sentenceId);
     if (sdEditTarget && sdEditTarget.sceneId === sceneId && sdEditTarget.sentenceId === sentenceId) {
@@ -1028,9 +1175,14 @@
     const sdCtx = ['off', 'front', 'back'].includes(sc.contextMode) ? sc.contextMode : 'default';
     const ctxLabel = sdCtx === 'front' ? 'Ctx: Front masked' : (sdCtx === 'back' ? 'Ctx: Back only' : (sdCtx === 'off' ? 'Ctx: Off' : 'Ctx: Default'));
     const firstPlain = sc.sentences && sc.sentences[0] ? sc.sentences[0].plain : '';
+    const sdSource = effectiveSourceType(sc);
+    const sdStudied = cardIsStudied(sc);
+    const sdTargetDecks = Array.isArray(sc.targetDecks) ? sc.targetDecks : [];
+    const sdNeedsCloze = cardNeedsCloze(sc);
     const wordSet = new Set();
+    cardTargetWords(sc).forEach(tok => wordSet.add(S().resolveHeadword(tok)));
     (sc.sentences || []).forEach(s => {
-      S().extractSentenceWords(s).forEach(tok => wordSet.add(S().resolveHeadword(tok)));
+      effSentTargetWords(sc, s).forEach(tok => wordSet.add(S().resolveHeadword(tok)));
     });
     const wordsIdx = S().getWordsIndex();
     const wordMap = new Map();
@@ -1045,13 +1197,37 @@
       ctxLabel
     ];
     if (sc.sceneFrontHint) metaParts.push('Front hint');
+    if (sdSource === 'ai') metaParts.push('AI variation');
+    if (!sc._localOnly && !sc._archived && !sdStudied) metaParts.push('To Study');
+    if (sdTargetDecks.length) {
+      const dkLblMap = { reading: 'Reading', listening: 'Listening', speaking: 'Speaking', legacy: 'Legacy' };
+      metaParts.push('Decks: ' + sdTargetDecks.map(d => dkLblMap[d] || d).join(' / '));
+    }
 
+    const sdDeckMarks = sceneDeckMarksHtml(sc);
+    const titleTargetWords = cardTargetWords(sc);
     const titleBlockHtml =
       '<div class="sd-title-block">' +
-        '<h2 class="sd-title">' + escH(sc._title || 'Untitled Scene') + '</h2>' +
+        '<div class="sd-title-row">' +
+          '<h2 class="sd-title">' + escH(sc._title || 'Untitled Scene') + '</h2>' +
+          (sdSource === 'ai' ? '<span class="sc-micro sc-micro--ai">AI</span>' : '') +
+        '</div>' +
         '<div class="sd-meta-line">' +
           escH(metaParts.join(' · ')) +
         '</div>' +
+        (sdDeckMarks ? '<div class="sd-deck-marks">' + sdDeckMarks + '</div>' : '') +
+        (titleTargetWords.length
+          ? '<div class="sd-target-line"><span class="mini">Target:</span> ' + titleTargetWords.map(tok => {
+              const hw = S().resolveHeadword(tok);
+              return '<button type="button" class="target-gloss-link" data-open-word="' + escA(hw) + '"><strong lang="zh-Hans">' + escH(tok) + '</strong></button>';
+            }).join(' ') + '</div>'
+          : '') +
+        ((!sc._localOnly && !sc._archived && !sdStudied)
+          ? '<div class="sd-mark-ready-row">' +
+              '<span class="mini">Held in To Study — not queued for export yet.</span>' +
+              '<button type="button" class="btn btn-outline btn-xs" data-sd-mark-ready="' + escA(sc.id) + '">Mark Ready</button>' +
+            '</div>'
+          : '') +
         ((sc.meaning && sc.meaning !== sc._title) ? '<p style="font-size:0.875rem;color:var(--text-2);margin-top:6px;line-height:1.45">' + escH(sc.meaning) + '</p>' : '') +
         (sc.hmm ? '<div class="memory-cue"><strong>Memory cue:</strong> ' + escH(sc.hmm) + '</div>' : '') +
         (sc._notes ? '<p style="font-size:0.8125rem;color:var(--muted);margin-top:8px;line-height:1.45"><strong style="color:var(--text-2);font-weight:600">Note:</strong> ' + escH(sc._notes) + '</p>' : '') +
@@ -1066,7 +1242,9 @@
           '</button>' +
         '</div>' +
         (sc.sentences || []).map((s, idx) => {
-          const tWords = S().extractSentenceWords(s);
+          const lineSentWords = S().extractSentenceWords(s);
+          const tWords = lineSentWords.length ? lineSentWords : (idx === 0 ? effSentTargetWords(sc, s) : []);
+          const lineIsAi = effectiveSourceType(sc, s) === 'ai' && typeof s.sourceType === 'string' && /^\s*ai\s*$/i.test(s.sourceType);
           return '<div class="dialogue-row">' +
             '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
               '<div style="flex:1;min-width:0">' +
@@ -1080,7 +1258,7 @@
               '</div>' +
               '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
             '</div>' +
-            (tWords.length
+            ((tWords.length || lineIsAi)
               ? '<div class="dialogue-targets">' + tWords.map(tok => {
                   const hw = S().resolveHeadword(tok);
                   const wObj = wordMap.get(hw);
@@ -1088,7 +1266,7 @@
                     '<strong lang="zh-Hans">' + escH(tok) + '</strong>' +
                     ((!sdHideTargets && wObj && wObj.pinyin) ? ' <span>' + escH(wObj.pinyin) + '</span>' : '') +
                   '</button>';
-                }).join('') + '</div>'
+                }).join('') + (lineIsAi ? '<span class="sc-micro sc-micro--ai">AI</span>' : '') + '</div>'
               : '') +
           '</div>';
         }).join('') +
@@ -1118,6 +1296,7 @@
         '<pre class="disclosure-body" lang="zh-Hans" style="white-space:pre-wrap;font-family:var(--font-hanzi);margin:0 0 12px">' + escH(ocrText || 'No text recorded') + '</pre>' +
       '</details>';
 
+    const sdShowAiSpeakWarn = sdSource === 'ai' && sdTargetDecks.includes('speaking');
     const editHtml =
       '<div class="edit-panel">' +
         '<div class="edit-panel-head">' +
@@ -1141,6 +1320,22 @@
               '<option value="back"' + (sdCtx === 'back' ? ' selected' : '') + '>Context: Back only</option>' +
             '</select>' +
           '</div>' +
+          '<div class="sd-prov-edit">' +
+            '<label for="sdSourceSel" class="mini" style="display:block;margin-bottom:4px;font-weight:600">Source Provenance</label>' +
+            '<select id="sdSourceSel" style="margin-bottom:8px">' +
+              '<option value="native"' + (sdSource === 'native' ? ' selected' : '') + '>Source: Native (mined dialogue)</option>' +
+              '<option value="ai"' + (sdSource === 'ai' ? ' selected' : '') + '>Source: AI variation (Reading / Listening only)</option>' +
+            '</select>' +
+            '<div class="mini" style="margin-bottom:4px;font-weight:600">Target Decks (leave all unchecked for any eligible deck)</div>' +
+            '<div class="sd-decks-grid">' +
+              '<label class="mine-adv-check"><input id="sdDeckReadingChk" type="checkbox"' + (sdTargetDecks.includes('reading') ? ' checked' : '') + '><span>Reading</span></label>' +
+              '<label class="mine-adv-check"><input id="sdDeckListeningChk" type="checkbox"' + (sdTargetDecks.includes('listening') ? ' checked' : '') + '><span>Listening</span></label>' +
+              '<label class="mine-adv-check"><input id="sdDeckSpeakingChk" type="checkbox"' + (sdTargetDecks.includes('speaking') ? ' checked' : '') + '><span>Speaking</span></label>' +
+              '<label class="mine-adv-check"><input id="sdDeckLegacyChk" type="checkbox"' + (sdTargetDecks.includes('legacy') ? ' checked' : '') + '><span>Legacy</span></label>' +
+            '</div>' +
+            '<div id="sdAiSpeakWarn" class="batch-warn-banner" role="alert"' + (sdShowAiSpeakWarn ? '' : ' hidden') + '>AI variations cannot target 3. Chinese Speaking. Uncheck Speaking or switch Source to Native.</div>' +
+          '</div>' +
+          '<label class="toggle-row" style="padding:6px 0"><span>Already studied (ready for export)</span><input id="sdStudiedChk" type="checkbox" style="width:18px;height:18px"' + (sdStudied ? ' checked' : '') + '></label>' +
           '<label class="toggle-row" style="padding:6px 0"><span>Local only (skip Anki export)</span><input id="sdLocalChk" type="checkbox" style="width:18px;height:18px"' + (sc._localOnly ? ' checked' : '') + '></label>' +
           '<div class="row-gap" style="margin-top:10px;flex-wrap:wrap">' +
             '<button type="button" class="btn btn-primary btn-sm" style="flex:1" data-sd-action="save-meta">Save Changes</button>' +
@@ -1162,10 +1357,10 @@
             if (sdEditTarget && sdEditTarget.sceneId === sc.id && !sdEditTarget.isNew && sdEditTarget.sentenceId === sid && sdEditSlot) {
               return renderSdInlineEditorHtml(false);
             }
-            const tWords = S().extractSentenceWords(s);
+            const tWords = effSentTargetWords(sc, s);
             return '<div class="sent-row" style="cursor:default">' +
               '<div lang="zh-Hans" style="font-family:var(--font-hanzi);font-size:1rem;font-weight:600;color:var(--text)">' + escH(s.plain) + '</div>' +
-              '<div class="mini" style="margin-top:2px">' + (tWords.length ? 'Target: ' + escH(tWords.join(', ')) : 'No cloze yet') + (s.hint ? ' · ' + escH(s.hint) : '') + '</div>' +
+              '<div class="mini" style="margin-top:2px">' + (tWords.length ? 'Target: ' + escH(tWords.join(', ')) : (sdNeedsCloze ? 'No cloze yet' : 'Reading / Listening line')) + (s.hint ? ' · ' + escH(s.hint) : '') + '</div>' +
               '<div class="row-gap" style="margin-top:6px">' +
                 '<button type="button" class="btn btn-ghost btn-xs" data-sd-edit="' + escA(sid) + '">Edit line</button>' +
                 ((sc.sentences || []).length > 1 ? '<button type="button" class="btn btn-danger btn-xs btn-split-danger" data-sd-del="' + escA(sid) + '">Delete</button>' : '') +
@@ -1218,13 +1413,28 @@
     if (sdEditMode && sdEditTarget && sdEditSlot) renderSdEditChips();
   }
 
+  function syncSdAiSpeakWarn() {
+    const warn = document.getElementById('sdAiSpeakWarn');
+    if (!warn) return;
+    const srcEl = document.getElementById('sdSourceSel');
+    const spEl = document.getElementById('sdDeckSpeakingChk');
+    warn.hidden = !(srcEl && srcEl.value === 'ai' && spEl && spEl.checked);
+  }
+
   // Delegated listeners for Scene Detail actions
   function bindSceneDetailOnce() {
     const ov = document.getElementById('sceneDetailOverlay');
     if (!ov || ov._dmBound) return;
     ov._dmBound = true;
+    ov.addEventListener('change', e => {
+      if (e.target && (e.target.id === 'sdSourceSel' || e.target.id === 'sdDeckSpeakingChk')) {
+        syncSdAiSpeakWarn();
+      }
+    });
     ov.addEventListener('click', e => {
       if (!activeSceneId) return;
+      const readyBtn = e.target.closest('[data-sd-mark-ready]');
+      if (readyBtn) { markSceneReady(readyBtn.getAttribute('data-sd-mark-ready')); return; }
       if (e.target.closest('#sdEditToggleBtn')) { toggleSdEditMode(); return; }
       if (e.target.closest('#sdHideTargetsBtn')) { toggleSdHideTargets(); return; }
       const imgModeBtn = e.target.closest('[data-sd-img-mode]');
@@ -1313,7 +1523,7 @@
     const all = S().getAllSentences().filter(s => {
       if (s.archived) return false;
       if (!q) return true;
-      const hay = (s.plain + ' ' + s.targetWord + ' ' + s.sceneTitle + ' ' + s.hint).toLowerCase();
+      const hay = (s.plain + ' ' + (s.targetWord || '') + ' ' + (Array.isArray(s.targetWords) ? s.targetWords.join(' ') : '') + ' ' + s.sceneTitle + ' ' + s.hint).toLowerCase();
       return hay.includes(qLower) || S().matchesPinyinQuery(s.pinyin, q);
     });
     const lbl = document.getElementById('sentsCountLbl');
@@ -1324,6 +1534,7 @@
     }
     box.innerHTML = all.map(s => {
       const isFocused = st.focusSentenceId === s.sentenceId && (!st.focusSceneId || st.focusSceneId === s.sceneId);
+      const tWords = Array.isArray(s.targetWords) ? s.targetWords : [];
       return '<div class="dialogue-row' + (isFocused ? ' is-focused' : '') + '" data-sentence-id="' + escA(s.sentenceId) + '" data-scene-id="' + escA(s.sceneId) + '">' +
         '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
           '<div style="flex:1;min-width:0">' +
@@ -1334,8 +1545,9 @@
           '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
         '</div>' +
         '<div class="dialogue-targets" style="justify-content:space-between;align-items:center">' +
-          '<div style="display:flex;flex-wrap:wrap;gap:6px 12px">' +
-            s.targetWords.map(w => '<button type="button" class="target-gloss-link" data-open-word="' + escA(S().resolveHeadword(w)) + '"><strong lang="zh-Hans">' + escH(w) + '</strong></button>').join('') +
+          '<div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center">' +
+            tWords.map(w => '<button type="button" class="target-gloss-link" data-open-word="' + escA(S().resolveHeadword(w)) + '"><strong lang="zh-Hans">' + escH(w) + '</strong></button>').join('') +
+            (s.sourceType === 'ai' ? '<span class="sc-micro sc-micro--ai">AI</span>' : '') +
           '</div>' +
           '<button type="button" class="text-link-muted" data-open-scene="' + escA(s.sceneId) + '">' + escH(s.sceneTitle) + ' ' + ico('arrowRight', 12) + '</button>' +
         '</div>' +
@@ -1740,7 +1952,7 @@
     }
 
     const scenes = S().getScenes();
-    const ready = scenes.filter(s => !s._archived && !s.exported && !s._localOnly).length;
+    const ready = scenes.filter(s => !s._archived && !s.exported && !s._localOnly && cardIsStudied(s)).length;
     const local = scenes.filter(s => !s._archived && s._localOnly).length;
     const arch = scenes.filter(s => s._archived).length;
     const cols = S().getCollections();
@@ -1812,7 +2024,7 @@
     const tLower = term.toLowerCase();
     const scenes = term
       ? S().getScenes().filter(s => {
-          const blob = [s._title, s.meaning || '', s.hmm || '', s._notes || '', ...(s.sentences || []).map(x => (x.plain || '') + ' ' + (x.targetWord || '') + ' ' + (x.hint || ''))].join(' ').toLowerCase();
+          const blob = [s._title, s.meaning || '', s.hmm || '', s._notes || '', s.targetWord || '', ...(s.sentences || []).map(x => (x.plain || '') + ' ' + effSentTargetWords(s, x).join(' ') + ' ' + (x.hint || ''))].join(' ').toLowerCase();
           if (blob.includes(tLower)) return true;
           return (s.sentences || []).some(x => S().matchesPinyinQuery(x.pinyin || '', term));
         }).slice(0, 8)
@@ -1828,7 +2040,7 @@
       : [];
     const sents = term
       ? S().getAllSentences().filter(s =>
-          (s.plain + ' ' + s.targetWord + ' ' + s.sceneTitle + ' ' + s.hint).toLowerCase().includes(tLower)
+          (s.plain + ' ' + (s.targetWord || '') + ' ' + (Array.isArray(s.targetWords) ? s.targetWords.join(' ') : '') + ' ' + s.sceneTitle + ' ' + s.hint).toLowerCase().includes(tLower)
           || S().matchesPinyinQuery(s.pinyin, term)
         ).slice(0, 8)
       : [];
@@ -1851,11 +2063,11 @@
       }
       if (scenes.length) {
         html += '<section style="margin-bottom:14px"><div class="lbl">Scenes (' + scenes.length + ')</div>' +
-          scenes.map(s => '<button type="button" class="sent-row row-btn-plain" data-open-scene="' + escA(s.id) + '"><strong>' + escH(s._title) + '</strong></button>').join('') + '</section>';
+          scenes.map(s => '<button type="button" class="sent-row row-btn-plain" data-open-scene="' + escA(s.id) + '"><strong>' + escH(s._title) + '</strong>' + (effectiveSourceType(s) === 'ai' ? ' <span class="sc-micro sc-micro--ai">AI</span>' : '') + '</button>').join('') + '</section>';
       }
       if (sents.length) {
         html += '<section style="margin-bottom:14px"><div class="lbl">Sentences (' + sents.length + ')</div>' +
-          sents.map(s => '<button type="button" class="sent-row row-btn-plain" lang="zh-Hans" data-go-sentence="' + escA(s.sentenceId) + '" data-go-scene="' + escA(s.sceneId) + '">' + escH(s.plain) + '</button>').join('') + '</section>';
+          sents.map(s => '<button type="button" class="sent-row row-btn-plain" lang="zh-Hans" data-go-sentence="' + escA(s.sentenceId) + '" data-go-scene="' + escA(s.sceneId) + '">' + escH(s.plain) + (s.sourceType === 'ai' ? ' <span class="sc-micro sc-micro--ai" lang="en">AI</span>' : '') + '</button>').join('') + '</section>';
       }
       if (cols.length) {
         html += '<section style="margin-bottom:14px"><div class="lbl">Collections (' + cols.length + ')</div>' +
@@ -2034,6 +2246,7 @@
   global._handleAndroidBack = back;
   global.v2Refresh = function() {
     syncDraftDot();
+    if (typeof global.syncExportDeckCounts === 'function') global.syncExportDeckCounts();
     renderActiveTab();
     if (activeSceneId) {
       const sd = document.getElementById('sceneDetailOverlay');

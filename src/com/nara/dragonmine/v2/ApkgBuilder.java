@@ -34,10 +34,30 @@ public class ApkgBuilder {
     private static final long DECK_ID = 1734620001001L;
     private static final long MODEL_CLOZE_ID = 1734620002001L;
     private static final long MODEL_DYN_ID = 1734620003001L;
+    private static final long DECK_READING_ID = 1734620001002L;
+    private static final long DECK_LISTENING_ID = 1734620001003L;
+    private static final long DECK_SPEAKING_ID = 1734620001004L;
+    private static final long MODEL_READING_ID = 1734620002002L;
+    private static final long MODEL_LISTENING_ID = 1734620002003L;
+    private static final long MODEL_SPEAKING_ID = 1734620002004L;
+    private static final long DCONF_READING_ID = 1734620004002L;
+    private static final long DCONF_LISTENING_ID = 1734620004003L;
+    private static final long DCONF_SPEAKING_ID = 1734620004004L;
+    private static final String DECK_READING_NAME = "1. Chinese Reading";
+    private static final String DECK_LISTENING_NAME = "2. Chinese Listening";
+    private static final String DECK_SPEAKING_NAME = "3. Chinese Speaking";
+    private static final String DEFAULT_DCONF_JSON = "{\"1\":{\"id\":1,\"name\":\"Default\",\"mod\":0,\"usn\":0,\"maxTaken\":60,\"autoplay\":true,\"timer\":0,\"replayq\":true,\"new\":{\"bury\":true,\"delays\":[1,10],\"initialFactor\":2500,\"ints\":[1,4,7],\"order\":1,\"perDay\":20},\"rev\":{\"bury\":true,\"ease4\":1.3,\"fuzz\":0.05,\"ivlFct\":1,\"maxIvl\":36500,\"minSpace\":1,\"perDay\":200},\"lapse\":{\"delays\":[10],\"leechAction\":0,\"leechFails\":8,\"minInt\":1,\"mult\":0}}}";
     private static final String SEP = "\u001f";
     private static final Pattern SAFE_TAG = Pattern.compile("<span class=\"(?:blank|t[0-4](?: py-cloze)?|py-cloze(?: t[0-4])?)\">|<span style=\"color:#e2c685;text-decoration:underline\">|</span>|<br\\s*/?>");
     private static final Pattern CLOZE_PATTERN = Pattern.compile("\\{\\{c([1-9][0-9]{0,2})::([^:}][^}]*)\\}\\}");
+    private static final Pattern CLOZE_INNER_PATTERN = Pattern.compile("\\{\\{c[0-9]{1,3}::([^{}]*)\\}\\}");
     private static final Pattern EDGE_PUNCT_PATTERN = Pattern.compile("^[\\p{P}\\s]+|[\\p{P}\\s]+$");
+    private static final Pattern EDGE_UNICODE_WS_PATTERN = Pattern.compile("^[\\s\\u00A0\\u200B\\u3000\\uFEFF]+|[\\s\\u00A0\\u200B\\u3000\\uFEFF]+$");
+
+    private static String stripUnicodeWs(String s) {
+        if (s == null || s.isEmpty()) return "";
+        return EDGE_UNICODE_WS_PATTERN.matcher(s).replaceAll("");
+    }
     private static final Object MEDIA_LOCK = new Object();
     private static final Pattern MEDIA_REF_PATTERN = Pattern.compile("^media:([0-9a-f]{64}\\.(jpg|png|webp|gif))$");
     private static final Pattern MEDIA_FILE_PATTERN = Pattern.compile("^dm_([0-9a-f]{64}\\.(jpg|png|webp|gif))$");
@@ -57,6 +77,7 @@ public class ApkgBuilder {
         String mode = payload.optString("mode", "separate");
         boolean includeTts = payload.optBoolean("includeTts", true);
         boolean storyContext = payload.optBoolean("storyContext", false);
+        LinkedHashSet<String> reqDecks = parseRequestedDecks(payload);
         JSONArray cards = payload.getJSONArray("cards");
 
         File exportsDir = new File(ctx.getFilesDir(), "exports");
@@ -79,120 +100,58 @@ public class ApkgBuilder {
             db = SQLiteDatabase.openOrCreateDatabase(dbFile, null);
             createSchema(db);
 
-            JSONObject mediaMap = new JSONObject();
-            List<File> mediaFiles = new ArrayList<>();
-            long noteSeq = 0;
-            long cardSeq = 0;
-            int dueCounter = 1;
+            ExportState state = new ExportState(ctx, workDir, db, nowSec, nowMs);
 
-            for (int i = 0; i < cards.length(); i++) {
-                JSONObject card = cards.getJSONObject(i);
-                String cardId = card.getString("id");
-                String imgDataUrl = card.isNull("image") ? "" : card.optString("image", "");
-                String imgTag = addImage(ctx, imgDataUrl, workDir, mediaMap, mediaFiles);
-                String backImgDataUrl = card.isNull("backImage") ? "" : card.optString("backImage", "");
-                String backImgTag = (backImgDataUrl.isEmpty() || backImgDataUrl.equals(imgDataUrl))
-                    ? imgTag
-                    : addImage(ctx, backImgDataUrl, workDir, mediaMap, mediaFiles);
+            if (reqDecks == null) {
+                for (int i = 0; i < cards.length(); i++) {
+                    JSONObject card = cards.getJSONObject(i);
+                    emitLegacyCard(state, card, mode, includeTts, storyContext, false);
+                }
+                insertCol(db, deckName, nowSec, nowMs, state.dueCounter);
+            } else {
+                boolean wantReqReading = reqDecks.contains("reading");
+                boolean wantReqListening = reqDecks.contains("listening");
+                boolean wantReqSpeaking = reqDecks.contains("speaking");
+                boolean wantReqLegacy = reqDecks.contains("legacy");
 
-                String meaning = escHtml(card.optString("meaning", ""));
-                String hmm = escHtml(card.optString("hmm", ""));
-                JSONArray sentences = card.optJSONArray("sentences");
-                if (sentences == null || sentences.length() == 0) continue;
+                for (int i = 0; i < cards.length(); i++) {
+                    JSONObject card = cards.getJSONObject(i);
+                    String cardId = card.getString("id");
+                    JSONArray sentences = card.optJSONArray("sentences");
+                    if (sentences == null || sentences.length() == 0) continue;
 
-                if ("dynamic".equals(mode)) {
-                    String ttsStr = includeTts ? escHtml(sentences.getJSONObject(0).optString("plain", "")) : "";
-                    String targetWord = includeTts ? sentences.getJSONObject(0).optString("targetWord", "") : "";
-                    String flds = escHtml(safeSentences(sentences).toString()) + SEP
-                        + imgTag + SEP
-                        + meaning + SEP
-                        + hmm + SEP
-                        + ttsStr + SEP
-                        + backImgTag + SEP
-                        + escHtml(targetWord);
-                    long nid = nowMs + noteSeq++;
-                    String sfld = sentences.getJSONObject(0).optString("plain", "DragonMine");
-                    insertNote(db, nid, guid("dynamic", cardId, ""), MODEL_DYN_ID, nowSec, flds, sfld);
-                    insertCard(db, nowMs + cardSeq++, nid, DECK_ID, 0, nowSec, dueCounter++);
-                } else {
-                    for (int s = 0; s < sentences.length(); s++) {
-                        JSONObject sent = sentences.getJSONObject(s);
-                        String rawAnkiCloze = sent.optString("ankiCloze", "");
-                        String clozeText = escHtml(rawAnkiCloze);
-                        TreeSet<Integer> ords = clozeOrdinals(clozeText);
-                        String plain = sent.optString("plain", "").trim();
-                        String targetWord = sent.optString("targetWord", "").trim();
-                        String rawCtx = card.isNull("contextMode") ? "" : card.optString("contextMode", "").trim();
-                        String contextMode = ("off".equals(rawCtx) || "front".equals(rawCtx) || "back".equals(rawCtx))
-                            ? rawCtx
-                            : (storyContext ? "front" : "off");
-                        String backContext = "";
+                    LinkedHashSet<String> cardTargets = parseCardTargetDecks(card);
+                    boolean toReading = wantReqReading && (cardTargets == null || cardTargets.contains("reading"));
+                    boolean toListening = wantReqListening && (cardTargets == null || cardTargets.contains("listening"));
+                    boolean toSpeaking = wantReqSpeaking && (cardTargets == null || cardTargets.contains("speaking"));
+                    boolean toLegacy = wantReqLegacy && (cardTargets == null || cardTargets.contains("legacy"));
+                    if (!toReading && !toListening && !toSpeaking && !toLegacy) continue;
 
-                        if (!"off".equals(contextMode) && sentences.length() > 1) {
-                            LinkedHashSet<String> others = new LinkedHashSet<>();
-                            for (int k = 0; k < sentences.length(); k++) {
-                                String other = sentences.getJSONObject(k).optString("plain", "").trim();
-                                if (!other.isEmpty() && !other.equals(plain)) {
-                                    others.add(other);
-                                }
-                            }
-                            if (!others.isEmpty()) {
-                                Pattern maskPattern = "front".equals(contextMode)
-                                    ? buildMaskPattern(targetWord, rawAnkiCloze)
-                                    : null;
-                                StringBuilder ctxSb = new StringBuilder("<div style='font-size:15px;color:#8fa699;margin-top:8px;line-height:1.45'>");
-                                int idx = 0;
-                                for (String other : others) {
-                                    if (idx++ > 0) ctxSb.append("<br>");
-                                    String line = other;
-                                    if (maskPattern != null) {
-                                        line = maskPattern.matcher(line).replaceAll(Matcher.quoteReplacement("[...]"));
-                                    }
-                                    ctxSb.append(escHtml(line).replace("{", "&#123;").replace("}", "&#125;"));
-                                }
-                                ctxSb.append("</div>");
-                                if ("back".equals(contextMode)) {
-                                    backContext = ctxSb.toString();
-                                } else {
-                                    clozeText = clozeText + ctxSb.toString();
-                                }
-                            }
-                        }
+                    CardMediaHolder media = new CardMediaHolder(card);
 
-                        String pinyinHtml = safeMarkup(sent.optString("pinyinHtml", escHtml(sent.optString("pinyin", ""))));
-                        String ttsStr = includeTts ? escHtml(plain) : "";
-                        String wordTts = includeTts ? targetWord : "";
-                        String lineHint = sent.optString("hint", "").trim();
-                        String effMeaning = lineHint.isEmpty() ? meaning : escHtml(lineHint);
-                        String flds = clozeText + SEP
-                            + imgTag + SEP
-                            + pinyinHtml + SEP
-                            + effMeaning + SEP
-                            + hmm + SEP
-                            + ttsStr + SEP
-                            + backImgTag + SEP
-                            + escHtml(targetWord) + SEP
-                            + escHtml(wordTts) + SEP
-                            + backContext;
-
-                        long nid = nowMs + noteSeq++;
-                        if (ords.isEmpty()) {
-                            throw new IllegalArgumentException("A sentence is missing its cloze: " + plain);
-                        }
-                        insertNote(db, nid, guid("cloze", cardId, sent.getString("id")), MODEL_CLOZE_ID, nowSec, flds, plain);
-                        for (int ord : ords) {
-                            insertCard(db, nowMs + cardSeq++, nid, DECK_ID, ord, nowSec, dueCounter++);
-                        }
+                    if (toReading) {
+                        emitReadingCard(state, card, cardId, sentences);
+                    }
+                    if (toListening) {
+                        emitListeningCard(state, cardId, sentences);
+                    }
+                    if (toSpeaking) {
+                        emitSpeakingCard(state, card, cardId, sentences, media);
+                    }
+                    if (toLegacy) {
+                        emitLegacyCardMulti(state, card, cardId, sentences, mode, includeTts, storyContext, media);
                     }
                 }
+                if (state.totalMultiDeckNotes() == 0) {
+                    throw new IllegalArgumentException("No eligible cards for selected deck(s)");
+                }
+                insertMultiDeckCol(db, deckName, mode, nowSec, nowMs, state);
             }
-
-            insertCol(db, deckName, nowSec, nowMs, dueCounter);
             db.close();
 
             File mediaJsonFile = new File(workDir, "media");
             try (FileOutputStream fos = new FileOutputStream(mediaJsonFile)) {
-                fos.write(mediaMap.toString().getBytes(StandardCharsets.UTF_8));
+                fos.write(state.mediaMap.toString().getBytes(StandardCharsets.UTF_8));
             }
 
             String outName = "DragonMine_" + nowMs + "_" + UUID.randomUUID() + ".apkg";
@@ -201,7 +160,7 @@ public class ApkgBuilder {
             try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(partial))) {
                 addToZip(zos, dbFile, "collection.anki2");
                 addToZip(zos, mediaJsonFile, "media");
-                for (File mf : mediaFiles) {
+                for (File mf : state.mediaFiles) {
                     addToZip(zos, mf, mf.getName());
                 }
             }
@@ -217,6 +176,417 @@ public class ApkgBuilder {
                 partial.delete();
             }
             deleteRecursive(workDir);
+        }
+    }
+
+    private static final class ExportState {
+        final Context ctx;
+        final File workDir;
+        final SQLiteDatabase db;
+        final long nowSec;
+        final long nowMs;
+        final JSONObject mediaMap = new JSONObject();
+        final List<File> mediaFiles = new ArrayList<>();
+        final HashSet<String> seenGuids = new HashSet<>();
+        long noteSeq = 0;
+        long cardSeq = 0;
+        int dueCounter = 1;
+        int readingNotes = 0;
+        int listeningNotes = 0;
+        int speakingNotes = 0;
+        int legacyNotes = 0;
+
+        ExportState(Context ctx, File workDir, SQLiteDatabase db, long nowSec, long nowMs) {
+            this.ctx = ctx;
+            this.workDir = workDir;
+            this.db = db;
+            this.nowSec = nowSec;
+            this.nowMs = nowMs;
+        }
+
+        int totalMultiDeckNotes() {
+            return readingNotes + listeningNotes + speakingNotes + legacyNotes;
+        }
+
+        void recordUniqueGuid(String noteGuid, String cardId, String sentId) {
+            if (!seenGuids.add(noteGuid)) {
+                throw new IllegalArgumentException("Duplicate note ID in export payload: " + cardId + (sentId.isEmpty() ? "" : "/" + sentId));
+            }
+        }
+    }
+
+    private static final class CardMediaHolder {
+        private final JSONObject card;
+        private boolean loaded = false;
+        String imgTag = "";
+        String backImgTag = "";
+
+        CardMediaHolder(JSONObject card) {
+            this.card = card;
+        }
+
+        void ensureLoaded(ExportState state) throws Exception {
+            if (loaded) return;
+            String imgDataUrl = card.isNull("image") ? "" : card.optString("image", "");
+            imgTag = addImage(state.ctx, imgDataUrl, state.workDir, state.mediaMap, state.mediaFiles);
+            String backImgDataUrl = card.isNull("backImage") ? "" : card.optString("backImage", "");
+            backImgTag = (backImgDataUrl.isEmpty() || backImgDataUrl.equals(imgDataUrl))
+                ? imgTag
+                : addImage(state.ctx, backImgDataUrl, state.workDir, state.mediaMap, state.mediaFiles);
+            loaded = true;
+        }
+    }
+
+    private static LinkedHashSet<String> parseRequestedDecks(JSONObject payload) throws Exception {
+        if (!payload.has("decks") || payload.isNull("decks")) {
+            return null;
+        }
+        Object raw = payload.opt("decks");
+        if (!(raw instanceof JSONArray)) {
+            throw new IllegalArgumentException("Invalid decks list in export payload");
+        }
+        JSONArray arr = (JSONArray) raw;
+        if (arr.length() == 0) {
+            return null;
+        }
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        for (int i = 0; i < arr.length(); i++) {
+            if (arr.isNull(i)) {
+                throw new IllegalArgumentException("Invalid deck name in export payload");
+            }
+            Object item = arr.opt(i);
+            if (!(item instanceof String)) {
+                throw new IllegalArgumentException("Invalid deck name in export payload");
+            }
+            String name = ((String) item).trim().toLowerCase(Locale.ROOT);
+            if (!"reading".equals(name) && !"listening".equals(name) && !"speaking".equals(name) && !"legacy".equals(name)) {
+                throw new IllegalArgumentException("Unknown export deck: " + name);
+            }
+            out.add(name);
+        }
+        return out;
+    }
+
+    private static LinkedHashSet<String> parseCardTargetDecks(JSONObject card) {
+        if (card == null || !card.has("targetDecks") || card.isNull("targetDecks")) {
+            return null;
+        }
+        Object raw = card.opt("targetDecks");
+        if (!(raw instanceof JSONArray)) {
+            return new LinkedHashSet<>();
+        }
+        JSONArray arr = (JSONArray) raw;
+        if (arr.length() == 0) {
+            return null;
+        }
+        // Non-empty targetDecks with only unrecognized values returns an empty set (fail-closed routing).
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        for (int i = 0; i < arr.length(); i++) {
+            if (arr.isNull(i)) continue;
+            Object item = arr.opt(i);
+            if (!(item instanceof String)) continue;
+            String name = ((String) item).trim().toLowerCase(Locale.ROOT);
+            if ("reading".equals(name) || "listening".equals(name) || "speaking".equals(name) || "legacy".equals(name)) {
+                out.add(name);
+            }
+        }
+        return out;
+    }
+
+    static String stripClozeMarkup(String s) {
+        if (s == null || s.isEmpty()) return "";
+        String cur = s.replace(SEP, " ").replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ');
+        for (int pass = 0; pass < 10; pass++) {
+            Matcher m = CLOZE_INNER_PATTERN.matcher(cur);
+            if (!m.find()) break;
+            StringBuffer sb = new StringBuffer();
+            do {
+                String body = m.group(1);
+                int sep = body.indexOf("::");
+                String ans = (sep >= 0 ? body.substring(0, sep) : body).trim();
+                m.appendReplacement(sb, Matcher.quoteReplacement(ans));
+            } while (m.find());
+            m.appendTail(sb);
+            cur = sb.toString();
+        }
+        if (cur.indexOf("{{c") >= 0) {
+            Matcher m = CLOZE_PATTERN.matcher(cur);
+            if (m.find()) {
+                StringBuffer sb = new StringBuffer();
+                do {
+                    String body = m.group(2);
+                    int sep = body.indexOf("::");
+                    String ans = (sep >= 0 ? body.substring(0, sep) : body).trim();
+                    m.appendReplacement(sb, Matcher.quoteReplacement(ans));
+                } while (m.find());
+                m.appendTail(sb);
+                cur = sb.toString();
+            }
+        }
+        return cur.trim();
+    }
+
+    private static void emitReadingCard(ExportState state, JSONObject card, String cardId, JSONArray sentences) throws Exception {
+        List<String> lines = new ArrayList<>();
+        for (int s = 0; s < sentences.length(); s++) {
+            JSONObject sent = sentences.getJSONObject(s);
+            String rawPlain = sent.isNull("plain") ? "" : sent.optString("plain", "");
+            String line = stripClozeMarkup(rawPlain);
+            if (line.isEmpty()) {
+                String rawCloze = sent.isNull("ankiCloze") ? "" : sent.optString("ankiCloze", "");
+                line = stripClozeMarkup(rawCloze);
+            }
+            if (!line.isEmpty()) {
+                lines.add(line);
+            }
+        }
+        if (lines.isEmpty()) return;
+
+        StringBuilder sentSb = new StringBuilder();
+        for (int i = 0; i < lines.size(); i++) {
+            if (i > 0) sentSb.append("<br>");
+            sentSb.append(escHtml(lines.get(i)));
+        }
+
+        String rawMeaning = card.isNull("meaning") ? "" : card.optString("meaning", "").replace("\r\n", "\n").replace("\r", "\n").trim();
+        String meaning;
+        if (!rawMeaning.isEmpty()) {
+            meaning = escHtml(rawMeaning);
+        } else {
+            LinkedHashSet<String> hints = new LinkedHashSet<>();
+            for (int s = 0; s < sentences.length(); s++) {
+                JSONObject sent = sentences.getJSONObject(s);
+                String h = sent.isNull("hint") ? "" : sent.optString("hint", "").replace(SEP, " ").replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ').trim();
+                if (!h.isEmpty()) {
+                    hints.add(h);
+                }
+            }
+            StringBuilder hintSb = new StringBuilder();
+            int idx = 0;
+            for (String h : hints) {
+                if (idx++ > 0) hintSb.append("; ");
+                hintSb.append(h);
+            }
+            meaning = escHtml(hintSb.toString());
+        }
+
+        String noteGuid = guid("reading", cardId, "");
+        state.recordUniqueGuid(noteGuid, cardId, "");
+        long nid = state.nowMs + state.noteSeq++;
+        String flds = sentSb.toString() + SEP + meaning;
+        insertNote(state.db, nid, noteGuid, MODEL_READING_ID, state.nowSec, " dragonmine reading ", flds, lines.get(0));
+        insertCard(state.db, state.nowMs + state.cardSeq++, nid, DECK_READING_ID, 0, state.nowSec, state.dueCounter++);
+        state.readingNotes++;
+    }
+
+    private static void emitListeningCard(ExportState state, String cardId, JSONArray sentences) throws Exception {
+        for (int s = 0; s < sentences.length(); s++) {
+            JSONObject sent = sentences.getJSONObject(s);
+            String rawPlain = sent.isNull("plain") ? "" : sent.optString("plain", "");
+            String line = stripClozeMarkup(rawPlain);
+            if (line.isEmpty()) {
+                String rawCloze = sent.isNull("ankiCloze") ? "" : sent.optString("ankiCloze", "");
+                line = stripClozeMarkup(rawCloze);
+            }
+            if (line.isEmpty()) continue;
+
+            String sentId = sent.isNull("id") ? "" : sent.optString("id", "").trim();
+            if (sentId.isEmpty()) {
+                throw new IllegalArgumentException("A sentence is missing its ID");
+            }
+            String noteGuid = guid("listening", cardId, sentId);
+            state.recordUniqueGuid(noteGuid, cardId, sentId);
+            long nid = state.nowMs + state.noteSeq++;
+            insertNote(state.db, nid, noteGuid, MODEL_LISTENING_ID, state.nowSec, " dragonmine listening ", escHtml(line), line);
+            insertCard(state.db, state.nowMs + state.cardSeq++, nid, DECK_LISTENING_ID, 0, state.nowSec, state.dueCounter++);
+            state.listeningNotes++;
+        }
+    }
+
+    private static void emitSpeakingCard(ExportState state, JSONObject card, String cardId, JSONArray sentences, CardMediaHolder media) throws Exception {
+        Object rawCardSource = (card != null && card.has("sourceType") && !card.isNull("sourceType")) ? card.opt("sourceType") : "native";
+        if (!(rawCardSource instanceof String) || "ai".equalsIgnoreCase(stripUnicodeWs((String) rawCardSource))) {
+            return;
+        }
+        for (int s = 0; s < sentences.length(); s++) {
+            JSONObject sent = sentences.getJSONObject(s);
+            Object rawSentSource = (sent.has("sourceType") && !sent.isNull("sourceType")) ? sent.opt("sourceType") : "";
+            if (!(rawSentSource instanceof String) || "ai".equalsIgnoreCase(stripUnicodeWs((String) rawSentSource))) {
+                continue;
+            }
+            String rawAnkiCloze = sent.isNull("ankiCloze") ? "" : sent.optString("ankiCloze", "");
+            String clozeText = escHtml(rawAnkiCloze);
+            TreeSet<Integer> ords = clozeOrdinals(clozeText);
+            if (ords.isEmpty()) {
+                continue;
+            }
+            String rawPlain = sent.isNull("plain") ? "" : sent.optString("plain", "");
+            String plain = stripClozeMarkup(rawPlain);
+            String ttsPlain = plain.isEmpty() ? stripClozeMarkup(rawAnkiCloze) : plain;
+            if (ttsPlain.isEmpty()) {
+                continue;
+            }
+            String sentId = sent.isNull("id") ? "" : sent.optString("id", "").trim();
+            if (sentId.isEmpty()) {
+                throw new IllegalArgumentException("A sentence is missing its ID");
+            }
+            String noteGuid = guid("speaking", cardId, sentId);
+            state.recordUniqueGuid(noteGuid, cardId, sentId);
+            media.ensureLoaded(state);
+
+            long nid = state.nowMs + state.noteSeq++;
+            String flds = clozeText + SEP
+                + escHtml(ttsPlain) + SEP
+                + media.imgTag + SEP
+                + media.backImgTag;
+            insertNote(state.db, nid, noteGuid, MODEL_SPEAKING_ID, state.nowSec, " dragonmine speaking ", flds, ttsPlain);
+            for (int ord : ords) {
+                insertCard(state.db, state.nowMs + state.cardSeq++, nid, DECK_SPEAKING_ID, ord, state.nowSec, state.dueCounter++);
+            }
+            state.speakingNotes++;
+        }
+    }
+
+    private static void emitLegacyCard(ExportState state, JSONObject card, String mode, boolean includeTts, boolean storyContext, boolean skipMissingCloze) throws Exception {
+        String cardId = card.getString("id");
+        CardMediaHolder media = new CardMediaHolder(card);
+        media.ensureLoaded(state);
+        JSONArray sentences = card.optJSONArray("sentences");
+        if (sentences == null || sentences.length() == 0) return;
+        emitLegacyCore(state, card, cardId, sentences, mode, includeTts, storyContext, media, skipMissingCloze, false);
+    }
+
+    private static void emitLegacyCardMulti(ExportState state, JSONObject card, String cardId, JSONArray sentences, String mode, boolean includeTts, boolean storyContext, CardMediaHolder media) throws Exception {
+        emitLegacyCore(state, card, cardId, sentences, mode, includeTts, storyContext, media, true, true);
+    }
+
+    private static void emitLegacyCore(ExportState state, JSONObject card, String cardId, JSONArray sentences, String mode, boolean includeTts, boolean storyContext, CardMediaHolder media, boolean skipMissingCloze, boolean checkDupGuid) throws Exception {
+        String meaning = escHtml(card.optString("meaning", ""));
+        String hmm = escHtml(card.optString("hmm", ""));
+
+        if ("dynamic".equals(mode)) {
+            JSONObject firstPlainSent = null;
+            String firstPlain = "";
+            for (int s = 0; s < sentences.length(); s++) {
+                JSONObject cand = sentences.getJSONObject(s);
+                String candPlain = cand.isNull("plain") ? "" : stripUnicodeWs(cand.optString("plain", ""));
+                if (!candPlain.isEmpty()) {
+                    firstPlainSent = cand;
+                    firstPlain = cand.optString("plain", "");
+                    break;
+                }
+            }
+            if (firstPlainSent == null) {
+                return;
+            }
+            String noteGuid = guid("dynamic", cardId, "");
+            if (checkDupGuid) {
+                state.recordUniqueGuid(noteGuid, cardId, "");
+            }
+            media.ensureLoaded(state);
+            String ttsStr = includeTts ? escHtml(firstPlain) : "";
+            String targetWord = includeTts ? (firstPlainSent.isNull("targetWord") ? "" : firstPlainSent.optString("targetWord", "")) : "";
+            String flds = escHtml(safeSentences(sentences).toString()) + SEP
+                + media.imgTag + SEP
+                + meaning + SEP
+                + hmm + SEP
+                + ttsStr + SEP
+                + media.backImgTag + SEP
+                + escHtml(targetWord);
+            long nid = state.nowMs + state.noteSeq++;
+            String sfld = firstPlain;
+            insertNote(state.db, nid, noteGuid, MODEL_DYN_ID, state.nowSec, flds, sfld);
+            insertCard(state.db, state.nowMs + state.cardSeq++, nid, DECK_ID, 0, state.nowSec, state.dueCounter++);
+            state.legacyNotes++;
+        } else {
+            for (int s = 0; s < sentences.length(); s++) {
+                JSONObject sent = sentences.getJSONObject(s);
+                String rawAnkiCloze = sent.optString("ankiCloze", "");
+                String clozeText = escHtml(rawAnkiCloze);
+                TreeSet<Integer> ords = clozeOrdinals(clozeText);
+                if (skipMissingCloze && ords.isEmpty()) {
+                    continue;
+                }
+                String plain = sent.optString("plain", "").trim();
+                String targetWord = sent.optString("targetWord", "").trim();
+                String rawCtx = card.isNull("contextMode") ? "" : card.optString("contextMode", "").trim();
+                String contextMode = ("off".equals(rawCtx) || "front".equals(rawCtx) || "back".equals(rawCtx))
+                    ? rawCtx
+                    : (storyContext ? "front" : "off");
+                String backContext = "";
+
+                if (!"off".equals(contextMode) && sentences.length() > 1) {
+                    LinkedHashSet<String> others = new LinkedHashSet<>();
+                    for (int k = 0; k < sentences.length(); k++) {
+                        String other = sentences.getJSONObject(k).optString("plain", "").trim();
+                        if (!other.isEmpty() && !other.equals(plain)) {
+                            others.add(other);
+                        }
+                    }
+                    if (!others.isEmpty()) {
+                        Pattern maskPattern = "front".equals(contextMode)
+                            ? buildMaskPattern(targetWord, rawAnkiCloze)
+                            : null;
+                        StringBuilder ctxSb = new StringBuilder("<div style='font-size:15px;color:#8fa699;margin-top:8px;line-height:1.45'>");
+                        int idx = 0;
+                        for (String other : others) {
+                            if (idx++ > 0) ctxSb.append("<br>");
+                            String line = other;
+                            if (maskPattern != null) {
+                                line = maskPattern.matcher(line).replaceAll(Matcher.quoteReplacement("[...]"));
+                            }
+                            ctxSb.append(escHtml(line).replace("{", "&#123;").replace("}", "&#125;"));
+                        }
+                        ctxSb.append("</div>");
+                        if ("back".equals(contextMode)) {
+                            backContext = ctxSb.toString();
+                        } else {
+                            clozeText = clozeText + ctxSb.toString();
+                        }
+                    }
+                }
+
+                if (ords.isEmpty()) {
+                    throw new IllegalArgumentException("A sentence is missing its cloze: " + plain);
+                }
+                String sentId;
+                if (skipMissingCloze) {
+                    sentId = sent.isNull("id") ? "" : sent.optString("id", "").trim();
+                    if (sentId.isEmpty()) {
+                        throw new IllegalArgumentException("A sentence is missing its ID");
+                    }
+                } else {
+                    sentId = sent.getString("id");
+                }
+                String noteGuid = guid("cloze", cardId, sentId);
+                if (checkDupGuid) {
+                    state.recordUniqueGuid(noteGuid, cardId, sentId);
+                }
+                media.ensureLoaded(state);
+
+                String pinyinHtml = safeMarkup(sent.optString("pinyinHtml", escHtml(sent.optString("pinyin", ""))));
+                String ttsStr = includeTts ? escHtml(plain) : "";
+                String wordTts = includeTts ? targetWord : "";
+                String lineHint = sent.optString("hint", "").trim();
+                String effMeaning = lineHint.isEmpty() ? meaning : escHtml(lineHint);
+                String flds = clozeText + SEP
+                    + media.imgTag + SEP
+                    + pinyinHtml + SEP
+                    + effMeaning + SEP
+                    + hmm + SEP
+                    + ttsStr + SEP
+                    + media.backImgTag + SEP
+                    + escHtml(targetWord) + SEP
+                    + escHtml(wordTts) + SEP
+                    + backContext;
+
+                long nid = state.nowMs + state.noteSeq++;
+                insertNote(state.db, nid, noteGuid, MODEL_CLOZE_ID, state.nowSec, flds, plain);
+                for (int ord : ords) {
+                    insertCard(state.db, state.nowMs + state.cardSeq++, nid, DECK_ID, ord, state.nowSec, state.dueCounter++);
+                }
+                state.legacyNotes++;
+            }
         }
     }
 
@@ -512,7 +882,7 @@ public class ApkgBuilder {
         while (m.find()) {
             String body = m.group(2);
             int sep = body.indexOf("::");
-            String ans = (sep >= 0 ? body.substring(0, sep) : body).trim();
+            String ans = stripUnicodeWs(sep >= 0 ? body.substring(0, sep) : body);
             if (ans.isEmpty()) continue;
             ords.add(Integer.parseInt(m.group(1)) - 1);
         }
@@ -678,7 +1048,7 @@ public class ApkgBuilder {
         db.execSQL("CREATE INDEX ix_notes_csum ON notes (csum)");
     }
 
-    private static void insertCol(SQLiteDatabase db, String deckName, long nowSec, long nowMs, int nextPos) throws Exception {
+    private static JSONObject buildLegacyModels(long nowSec) throws Exception {
         String css = ".card { font-family: 'Noto Sans SC', sans-serif; font-size: 22px; text-align: center; color: #f7f2e7; background: #101713; padding: 16px; } " +
                      ".cloze { font-weight: bold; color: #e2c685; } " +
                      ".scene-img img { max-width: 100%; border-radius: 12px; margin: 12px auto; border: 1px solid #d4af6a; display: block; } " +
@@ -740,10 +1110,41 @@ public class ApkgBuilder {
         JSONObject models = new JSONObject();
         models.put(String.valueOf(MODEL_CLOZE_ID), clozeModel);
         models.put(String.valueOf(MODEL_DYN_ID), dynModel);
+        return models;
+    }
 
+    private static JSONObject makeBaseModel(long id, String name, int type, long deckId, String css, long nowSec, String[] fieldNames, String tmplName, String qfmt, String afmt) throws Exception {
+        JSONObject model = new JSONObject();
+        model.put("id", id);
+        model.put("name", name);
+        model.put("type", type);
+        model.put("mod", nowSec);
+        model.put("usn", -1);
+        model.put("sortf", 0);
+        model.put("did", deckId);
+        model.put("css", css);
+        model.put("latexPre", "");
+        model.put("latexPost", "");
+        model.put("req", new JSONArray("[[0,\"any\",[0]]]"));
+        model.put("tags", new JSONArray());
+        model.put("vers", new JSONArray());
+        model.put("flds", makeFields(fieldNames));
+        JSONObject tmpl = new JSONObject();
+        tmpl.put("name", tmplName);
+        tmpl.put("ord", 0);
+        tmpl.put("qfmt", qfmt);
+        tmpl.put("afmt", afmt);
+        tmpl.put("bqfmt", "");
+        tmpl.put("bafmt", "");
+        tmpl.put("did", JSONObject.NULL);
+        model.put("tmpls", new JSONArray().put(tmpl));
+        return model;
+    }
+
+    private static JSONObject makeDeck(long id, String name, String desc, long confId, long nowSec) throws Exception {
         JSONObject deck = new JSONObject();
-        deck.put("id", DECK_ID);
-        deck.put("name", deckName);
+        deck.put("id", id);
+        deck.put("name", name);
         deck.put("mod", nowSec);
         deck.put("usn", -1);
         deck.put("lrnToday", new JSONArray("[0,0]"));
@@ -752,25 +1153,179 @@ public class ApkgBuilder {
         deck.put("timeToday", new JSONArray("[0,0]"));
         deck.put("collapsed", false);
         deck.put("browserCollapsed", false);
-        deck.put("desc", "Mined with DragonMine");
+        deck.put("desc", desc);
         deck.put("dyn", 0);
-        deck.put("conf", 1);
+        deck.put("conf", confId);
         deck.put("extendNew", 10);
         deck.put("extendRev", 50);
+        return deck;
+    }
 
+    private static JSONObject makeDeckConfig(long id, String name, long nowSec, int newPerDay, boolean autoplay, boolean replayq) throws Exception {
+        JSONObject cfg = new JSONObject();
+        cfg.put("id", id);
+        cfg.put("name", name);
+        cfg.put("mod", nowSec);
+        cfg.put("usn", -1);
+        cfg.put("maxTaken", 60);
+        cfg.put("autoplay", autoplay);
+        cfg.put("timer", 0);
+        cfg.put("replayq", replayq);
+        JSONObject newCfg = new JSONObject();
+        newCfg.put("bury", true);
+        newCfg.put("delays", new JSONArray("[1,10]"));
+        newCfg.put("initialFactor", 2500);
+        newCfg.put("ints", new JSONArray("[1,4,7]"));
+        newCfg.put("order", 1);
+        newCfg.put("perDay", newPerDay);
+        cfg.put("new", newCfg);
+        JSONObject revCfg = new JSONObject();
+        revCfg.put("bury", true);
+        revCfg.put("ease4", 1.3);
+        revCfg.put("fuzz", 0.05);
+        revCfg.put("ivlFct", 1);
+        revCfg.put("maxIvl", 36500);
+        revCfg.put("minSpace", 1);
+        revCfg.put("perDay", 200);
+        cfg.put("rev", revCfg);
+        JSONObject lapseCfg = new JSONObject();
+        lapseCfg.put("delays", new JSONArray("[10]"));
+        lapseCfg.put("leechAction", 0);
+        lapseCfg.put("leechFails", 8);
+        lapseCfg.put("minInt", 1);
+        lapseCfg.put("mult", 0);
+        cfg.put("lapse", lapseCfg);
+        return cfg;
+    }
+
+    private static void insertCol(SQLiteDatabase db, String deckName, long nowSec, long nowMs, int nextPos) throws Exception {
+        JSONObject models = buildLegacyModels(nowSec);
+        JSONObject deck = makeDeck(DECK_ID, deckName, "Mined with DragonMine", 1, nowSec);
         JSONObject decks = new JSONObject();
         decks.put(String.valueOf(DECK_ID), deck);
-        JSONObject defaultDeck = new JSONObject(deck.toString());
-        defaultDeck.put("id", 1);
-        defaultDeck.put("name", "Default");
-        defaultDeck.put("desc", "");
-        decks.put("1", defaultDeck);
+        decks.put("1", makeDeck(1, "Default", "", 1, nowSec));
 
         String conf = "{\"nextPos\":" + nextPos + ",\"estTimes\":true,\"activeDecks\":[" + DECK_ID + "],\"sortType\":\"noteFld\",\"timeLim\":0,\"sortBackwards\":false,\"addToCur\":true,\"curDeck\":" + DECK_ID + ",\"newBury\":true,\"newSpread\":0,\"dueCounts\":true,\"curModel\":" + MODEL_CLOZE_ID + ",\"collapseTime\":1200}";
-        String dconf = "{\"1\":{\"id\":1,\"name\":\"Default\",\"mod\":0,\"usn\":0,\"maxTaken\":60,\"autoplay\":true,\"timer\":0,\"replayq\":true,\"new\":{\"bury\":true,\"delays\":[1,10],\"initialFactor\":2500,\"ints\":[1,4,7],\"order\":1,\"perDay\":20},\"rev\":{\"bury\":true,\"ease4\":1.3,\"fuzz\":0.05,\"ivlFct\":1,\"maxIvl\":36500,\"minSpace\":1,\"perDay\":200},\"lapse\":{\"delays\":[10],\"leechAction\":0,\"leechFails\":8,\"minInt\":1,\"mult\":0}}}";
 
         db.execSQL("INSERT INTO col VALUES (1,?,?,?,?,0,0,0,?,?,?,?,'{}')", new Object[]{
-            nowSec, nowMs, nowMs, 11, conf, models.toString(), decks.toString(), dconf
+            nowSec, nowMs, nowMs, 11, conf, models.toString(), decks.toString(), DEFAULT_DCONF_JSON
+        });
+    }
+
+    private static void insertMultiDeckCol(SQLiteDatabase db, String deckName, String mode, long nowSec, long nowMs, ExportState state) throws Exception {
+        JSONObject models = new JSONObject();
+        JSONObject decks = new JSONObject();
+        decks.put("1", makeDeck(1, "Default", "", 1, nowSec));
+        JSONObject dconf = new JSONObject(DEFAULT_DCONF_JSON);
+        JSONArray activeDecks = new JSONArray();
+        long firstDeckId = 0L;
+        long firstModelId = 0L;
+
+        if (state.readingNotes > 0) {
+            String readingCss = ".card { font-family: 'Noto Sans SC', sans-serif; font-size: 21px; color: #f7f2e7; background: #101713; padding: 18px; } " +
+                                ".reading-front { text-align: left; line-height: 1.75; } " +
+                                ".reading-back { font-size: 18px; color: #d6ded8; text-align: left; line-height: 1.55; margin-top: 10px; }";
+            models.put(String.valueOf(MODEL_READING_ID), makeBaseModel(
+                MODEL_READING_ID,
+                DECK_READING_NAME,
+                0,
+                DECK_READING_ID,
+                readingCss,
+                nowSec,
+                new String[]{"Sentences", "Meaning"},
+                "Reading",
+                "<div class='reading-front'>{{Sentences}}</div>",
+                "<div class='reading-front'>{{Sentences}}</div><hr id='answer'><div class='reading-back'>{{Meaning}}</div>"
+            ));
+            decks.put(String.valueOf(DECK_READING_ID), makeDeck(DECK_READING_ID, DECK_READING_NAME, "DragonMine Reading Pack", DCONF_READING_ID, nowSec));
+            dconf.put(String.valueOf(DCONF_READING_ID), makeDeckConfig(DCONF_READING_ID, DECK_READING_NAME, nowSec, 12, false, false));
+            activeDecks.put(DECK_READING_ID);
+            if (firstDeckId == 0L) {
+                firstDeckId = DECK_READING_ID;
+                firstModelId = MODEL_READING_ID;
+            }
+        }
+
+        if (state.listeningNotes > 0) {
+            String listeningCss = ".card { font-family: 'Noto Sans SC', sans-serif; font-size: 24px; text-align: center; color: #f7f2e7; background: #101713; padding: 20px; } " +
+                                  ".listen-front { margin: 24px 0; } " +
+                                  ".listen-back { line-height: 1.6; }";
+            models.put(String.valueOf(MODEL_LISTENING_ID), makeBaseModel(
+                MODEL_LISTENING_ID,
+                DECK_LISTENING_NAME,
+                0,
+                DECK_LISTENING_ID,
+                listeningCss,
+                nowSec,
+                new String[]{"Sentence"},
+                "Listening",
+                "<div class='listen-front'>{{tts zh_CN:Sentence}}</div>",
+                "<div class='listen-back'>{{Sentence}}</div>"
+            ));
+            decks.put(String.valueOf(DECK_LISTENING_ID), makeDeck(DECK_LISTENING_ID, DECK_LISTENING_NAME, "DragonMine Listening", DCONF_LISTENING_ID, nowSec));
+            dconf.put(String.valueOf(DCONF_LISTENING_ID), makeDeckConfig(DCONF_LISTENING_ID, DECK_LISTENING_NAME, nowSec, 20, true, false));
+            activeDecks.put(DECK_LISTENING_ID);
+            if (firstDeckId == 0L) {
+                firstDeckId = DECK_LISTENING_ID;
+                firstModelId = MODEL_LISTENING_ID;
+            }
+        }
+
+        if (state.speakingNotes > 0) {
+            String speakingCss = ".card { font-family: 'Noto Sans SC', sans-serif; font-size: 22px; text-align: center; color: #f7f2e7; background: #101713; padding: 16px; } " +
+                                 ".cloze { font-weight: bold; color: #e2c685; } " +
+                                 ".scene-img img { max-width: 100%; border-radius: 12px; margin: 12px auto; border: 1px solid #d4af6a; display: block; } " +
+                                 ".tts { margin-top: 10px; }";
+            models.put(String.valueOf(MODEL_SPEAKING_ID), makeBaseModel(
+                MODEL_SPEAKING_ID,
+                DECK_SPEAKING_NAME,
+                1,
+                DECK_SPEAKING_ID,
+                speakingCss,
+                nowSec,
+                new String[]{"Text", "TTS", "Image", "BackImage"},
+                "Speaking Cloze",
+                "<div class='speak-front'>{{cloze:Text}}</div>{{#Image}}<div class='scene-img'>{{Image}}</div>{{/Image}}",
+                "<div class='speak-back'>{{cloze:Text}}</div><hr id='answer'>{{#BackImage}}<div class='scene-img'>{{BackImage}}</div>{{/BackImage}}{{#TTS}}<div class='tts'>{{tts zh_CN:TTS}}</div>{{/TTS}}"
+            ));
+            decks.put(String.valueOf(DECK_SPEAKING_ID), makeDeck(DECK_SPEAKING_ID, DECK_SPEAKING_NAME, "DragonMine Speaking (Native Only)", DCONF_SPEAKING_ID, nowSec));
+            dconf.put(String.valueOf(DCONF_SPEAKING_ID), makeDeckConfig(DCONF_SPEAKING_ID, DECK_SPEAKING_NAME, nowSec, 20, true, true));
+            activeDecks.put(DECK_SPEAKING_ID);
+            if (firstDeckId == 0L) {
+                firstDeckId = DECK_SPEAKING_ID;
+                firstModelId = MODEL_SPEAKING_ID;
+            }
+        }
+
+        if (state.legacyNotes > 0) {
+            JSONObject legacyModels = buildLegacyModels(nowSec);
+            models.put(String.valueOf(MODEL_CLOZE_ID), legacyModels.getJSONObject(String.valueOf(MODEL_CLOZE_ID)));
+            models.put(String.valueOf(MODEL_DYN_ID), legacyModels.getJSONObject(String.valueOf(MODEL_DYN_ID)));
+            decks.put(String.valueOf(DECK_ID), makeDeck(DECK_ID, deckName, "Mined with DragonMine", 1, nowSec));
+            activeDecks.put(DECK_ID);
+            if (firstDeckId == 0L) {
+                firstDeckId = DECK_ID;
+                firstModelId = "dynamic".equals(mode) ? MODEL_DYN_ID : MODEL_CLOZE_ID;
+            }
+        }
+
+        JSONObject confObj = new JSONObject();
+        confObj.put("nextPos", state.dueCounter);
+        confObj.put("estTimes", true);
+        confObj.put("activeDecks", activeDecks);
+        confObj.put("sortType", "noteFld");
+        confObj.put("timeLim", 0);
+        confObj.put("sortBackwards", false);
+        confObj.put("addToCur", true);
+        confObj.put("curDeck", firstDeckId);
+        confObj.put("newBury", true);
+        confObj.put("newSpread", 0);
+        confObj.put("dueCounts", true);
+        confObj.put("curModel", firstModelId);
+        confObj.put("collapseTime", 1200);
+
+        db.execSQL("INSERT INTO col VALUES (1,?,?,?,?,0,0,0,?,?,?,?,'{}')", new Object[]{
+            nowSec, nowMs, nowMs, 11, confObj.toString(), models.toString(), decks.toString(), dconf.toString()
         });
     }
 
@@ -791,9 +1346,13 @@ public class ApkgBuilder {
     }
 
     private static void insertNote(SQLiteDatabase db, long id, String guid, long mid, long mod, String flds, String sfld) throws Exception {
+        insertNote(db, id, guid, mid, mod, " dragonmine ", flds, sfld);
+    }
+
+    private static void insertNote(SQLiteDatabase db, long id, String guid, long mid, long mod, String tags, String flds, String sfld) throws Exception {
         long csum = fieldChecksum(sfld);
         db.execSQL("INSERT INTO notes VALUES (?,?,?,?,?,?,?,?,?,0,'')", new Object[]{
-            id, guid, mid, mod, -1, " dragonmine ", flds, sfld, csum
+            id, guid, mid, mod, -1, tags, flds, sfld, csum
         });
     }
 
@@ -815,7 +1374,9 @@ public class ApkgBuilder {
 
     private static String escHtml(String s) {
         if (s == null) return "";
-        return s.replace(SEP, " ")
+        return s.replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .replace(SEP, " ")
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")

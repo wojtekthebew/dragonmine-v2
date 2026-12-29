@@ -15,7 +15,7 @@ const AAPT2 = path.join(SDK, 'build-tools', '35.0.0', 'aapt2');
 const D8 = path.join(SDK, 'cmdline-tools', 'latest', 'bin', 'd8');
 const ANDROID_JAR = path.join(SDK, 'platforms', 'android-34', 'android.jar');
 
-const JS_FILES = ['dm-icons.js', 'dm-media.js', 'v2-store.js', 'v2-words.js', 'v2-shell.js', 'shot-editor.js', 'ocr-helper.js', 'pinyin_dict.js'];
+const JS_FILES = ['dm-icons.js', 'dm-media.js', 'dm-batch.js', 'v2-store.js', 'v2-words.js', 'v2-shell.js', 'shot-editor.js', 'ocr-helper.js', 'pinyin_dict.js'];
 const JAVA_FILES = [
   'ApkgBuilder.java',
   'ApkgFileProvider.java',
@@ -239,7 +239,7 @@ test('index.html asset refs exist, no speakLine/blurBox bugs, static HTML IDs un
 });
 
 test('UI files contain zero cartoon emoji slop', () => {
-  const uiFiles = ['index.html', 'dm-theme.css', 'dm-icons.js', 'dm-media.js', 'v2-shell.js', 'v2-words.js', 'shot-editor.js'];
+  const uiFiles = ['index.html', 'dm-theme.css', 'dm-icons.js', 'dm-media.js', 'dm-batch.js', 'v2-shell.js', 'v2-words.js', 'shot-editor.js'];
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]|&#x1F[0-9A-Fa-f]+;/gu;
   const hits = [];
   for (const f of uiFiles) {
@@ -3038,7 +3038,7 @@ test('M2-i8 regressions: addSentenceSlot/onNativeLaunch sharedText queue & flush
   }
 });
 
-test('M2-i9 regressions: unqueued async save slot reset, empty-slot reuse, 4-line cap preservation, FIFO onNativeLaunch, has-draft sync, shot-editor hardening', async () => {
+test('M2-i9 regressions: unqueued async save slot reset, empty-slot reuse, 12-line cap preservation, FIFO onNativeLaunch, has-draft sync, shot-editor hardening', async () => {
   const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
   const shotSrc = fs.readFileSync(path.join(WWW, 'shot-editor.js'), 'utf8');
   const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
@@ -3201,23 +3201,24 @@ test('M2-i9 regressions: unqueued async save slot reset, empty-slot reuse, 4-lin
     assert.strictEqual(hReuse4.sb.applySharedTextToDraft('四槽'), true);
     assert.deepStrictEqual(Array.from(hReuse4.sb.sentenceSlots, s => s.text), ['B1', 'B2', 'B3', '四槽']);
 
-    // Direct 4-line cap
-    const hFull = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('B1'), mkSlot('B2'), mkSlot('B3'), mkSlot('B4')] });
-    assert.strictEqual(hFull.sb.applySharedTextToDraft('B5'), false);
-    assert.deepStrictEqual(Array.from(hFull.sb.sentenceSlots, s => s.text), ['B1', 'B2', 'B3', 'B4']);
+    // Direct 12-line cap
+    const b12 = Array.from({ length: 12 }, (_, i) => 'B' + (i + 1));
+    const hFull = makeI9LaunchSandbox({ sentenceSlots: b12.map(t => mkSlot(t)) });
+    assert.strictEqual(hFull.sb.applySharedTextToDraft('B13'), false);
+    assert.deepStrictEqual(Array.from(hFull.sb.sentenceSlots, s => s.text), b12);
     assert.strictEqual(hFull.draftSaves.length, 0, 'capped applySharedTextToDraft must not call v2SaveMineDraft');
-    assert.deepStrictEqual(hFull.toasts, ['Max 4 lines per scene']);
+    assert.deepStrictEqual(hFull.toasts, ['Max 12 lines per scene']);
 
-    // Queued 4-line cap preservation & drain after freeing a slot
+    // Queued 12-line cap preservation & drain after freeing a slot
     hFull.toasts.length = 0;
-    hFull.sb._pendingSharedText = 'B5';
+    hFull.sb._pendingSharedText = 'B13';
     assert.strictEqual(hFull.sb.window._flushPendingSharedText(), false);
-    assert.strictEqual(hFull.sb._pendingSharedText, 'B5', '4-line cap must keep _pendingSharedText queued');
+    assert.strictEqual(hFull.sb._pendingSharedText, 'B13', '12-line cap must keep _pendingSharedText queued');
     assert.strictEqual(hFull.draftSaves.length, 0);
-    assert.deepStrictEqual(hFull.toasts, ['Max 4 lines per scene — shared text kept queued']);
+    assert.deepStrictEqual(hFull.toasts, ['Max 12 lines per scene — shared text kept queued']);
     hFull.sb.sentenceSlots.pop();
     assert.strictEqual(hFull.sb.window._flushPendingSharedText(), true);
-    assert.deepStrictEqual(Array.from(hFull.sb.sentenceSlots, s => s.text), ['B1', 'B2', 'B3', 'B5']);
+    assert.deepStrictEqual(Array.from(hFull.sb.sentenceSlots, s => s.text), b12.slice(0, 11).concat(['B13']));
     assert.strictEqual(hFull.sb._pendingSharedText, '');
 
     // Null element skipped safely
@@ -3237,37 +3238,38 @@ test('M2-i9 regressions: unqueued async save slot reset, empty-slot reuse, 4-lin
     assert.strictEqual(hBusy.draftSaves.length, 0);
   }
 
-  // 3. 4-line / 2-line saveSceneCard() failure vs success with queued _pendingSharedText
+  // 3. 12-line / 2-line saveSceneCard() failure vs success with queued _pendingSharedText
   {
-    // 4 lines + saveCards() returns false
+    const l12 = Array.from({ length: 12 }, (_, i) => 'L' + (i + 1));
+    // 12 lines + saveCards() returns false
     let res1;
     const h1 = makeI9LaunchSandbox({
       currentImageData: dataPng,
-      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })],
+      sentenceSlots: l12.map(t => mkSlot(t, { 0: 1 })),
       persistMediaDataUrl: () => new Promise(r => { res1 = r; })
     });
     h1.setSaveCards(() => { h1.toasts.push('Could not save changes. Your saved cards are unchanged.'); return false; });
     h1.sb.saveSceneCard();
-    h1.sb._pendingSharedText = 'L5';
+    h1.sb._pendingSharedText = 'L13';
     res1(refC);
     await new Promise(r => setImmediate(r));
-    assert.deepStrictEqual(Array.from(h1.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3', 'L4']);
-    assert.strictEqual(h1.sb._pendingSharedText, 'L5');
-    assert.deepStrictEqual(h1.toasts, ['Could not save changes. Your saved cards are unchanged.'], 'failed 4-line save toast must not be clobbered');
+    assert.deepStrictEqual(Array.from(h1.sb.sentenceSlots, s => s.text), l12);
+    assert.strictEqual(h1.sb._pendingSharedText, 'L13');
+    assert.deepStrictEqual(h1.toasts, ['Could not save changes. Your saved cards are unchanged.'], 'failed 12-line save toast must not be clobbered');
 
-    // 4 lines + persistMediaDataUrl rejects
+    // 12 lines + persistMediaDataUrl rejects
     let rej2;
     const h2 = makeI9LaunchSandbox({
       currentImageData: dataPng,
-      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })],
+      sentenceSlots: l12.map(t => mkSlot(t, { 0: 1 })),
       persistMediaDataUrl: () => new Promise((_r, rej) => { rej2 = rej; })
     });
     h2.sb.saveSceneCard();
-    h2.sb._pendingSharedText = 'L5';
+    h2.sb._pendingSharedText = 'L13';
     rej2(new Error('DISK_FULL'));
     await new Promise(r => setImmediate(r));
-    assert.deepStrictEqual(Array.from(h2.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3', 'L4']);
-    assert.strictEqual(h2.sb._pendingSharedText, 'L5');
+    assert.deepStrictEqual(Array.from(h2.sb.sentenceSlots, s => s.text), l12);
+    assert.strictEqual(h2.sb._pendingSharedText, 'L13');
     assert.deepStrictEqual(h2.toasts, ['Could not save scene: DISK_FULL'], 'rejected persistMediaDataUrl toast must not be clobbered');
 
     // 2 lines + saveCards() returns false -> queued text still flushes, save-error toast intact
@@ -3286,24 +3288,25 @@ test('M2-i9 regressions: unqueued async save slot reset, empty-slot reuse, 4-lin
     assert.strictEqual(h3.sb._pendingSharedText, '');
     assert.deepStrictEqual(h3.toasts, ['Could not save changes. Your saved cards are unchanged.']);
 
-    // 4 lines + save succeeds -> resets to 1 blank slot then flushes L5 into slot 0
+    // 12 lines + save succeeds -> resets to 1 blank slot then flushes L13 into slot 0
     let res4;
     const h4 = makeI9LaunchSandbox({
       currentImageData: dataPng,
-      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })],
+      sentenceSlots: l12.map(t => mkSlot(t, { 0: 1 })),
       persistMediaDataUrl: () => new Promise(r => { res4 = r; })
     });
     h4.sb.saveSceneCard();
-    h4.sb._pendingSharedText = 'L5';
+    h4.sb._pendingSharedText = 'L13';
     res4(refC);
     await new Promise(r => setImmediate(r));
-    assert.deepStrictEqual(Array.from(h4.sb.sentenceSlots, s => s.text), ['L5']);
+    assert.deepStrictEqual(Array.from(h4.sb.sentenceSlots, s => s.text), ['L13']);
     assert.strictEqual(h4.sb._pendingSharedText, '');
     assert.deepStrictEqual(h4.toasts, ['Saved scene card!']);
   }
 
   // 4. M1 — onNativeLaunch() FIFO order wired to real extracted v2-shell.js openQuickMine()
   {
+    const a12 = Array.from({ length: 12 }, (_, i) => String.fromCharCode(65 + i));
     // Room available
     const hRoom = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('原')], useRealOpenQuickMine: true });
     hRoom.sb._pendingSharedText = 'FIRST';
@@ -3313,29 +3316,29 @@ test('M2-i9 regressions: unqueued async save slot reset, empty-slot reuse, 4-lin
     assert.strictEqual(hRoom.sb._pendingSharedText, '');
     assert.strictEqual(hRoom.qmOverlay.hidden, false);
 
-    // 1 slot left
-    const hOneLeft = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('A'), mkSlot('B'), mkSlot('C'), mkSlot('')], useRealOpenQuickMine: true });
+    // 1 slot left (11 filled + 1 blank)
+    const hOneLeft = makeI9LaunchSandbox({ sentenceSlots: a12.slice(0, 11).concat(['']).map(t => mkSlot(t)), useRealOpenQuickMine: true });
     hOneLeft.sb._pendingSharedText = 'FIRST';
     hOneLeft.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: 'SECOND' });
     hOneLeft.sb.window.onNativeLaunch();
-    assert.deepStrictEqual(Array.from(hOneLeft.sb.sentenceSlots, s => s.text), ['A', 'B', 'C', 'FIRST']);
+    assert.deepStrictEqual(Array.from(hOneLeft.sb.sentenceSlots, s => s.text), a12.slice(0, 11).concat(['FIRST']));
     assert.strictEqual(hOneLeft.sb._pendingSharedText, 'SECOND');
     assert.strictEqual(hOneLeft.toasts.length, 1, 'must emit exactly 1 cap toast when 1 slot left');
     assert.strictEqual(hOneLeft.sb.window._muteNextSharedTextCapToast, undefined);
 
-    // Full (4 lines)
-    const hCap = makeI9LaunchSandbox({ sentenceSlots: [mkSlot('A'), mkSlot('B'), mkSlot('C'), mkSlot('D')], useRealOpenQuickMine: true });
+    // Full (12 lines)
+    const hCap = makeI9LaunchSandbox({ sentenceSlots: a12.map(t => mkSlot(t)), useRealOpenQuickMine: true });
     hCap.sb._pendingSharedText = 'FIRST';
     hCap.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: 'SECOND' });
     hCap.sb.window.onNativeLaunch();
-    assert.deepStrictEqual(Array.from(hCap.sb.sentenceSlots, s => s.text), ['A', 'B', 'C', 'D']);
+    assert.deepStrictEqual(Array.from(hCap.sb.sentenceSlots, s => s.text), a12);
     assert.strictEqual(hCap.sb._pendingSharedText, 'FIRST\nSECOND');
     assert.strictEqual(hCap.toasts.length, 1, 'must emit exactly 1 cap toast when draft is full');
     assert.strictEqual(hCap.sb.window._muteNextSharedTextCapToast, undefined);
 
     // Throwing openQuickMine() must still delete _muteNextSharedTextCapToast
     const hThrow = makeI9LaunchSandbox({
-      sentenceSlots: [mkSlot('A'), mkSlot('B'), mkSlot('C'), mkSlot('D')],
+      sentenceSlots: a12.map(t => mkSlot(t)),
       openQuickMine: () => { throw new Error('QM_THROW'); }
     });
     hThrow.sb._pendingSharedText = 'FIRST';
@@ -3663,59 +3666,61 @@ test('M2-i10 regressions: sync saveSceneCard flush, _flushPendingSharedText non-
     };
   }
 
-  // 1. Sync saveSceneCard() (both media: ref and text-only) with 4 lines + queued _pendingSharedText
+  // 1. Sync saveSceneCard() (both media: ref and text-only) with 12 lines + queued _pendingSharedText
+  const full12Texts = Array.from({ length: 12 }, (_, i) => 'L' + (i + 1));
+  const mkFull12Slots = () => full12Texts.map(t => mkSlot(t, { 0: 1 }));
   for (const [label, img] of [['media-ref', refA], ['text-only', '']]) {
-    // 1a. saveCards() === true -> flushes 第五句 into slot 0, has-draft === true immediately, toast intact
+    // 1a. saveCards() === true -> flushes 第十三句 into slot 0, has-draft === true immediately, toast intact
     const hOk = makeI10Sandbox({
       currentImageData: img,
-      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+      sentenceSlots: mkFull12Slots()
     });
-    hOk.sb._pendingSharedText = '第五句';
+    hOk.sb._pendingSharedText = '第十三句';
     hOk.sb.saveSceneCard();
     assert.strictEqual(hOk.cards.length, 1, label + ' sync save must save 1 card');
-    assert.deepStrictEqual(Array.from(hOk.sb.sentenceSlots, s => s.text), ['第五句'], label + ' sync save must flush queued text into slot 0');
+    assert.deepStrictEqual(Array.from(hOk.sb.sentenceSlots, s => s.text), ['第十三句'], label + ' sync save must flush queued text into slot 0');
     assert.strictEqual(hOk.sb._pendingSharedText, '', label + ' sync save must clear _pendingSharedText');
     assert.strictEqual(hOk.fabEl.classList.contains('has-draft'), true, label + ' sync save must set #fabQuickMine.has-draft immediately');
     assert.deepStrictEqual(hOk.toasts, ['Saved scene card!'], label + ' sync save toast must stay intact');
 
-    // 1b. saveCards() === false -> 4 lines intact, 第五句 preserved silently, save-error toast not clobbered
+    // 1b. saveCards() === false -> 12 lines intact, 第十三句 preserved silently, save-error toast not clobbered
     const hFail = makeI10Sandbox({
       currentImageData: img,
-      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+      sentenceSlots: mkFull12Slots()
     });
     hFail.setSaveCards(() => { hFail.toasts.push('Could not save changes. Your saved cards are unchanged.'); return false; });
-    hFail.sb._pendingSharedText = '第五句';
+    hFail.sb._pendingSharedText = '第十三句';
     hFail.sb.saveSceneCard();
     assert.strictEqual(hFail.cards.length, 0);
-    assert.deepStrictEqual(Array.from(hFail.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3', 'L4'], label + ' failed sync save must keep 4 lines');
-    assert.strictEqual(hFail.sb._pendingSharedText, '第五句', label + ' failed sync save must preserve _pendingSharedText');
+    assert.deepStrictEqual(Array.from(hFail.sb.sentenceSlots, s => s.text), full12Texts, label + ' failed sync save must keep 12 lines');
+    assert.strictEqual(hFail.sb._pendingSharedText, '第十三句', label + ' failed sync save must preserve _pendingSharedText');
     assert.deepStrictEqual(hFail.toasts, ['Could not save changes. Your saved cards are unchanged.'], label + ' failed sync save toast must not be clobbered');
 
-    // 1c. Sync saveSceneCard() throwing inside buildCardObj (5th freshId call) -> error toast intact, queued text preserved
+    // 1c. Sync saveSceneCard() throwing inside buildCardObj (13th freshId call) -> error toast intact, queued text preserved
     let idCalls = 0;
     const hBuildThrow = makeI10Sandbox({
       currentImageData: img,
-      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+      sentenceSlots: mkFull12Slots()
     });
-    hBuildThrow.setFreshId(() => { idCalls++; if (idCalls === 5) throw new Error('BUILD_BOOM'); return 'id_' + idCalls; });
-    hBuildThrow.sb._pendingSharedText = '第五句';
+    hBuildThrow.setFreshId(() => { idCalls++; if (idCalls === 13) throw new Error('BUILD_BOOM'); return 'id_' + idCalls; });
+    hBuildThrow.sb._pendingSharedText = '第十三句';
     hBuildThrow.sb.saveSceneCard();
     assert.strictEqual(hBuildThrow.cards.length, 0);
-    assert.deepStrictEqual(Array.from(hBuildThrow.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3', 'L4']);
-    assert.strictEqual(hBuildThrow.sb._pendingSharedText, '第五句', label + ' buildCardObj throw must preserve _pendingSharedText');
+    assert.deepStrictEqual(Array.from(hBuildThrow.sb.sentenceSlots, s => s.text), full12Texts);
+    assert.strictEqual(hBuildThrow.sb._pendingSharedText, '第十三句', label + ' buildCardObj throw must preserve _pendingSharedText');
     assert.deepStrictEqual(hBuildThrow.toasts, ['Could not save scene: BUILD_BOOM']);
 
     // 1d. Sync saveSceneCard() throwing inside saveCards -> error toast intact, queued text preserved
     const hSaveThrow = makeI10Sandbox({
       currentImageData: img,
-      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+      sentenceSlots: mkFull12Slots()
     });
     hSaveThrow.setSaveCards(() => { throw new Error('SAVE_BOOM'); });
-    hSaveThrow.sb._pendingSharedText = '第五句';
+    hSaveThrow.sb._pendingSharedText = '第十三句';
     hSaveThrow.sb.saveSceneCard();
     assert.strictEqual(hSaveThrow.cards.length, 0);
-    assert.deepStrictEqual(Array.from(hSaveThrow.sb.sentenceSlots, s => s.text), ['L1', 'L2', 'L3', 'L4']);
-    assert.strictEqual(hSaveThrow.sb._pendingSharedText, '第五句', label + ' saveCards throw must preserve _pendingSharedText');
+    assert.deepStrictEqual(Array.from(hSaveThrow.sb.sentenceSlots, s => s.text), full12Texts);
+    assert.strictEqual(hSaveThrow.sb._pendingSharedText, '第十三句', label + ' saveCards throw must preserve _pendingSharedText');
     assert.deepStrictEqual(hSaveThrow.toasts, ['Could not save scene: SAVE_BOOM']);
   }
 
@@ -3726,42 +3731,42 @@ test('M2-i10 regressions: sync saveSceneCard flush, _flushPendingSharedText non-
       editingCardImgId: 'card_edit',
       sentenceSlots: [mkSlot('L1', { 0: 1 })]
     });
-    hPreEdit.sb._pendingSharedText = '第五句';
+    hPreEdit.sb._pendingSharedText = '第十三句';
     hPreEdit.sb.saveSceneCard();
     assert.strictEqual(hPreEdit.cards.length, 0);
-    assert.strictEqual(hPreEdit.sb._pendingSharedText, '第五句');
+    assert.strictEqual(hPreEdit.sb._pendingSharedText, '第十三句');
 
     const hPreBusy = makeI10Sandbox({
       currentImageData: refA,
       shotBusy: true,
       sentenceSlots: [mkSlot('L1', { 0: 1 })]
     });
-    hPreBusy.sb._pendingSharedText = '第五句';
+    hPreBusy.sb._pendingSharedText = '第十三句';
     hPreBusy.sb.saveSceneCard();
     assert.strictEqual(hPreBusy.cards.length, 0);
-    assert.strictEqual(hPreBusy.sb._pendingSharedText, '第五句');
+    assert.strictEqual(hPreBusy.sb._pendingSharedText, '第十三句');
 
     const hMidEdit = makeI10Sandbox({
       currentImageData: refA,
-      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+      sentenceSlots: mkFull12Slots()
     });
     hMidEdit.setSaveCards(next => { hMidEdit.cards.push(next[0]); hMidEdit.sb.window._editingCardImgId = 'card_mid'; return true; });
-    hMidEdit.sb._pendingSharedText = '第五句';
+    hMidEdit.sb._pendingSharedText = '第十三句';
     hMidEdit.sb.saveSceneCard();
     assert.strictEqual(hMidEdit.cards.length, 1);
     assert.deepStrictEqual(Array.from(hMidEdit.sb.sentenceSlots, s => s.text), ['']);
-    assert.strictEqual(hMidEdit.sb._pendingSharedText, '第五句', 'sync save must not flush when _editingCardImgId becomes set');
+    assert.strictEqual(hMidEdit.sb._pendingSharedText, '第十三句', 'sync save must not flush when _editingCardImgId becomes set');
 
     const hMidBusy = makeI10Sandbox({
       currentImageData: refA,
-      sentenceSlots: [mkSlot('L1', { 0: 1 }), mkSlot('L2', { 0: 1 }), mkSlot('L3', { 0: 1 }), mkSlot('L4', { 0: 1 })]
+      sentenceSlots: mkFull12Slots()
     });
     hMidBusy.setSaveCards(next => { hMidBusy.cards.push(next[0]); hMidBusy.setShotBusy(true); return true; });
-    hMidBusy.sb._pendingSharedText = '第五句';
+    hMidBusy.sb._pendingSharedText = '第十三句';
     hMidBusy.sb.saveSceneCard();
     assert.strictEqual(hMidBusy.cards.length, 1);
     assert.deepStrictEqual(Array.from(hMidBusy.sb.sentenceSlots, s => s.text), ['']);
-    assert.strictEqual(hMidBusy.sb._pendingSharedText, '第五句', 'sync save must not flush when _isShotBusy() becomes true');
+    assert.strictEqual(hMidBusy.sb._pendingSharedText, '第十三句', 'sync save must not flush when _isShotBusy() becomes true');
   }
 
   // 2a. applySharedTextToDraft with _savingScene === true and empty slot [{ text: '' }] (does not hit addSentenceSlot)
@@ -3779,7 +3784,7 @@ test('M2-i10 regressions: sync saveSceneCard flush, _flushPendingSharedText non-
   // 2b. _flushPendingSharedText re-entry FIFO order ('FIRST\nREENTRANT') and non-string safety
   {
     const hReentry = makeI10Sandbox({
-      sentenceSlots: [mkSlot('A'), mkSlot('B'), mkSlot('C'), mkSlot('D')]
+      sentenceSlots: Array.from({ length: 12 }, (_, i) => mkSlot('S' + (i + 1)))
     });
     hReentry.setToast(m => {
       hReentry.toasts.push(m);
@@ -3915,10 +3920,10 @@ test('M2-i10 regressions: sync saveSceneCard flush, _flushPendingSharedText non-
 
     let flagInsideQm = false;
     const hClearThrow = makeI10Sandbox({
-      sentenceSlots: [mkSlot('A'), mkSlot('B'), mkSlot('C'), mkSlot('D')],
+      sentenceSlots: mkFull12Slots(),
       openQuickMine: () => { flagInsideQm = hClearThrow.sb.window._muteNextSharedTextCapToast; throw new Error('QM_BOOM'); }
     });
-    hClearThrow.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: 'FIFTH' });
+    hClearThrow.sb.AndroidBridge.consumeLaunchPayload = () => JSON.stringify({ sharedText: 'THIRTEENTH' });
     hClearThrow.sb.window.onNativeLaunch();
     assert.strictEqual(flagInsideQm, true, 'onNativeLaunch must set _muteNextSharedTextCapToast when flushFailedHere === true');
     assert.strictEqual(Object.prototype.hasOwnProperty.call(hClearThrow.sb.window, '_muteNextSharedTextCapToast'), false, 'onNativeLaunch must delete its own _muteNextSharedTextCapToast even if openQuickMine throws');
@@ -4319,7 +4324,8 @@ test('M3 P1 #6/#7 & M2-i10 #11: minePrefs sanitization, hasMineDraft edge cases,
   for (const full of [false, true]) {
     for (const ws of ['   ', '\n\t  \r\n']) {
       const toasts = [];
-      const slots = full ? [{ text: 'L1' }, { text: 'L2' }, { text: 'L3' }, { text: 'L4' }] : [{ text: 'L1' }];
+      const fullSlots = Array.from({ length: 12 }, (_, i) => ({ text: 'L' + (i + 1) }));
+      const slots = full ? fullSlots.map(s => ({ text: s.text })) : [{ text: 'L1' }];
       const fsb = {
         window: null,
         _savingScene: false,
@@ -4339,7 +4345,7 @@ test('M3 P1 #6/#7 & M2-i10 #11: minePrefs sanitization, hasMineDraft edge cases,
       assert.strictEqual(ok, false);
       assert.strictEqual(fsb._pendingSharedText, '', `whitespace ${JSON.stringify(ws)} (full=${full}) must be discarded`);
       assert.deepStrictEqual(toasts, [], 'discarding whitespace _pendingSharedText must not emit toast');
-      assert.deepStrictEqual(slots.map(s => s.text), full ? ['L1', 'L2', 'L3', 'L4'] : ['L1']);
+      assert.deepStrictEqual(slots.map(s => s.text), full ? fullSlots.map(s => s.text) : ['L1']);
     }
   }
 });
@@ -5519,11 +5525,15 @@ test('P1-i2 regressions: UI-4/NAT-16, UI-7, STR-14, UI-2/UI-3, STR-6/STR-8/STR-1
       return { sb, toasts, noteEl, getCloseCalls: () => closeCalls, getRenderCalls: () => renderCalls, getPreviewCalls: () => previewCalls, getCanvasCalls: () => canvasCalls, getLastImg: () => lastImg };
     }
 
-    // 2a. Empty middle-slot fill + 4-line cap
-    const mid = makeCarApply({ slots: ['First', '   ', 'Third'], note: 'MidNew\nFourth\nFifth', mainIdx: -1 });
+    // 2a. Empty middle-slot fill + 12-line cap
+    const mid = makeCarApply({
+      slots: ['First', '   ', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10'],
+      note: 'MidNew\nL11\nL12\nL13',
+      mainIdx: -1
+    });
     mid.sb.carApplyLines();
-    eq(mid.sb.sentenceSlots.map(s => s.text), ['First', 'MidNew', 'Third', 'Fourth'], 'UI-7: must fill empty middle slot before appending up to 4');
-    assert.strictEqual(mid.toasts[0], 'Added 2 of 3 line(s) (max 4)');
+    eq(mid.sb.sentenceSlots.map(s => s.text), ['First', 'MidNew', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12'], 'UI-7: must fill empty middle slot before appending up to 12');
+    assert.strictEqual(mid.toasts[0], 'Added 3 of 4 line(s) (max 12)');
     assert.strictEqual(mid.noteEl.value, '');
     assert.strictEqual(mid.getCloseCalls(), 1);
     assert.strictEqual(mid.getRenderCalls(), 1);
@@ -5549,10 +5559,10 @@ test('P1-i2 regressions: UI-4/NAT-16, UI-7, STR-14, UI-2/UI-3, STR-6/STR-8/STR-1
     assert.strictEqual(mainOnly.sb.currentImageData, 'media:saved:_960x540', 'UI-7: Main Shot downscaled to maxDim=960');
     assert.strictEqual(mainOnly.getPreviewCalls(), 1);
 
-    // 2e. Main Shot set with 4-line limit already reached
-    const capMain = makeCarApply({ slots: ['1', '2', '3', '4'], note: 'Overflow', mainIdx: 0, slides: ['data:image/png;base64,BB=='] });
+    // 2e. Main Shot set with 12-line limit already reached
+    const capMain = makeCarApply({ slots: Array.from({ length: 12 }, (_, i) => String(i + 1)), note: 'Overflow', mainIdx: 0, slides: ['data:image/png;base64,BB=='] });
     capMain.sb.carApplyLines();
-    assert.strictEqual(capMain.toasts[0], 'Main Shot set (4-line limit reached)');
+    assert.strictEqual(capMain.toasts[0], 'Main Shot set (12-line limit reached)');
 
     // 2f. _img.onerror handling
     const errImg = makeCarApply({ slots: ['1'], note: '', mainIdx: 0, slides: ['data:image/png;base64,BAD'], currentImg: 'keep_me' });
@@ -5931,8 +5941,11 @@ test('P1-i2 regressions: UI-4/NAT-16, UI-7, STR-14, UI-2/UI-3, STR-6/STR-8/STR-1
     // Run v2-shell deleteSdSentence on sc_a / legacy-0
     const msShell = makeMockStore(dualCols);
     const sdDelCards = [{ id: 'sc_a', sentences: [{ id: 'legacy-0' }, { id: 'keep-1' }] }];
+    const zedMatch = shell.match(/function zeroedExportedDecks\(\) \{[\s\S]*?\n  \}/);
+    assert(zedMatch, 'zeroedExportedDecks helper must exist in v2-shell.js');
+    const sdDelSaved = [];
     const sdDelSb = {
-      global: { loadCards: () => JSON.parse(JSON.stringify(sdDelCards)), saveCards: () => true, refreshUI: () => {} },
+      global: { loadCards: () => JSON.parse(JSON.stringify(sdDelCards)), saveCards: c => { sdDelSaved.push(c); return true; }, refreshUI: () => {} },
       confirm: () => true,
       S: () => msShell.api,
       sdEditTarget: null, sdEditSlot: null,
@@ -5940,8 +5953,9 @@ test('P1-i2 regressions: UI-4/NAT-16, UI-7, STR-14, UI-2/UI-3, STR-6/STR-8/STR-1
       toastMsg: () => {},
       Array
     };
-    vm.runInNewContext(shellDelSrc, sdDelSb, { filename: 'shell-del-sent.js' });
+    vm.runInNewContext(zedMatch[0] + '\n' + shellDelSrc, sdDelSb, { filename: 'shell-del-sent.js' });
     sdDelSb.deleteSdSentence('sc_a', 'legacy-0');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(sdDelSaved[0][0].exportedDecks)), { reading: 0, listening: 0, speaking: 0 }, 'deleteSdSentence must zero exportedDecks');
     eq(msShell.getState().collections.find(c => c.id === 'c_only_b').items.map(i => i.sceneId), ['sc_b'], 'STR-8: deleteSdSentence must preserve sc_b collection item');
     eq(msShell.getState().collections.find(c => c.id === 'c_dual').items.map(i => i.sceneId), ['sc_b'], 'STR-8: deleteSdSentence must remove only sc_a legacy-0 in shared collection');
 
@@ -6393,6 +6407,968 @@ test('Phase 1 DM2Words.parseGlossText handles Pleco, TSV, multiline, dash, and p
   assert.deepStrictEqual(parse('着急\nzháo jí\nto rush\nto worry', '着急'), { pinyin: 'zháo jí', meaning: 'to rush; to worry' });
   assert.deepStrictEqual(parse('zháo jí — anxious', '着急'), { pinyin: 'zháo jí', meaning: 'anxious' });
   assert.deepStrictEqual(parse('worried and rushed', '着急'), { pinyin: '', meaning: 'worried and rushed' });
+});
+
+test('Milestone A: DMBatch LLM-resilient Reading Pack & Batch Paste parser', () => {
+  const batchSrc = fs.readFileSync(path.join(WWW, 'dm-batch.js'), 'utf8');
+  const sb = { window: null, globalThis: null, Set, RegExp, Object, Array, String, Number, Math };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.runInNewContext(batchSrc, sb, { filename: 'dm-batch.js' });
+  const DMBatch = sb.DMBatch;
+  const norm = v => JSON.parse(JSON.stringify(v));
+
+  assert.strictEqual(DMBatch.MAX_READING_LINES, 12);
+  assert.strictEqual(DMBatch.MAX_BATCH_ROWS, 100);
+
+  // Numbering, bullets, circled digits, checkboxes, nested prefixes, and safe preservation
+  assert.strictEqual(DMBatch.cleanLinePrefix('1. 第一句'), '第一句');
+  assert.strictEqual(DMBatch.cleanLinePrefix('1) 第二句'), '第二句');
+  assert.strictEqual(DMBatch.cleanLinePrefix('1、第三句'), '第三句');
+  assert.strictEqual(DMBatch.cleanLinePrefix('1．第四句'), '第四句');
+  assert.strictEqual(DMBatch.cleanLinePrefix('1: 第五句'), '第五句');
+  assert.strictEqual(DMBatch.cleanLinePrefix('① 圆圈一'), '圆圈一');
+  assert.strictEqual(DMBatch.cleanLinePrefix('⑩ 圆圈十'), '圆圈十');
+  assert.strictEqual(DMBatch.cleanLinePrefix('- 短横'), '短横');
+  assert.strictEqual(DMBatch.cleanLinePrefix('* 星号'), '星号');
+  assert.strictEqual(DMBatch.cleanLinePrefix('• 圆点'), '圆点');
+  assert.strictEqual(DMBatch.cleanLinePrefix('· 中点'), '中点');
+  assert.strictEqual(DMBatch.cleanLinePrefix('+ 加号'), '加号');
+  assert.strictEqual(DMBatch.cleanLinePrefix('[ ] 未完成'), '未完成');
+  assert.strictEqual(DMBatch.cleanLinePrefix('[x] 已完成'), '已完成');
+  assert.strictEqual(DMBatch.cleanLinePrefix('[X] 大写'), '大写');
+  assert.strictEqual(DMBatch.cleanLinePrefix('- 1. 嵌套'), '嵌套');
+  assert.strictEqual(DMBatch.cleanLinePrefix('1.5 万'), '1.5 万', 'decimal number must not be stripped');
+  assert.strictEqual(DMBatch.cleanLinePrefix('12:30 出发'), '12:30 出发', 'clock time must not be stripped');
+  assert.strictEqual(DMBatch.cleanLinePrefix('一天'), '一天', 'Chinese numeral must not be stripped');
+  assert.strictEqual(DMBatch.cleanLinePrefix('三个人'), '三个人', 'Chinese numeral must not be stripped');
+  assert.strictEqual(DMBatch.cleanLinePrefix('- '), '-', 'bare prefix must not vanish');
+
+  // Balanced markdown stripping preserving identifiers & unbalanced markers
+  assert.strictEqual(DMBatch.stripMarkdownInline('**粗体**'), '粗体');
+  assert.strictEqual(DMBatch.stripMarkdownInline('__下划线__'), '下划线');
+  assert.strictEqual(DMBatch.stripMarkdownInline('他__着急__了'), '他着急了');
+  assert.strictEqual(DMBatch.stripMarkdownInline('`代码`'), '代码');
+  assert.strictEqual(DMBatch.stripMarkdownInline('**`你好`**'), '你好');
+  assert.strictEqual(DMBatch.stripMarkdownInline('foo_bar_baz'), 'foo_bar_baz');
+  assert.strictEqual(DMBatch.stripMarkdownInline('my__var__name'), 'my__var__name');
+  assert.strictEqual(DMBatch.stripMarkdownInline('**unbalanced'), '**unbalanced');
+
+  // buildSpeakingCloze: 0 / 1 / multi match + sanitization
+  const cZero = DMBatch.buildSpeakingCloze('今天天气真好。', '着急', 'anxious');
+  assert.strictEqual(cZero.ok, false);
+  assert.strictEqual(cZero.matchedCount, 0);
+  const cOne = DMBatch.buildSpeakingCloze('先别着急，慢慢来。', '着急', 'anxious {very}::now\u001f!');
+  assert.strictEqual(cOne.ok, true);
+  assert.strictEqual(cOne.matchedCount, 1);
+  assert.strictEqual(cOne.ankiCloze, '先别{{c1::着急::anxious very:now !}}，慢慢来。');
+  assert.strictEqual(cOne.warning, '');
+  const cNoHint = DMBatch.buildSpeakingCloze('别着急。', '着急', '');
+  assert.strictEqual(cNoHint.ok, true);
+  assert.strictEqual(cNoHint.ankiCloze, '别{{c1::着急}}。');
+  const cMulti = DMBatch.buildSpeakingCloze('着急也没用，别着急。', '着急', 'worry');
+  assert.strictEqual(cMulti.ok, true);
+  assert.strictEqual(cMulti.matchedCount, 2);
+  assert.strictEqual(cMulti.ankiCloze, '{{c1::着急::worry}}也没用，别着急。');
+  assert(cMulti.warning.includes('2 times'), 'multi-match must warn');
+
+  // parseReadingPack: nested markdown/prefix, dedupe, cross-realm Set, nonHanzi, >12 truncation
+  const rpLines = [
+    '',
+    '- **1. 今天去北京。**',
+    '• 明天去上海。',
+    '---',
+    '-',
+    '1) 今天去北京。', // duplicate in paste
+    '① 12:30 一天就过去了。',
+    'Hello only English',
+    '4、第四句测试。',
+    '5．第五句测试。',
+    '6: 第六句测试。',
+    '7. 第七句测试。',
+    '8. 第八句测试。',
+    '9. 第九句测试。',
+    '10. 第十句测试。',
+    '11. 第十一句测试。',
+    '12. 第十二句测试。',
+    '13. 第十三句超出。',
+    '14. 第十四句超出。'
+  ].join('\n');
+  const rp = norm(DMBatch.parseReadingPack(rpLines, {
+    targetWord: '测试',
+    meaning: 'test',
+    emitListening: true,
+    studied: false,
+    existingPlains: new Set(['明天去上海。']) // host-realm Set into VM
+  }));
+  assert.strictEqual(rp.lines.length, 12);
+  assert.strictEqual(rp.lines[0], '今天去北京。');
+  assert.strictEqual(rp.lines[2], '12:30 一天就过去了。');
+  assert.strictEqual(rp.duplicatesInPaste, 1);
+  assert.strictEqual(rp.alreadyInLibrary, 1, 'cross-realm Set must flag alreadyInLibrary');
+  assert.deepStrictEqual(rp.nonHanziLines, [3]);
+  assert.strictEqual(rp.overflowCount, 3);
+  assert(rp.warnings.some(w => w.includes('Kept first 12 of 15 lines')), 'overflow warning required');
+  assert.strictEqual(rp.cardPreview.readingCount, 1);
+  assert.strictEqual(rp.cardPreview.listeningCount, 12);
+  assert.strictEqual(rp.cardPreview.sourceType, 'ai', 'Reading Pack defaults to ai');
+  assert.strictEqual(rp.cardPreview.studied, false);
+  assert.deepStrictEqual(rp.cardPreview.targetDecks, ['reading', 'listening']);
+
+  // parseBatchRows: full-width pipes, table outer pipes, separator row, pipes in hints, dupes, AI block
+  const bpText = [
+    '',
+    '| 句子 | 目标词 | 提示 |',
+    '| --- | :---: | --- |',
+    '- **1. 他很着急。** ｜ 着急 ｜ **anxious | worried**',
+    '  2) 明天去北京。 | 北京 | Beijing',
+    '• 她也很着急。 | 着急 | anxious',
+    '  1. 他很着急。 | 着急 | duplicate row',
+    '| Pure English | word | hint |',
+    'foo_bar_baz 的用法 | 用法 | usage | note'
+  ].join('\n');
+  // Note row 0 ('句子 | 目标词 | 提示') is a non-separator text row; verify separator row skipped & real rows parsed
+  const bpNative = norm(DMBatch.parseBatchRows(bpText, {
+    sourceType: 'native',
+    targetListening: true,
+    targetSpeaking: true,
+    studied: false,
+    existingPlains: new Set(['明天去北京。'])
+  }));
+  assert.strictEqual(bpNative.skippedBlanks, 1);
+  assert.strictEqual(bpNative.skippedSeparators, 1);
+  assert.strictEqual(bpNative.duplicatesInPaste, 1);
+  const rMain = bpNative.rows.find(r => r.sentence === '他很着急。' && !r.duplicateInPaste);
+  assert(rMain, 'expected cleaned full-width-pipe row');
+  assert.strictEqual(rMain.targetWord, '着急');
+  assert.strictEqual(rMain.hint, 'anxious | worried', 'pipes inside hints must be preserved');
+  assert.strictEqual(rMain.canListen, true);
+  assert.strictEqual(rMain.canSpeak, true);
+  assert.strictEqual(rMain.ankiCloze, '他很{{c1::着急::anxious | worried}}。');
+  const rLib = bpNative.rows.find(r => r.sentence === '明天去北京。');
+  assert.strictEqual(rLib.alreadyInLibrary, true, 'cross-realm Set must flag alreadyInLibrary in batch rows');
+  const rDup = bpNative.rows.find(r => r.duplicateInPaste);
+  assert(rDup, 'duplicate row must remain in preview rows');
+  assert.strictEqual(rDup.canListen, false);
+  assert.strictEqual(rDup.canSpeak, false);
+  const rNonHz = bpNative.rows.find(r => r.sentence === 'Pure English');
+  assert.strictEqual(rNonHz.nonHanzi, true);
+  const rSnake = bpNative.rows.find(r => r.sentence === 'foo_bar_baz 的用法');
+  assert(rSnake, 'snake_case must stay intact');
+  assert.strictEqual(rSnake.hint, 'usage | note');
+
+  // sourceType: 'ai' blocks Speaking on EVERY row
+  const bpAi = norm(DMBatch.parseBatchRows(bpText, {
+    sourceType: 'ai',
+    targetListening: true,
+    targetSpeaking: true
+  }));
+  assert.strictEqual(bpAi.speakingCount, 0);
+  assert.strictEqual(bpAi.aiBlockedCount, bpAi.rows.length);
+  assert(bpAi.rows.every(r => r.canSpeak === false && r.aiBlockedSpeaking === true && r.ankiCloze === ''));
+  assert(bpAi.warnings.some(w => w.includes('3. Chinese Speaking')));
+  const bpAiSpeakOnly = norm(DMBatch.parseBatchRows('他很着急。 | 着急 | anxious', {
+    sourceType: 'ai',
+    targetListening: false,
+    targetSpeaking: true
+  }));
+  assert(bpAiSpeakOnly.errors.some(e => e.includes('3. Chinese Speaking')), 'AI + Speaking-only must produce error');
+});
+
+test('Milestone A: DM2 provenance, per-deck export state, 12-slot draft, Reading Pack word index & re-export', () => {
+  const storeSrc = fs.readFileSync(path.join(WWW, 'v2-store.js'), 'utf8');
+  const mem = new Map();
+  let setItemCalls = 0;
+  let metaSetCalls = 0;
+  const ls = {
+    getItem: k => mem.has(k) ? mem.get(k) : null,
+    setItem: (k, v) => { setItemCalls++; if (k === 'dragonmine_meta_v2') metaSetCalls++; mem.set(k, String(v)); },
+    removeItem: k => { mem.delete(k); }
+  };
+  let draftState = { sentenceSlots: [], currentImageData: '', currentBackImageData: '' };
+  const nowBase = 1736000000000;
+  const seedCards = [
+    {
+      id: 'rp_1',
+      createdAt: nowBase,
+      exported: false,
+      exportedDecks: { reading: 1000, listening: 0, speaking: 0 },
+      sourceType: 'ai',
+      targetWord: '忍不住',
+      studied: true,
+      targetDecks: ['reading', 'listening'],
+      meaning: "can't help it",
+      hmm: '',
+      sentences: [1, 2, 3, 4, 5, 6].map(i => ({
+        id: 'rp_s' + i,
+        plain: '我忍不住笑了第' + i + '次。',
+        targetWord: '',
+        ankiCloze: '',
+        pinyin: '',
+        pinyinHtml: '',
+        hint: ''
+      }))
+    },
+    {
+      id: 'sp_native',
+      createdAt: nowBase + 1000,
+      exported: false,
+      exportedDecks: { reading: 0, listening: 0, speaking: 0 },
+      sourceType: 'native',
+      studied: false,
+      targetDecks: ['speaking'],
+      meaning: 'Native line',
+      hmm: '',
+      sentences: [{ id: 'sp_s1', plain: '他很着急。', targetWord: '着急', ankiCloze: '他很{{c1::着急}}。', hint: 'anxious' }]
+    },
+    {
+      id: 'sp_ai_block',
+      createdAt: nowBase + 2000,
+      exported: false,
+      exportedDecks: { reading: 0, listening: 0, speaking: 0 },
+      sourceType: 'ai',
+      studied: true,
+      targetDecks: ['speaking'],
+      meaning: 'Bad AI speaking',
+      hmm: '',
+      sentences: [{ id: 'sa_s1', plain: 'AI句子着急。', targetWord: '着急', ankiCloze: 'AI句子{{c1::着急}}。', hint: 'anxious' }]
+    }
+  ];
+  mem.set('dragonmine_cards_v1', JSON.stringify(seedCards));
+
+  const sandbox = {
+    window: null,
+    localStorage: ls,
+    document: { getElementById: () => null },
+    Date, Math, JSON, RegExp, Object, Array, String, Number, Set, Map,
+    _setMineDraftVars: v => {
+      if (v.sentenceSlots) draftState.sentenceSlots = v.sentenceSlots;
+      if (v.currentImageData !== undefined) draftState.currentImageData = v.currentImageData;
+      if (v.currentBackImageData !== undefined) draftState.currentBackImageData = v.currentBackImageData;
+    },
+    loadCards: () => JSON.parse(ls.getItem('dragonmine_cards_v1') || '[]'),
+    saveCards: next => { ls.setItem('dragonmine_cards_v1', JSON.stringify(next)); return true; }
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(storeSrc, sandbox, { filename: 'v2-store.js' });
+  const DM2 = sandbox.DM2;
+  const norm = v => JSON.parse(JSON.stringify(v));
+
+  assert.strictEqual(DM2.MAX_SCENE_LINES, 12);
+  assert.deepStrictEqual(norm(DM2.VALID_DECKS), ['reading', 'listening', 'speaking', 'legacy']);
+  assert.deepStrictEqual(norm(DM2.EVILDEA_DECKS), ['reading', 'listening', 'speaking']);
+
+  // Fail-closed source provenance & studied
+  assert.strictEqual(DM2.getEffectiveSourceType({ sourceType: 'ai' }, { sourceType: 'native' }), 'ai');
+  assert.strictEqual(DM2.getEffectiveSourceType({ sourceType: 'native' }, { sourceType: ' AI ' }), 'ai');
+  assert.strictEqual(DM2.getEffectiveSourceType({ sourceType: 'native' }, { sourceType: 'native' }), 'native');
+  assert.strictEqual(DM2.getEffectiveSourceType({}, {}), 'native');
+  assert.strictEqual(DM2.isCardStudied({}), true);
+  assert.strictEqual(DM2.isCardStudied({ studied: true }), true);
+  assert.strictEqual(DM2.isCardStudied({ studied: false }), false);
+
+  // cardNeedsCloze, cardAllowsDeck, isCardExportedForDeck, isCardFullyExportedForTargets
+  assert.strictEqual(DM2.cardNeedsCloze({ id: 'rp_1', targetDecks: ['reading', 'listening'] }), false);
+  assert.strictEqual(DM2.cardNeedsCloze({ id: 'x', targetDecks: ['speaking'] }), true);
+  assert.strictEqual(DM2.cardNeedsCloze({ id: 'x', targetDecks: ['legacy'] }), true);
+  assert.strictEqual(DM2.cardNeedsCloze({ id: 'x' }), true);
+  assert.strictEqual(DM2.cardNeedsCloze({ id: 'x', localOnly: true }), false);
+  assert.strictEqual(DM2.cardAllowsDeck({ targetDecks: ['reading', 'listening'] }, 'speaking'), false);
+  assert.strictEqual(DM2.cardAllowsDeck({ targetDecks: ['reading', 'listening'] }, 'reading'), true);
+  assert.strictEqual(DM2.isCardExportedForDeck(seedCards[0], 'reading'), true);
+  assert.strictEqual(DM2.isCardExportedForDeck(seedCards[0], 'listening'), false);
+  assert.strictEqual(DM2.isCardFullyExportedForTargets(seedCards[0], ['reading']), false, 'partial Evildea export must stay false');
+  assert.strictEqual(DM2.isCardFullyExportedForTargets({ exported: false, exportedDecks: { reading: 100, listening: 0, speaking: 0 } }, ['reading']), false, 'untagged partial Evildea export must stay false');
+  assert.strictEqual(DM2.isCardFullyExportedForTargets({ exported: false, targetDecks: ['reading', 'listening'], exportedDecks: { reading: 100, listening: 200, speaking: 0 } }), true);
+  assert.strictEqual(DM2.isCardFullyExportedForTargets({ exported: false, targetDecks: ['reading', 'legacy'], exportedDecks: { reading: 100, listening: 0, speaking: 0 } }), false);
+
+  // restoreMineDraft preserves all 12 slots (and caps >12 at 12)
+  const slots14 = Array.from({ length: 14 }, (_, i) => ({ text: 'Line ' + (i + 1) }));
+  ls.setItem('dragonmine_draft_v2', JSON.stringify({ slots: slots14, meaning: 'm' }));
+  assert.strictEqual(DM2.restoreMineDraft(), true);
+  assert.strictEqual(draftState.sentenceSlots.length, 12);
+  assert.strictEqual(draftState.sentenceSlots[11].text, 'Line 12');
+
+  // getWordsIndex indexes Reading Pack card.targetWord ONCE (not 6x, zero ambient double-count)
+  const words = DM2.getWordsIndex();
+  const rpWord = words.find(w => w.headword === '忍不住');
+  assert(rpWord, 'Reading Pack card.targetWord must be indexed without cloze');
+  assert.strictEqual(rpWord.encounterCount, 1, 'Reading Pack targetWord must count once, not N times');
+  assert.strictEqual(rpWord.relatedSentences.length, 6, 'all 6 Reading Pack lines must link to targetWord');
+  assert.strictEqual(rpWord.ambientCount || 0, 0, 'Reading Pack lines must not double-count as ambient');
+
+  // getLexiconDriftForWord detects exportedDecks drift when exported === false
+  DM2.setWordMeta('忍不住', { pinyin: 'rěn bu zhù', meaning: "can't help doing sth" });
+  const drift = DM2.getLexiconDriftForWord('忍不住');
+  assert.deepStrictEqual(norm(drift.dirtySceneIds), ['rp_1']);
+
+  // enrichCardsForAnkiExport preserves sourceType 'ai' and additive fields verbatim
+  const enriched = DM2.enrichCardsForAnkiExport(seedCards, { syncLexicon: true });
+  const enRp = enriched.find(c => c.id === 'rp_1');
+  assert.strictEqual(enRp.sourceType, 'ai');
+  assert.strictEqual(enRp.targetWord, '忍不住');
+  assert.strictEqual(enRp.studied, true);
+  assert.deepStrictEqual(norm(enRp.targetDecks), ['reading', 'listening']);
+  assert.strictEqual(enRp.exportedDecks.reading, 1000);
+  assert.strictEqual(seedCards[0].sentences[0].hint, '', 'must not mutate input card');
+
+  // validateExportCards: legacy untouched + Evildea ai_speaking block vs mixed skip
+  const legVal = DM2.validateExportCards([{ id: 'rp_1', sentences: [{ id: 's1', plain: '无空', ankiCloze: '' }] }], 'separate', 100);
+  assert.strictEqual(legVal.ok, false, 'legacy validation must remain strict');
+  assert.strictEqual(legVal.eligibleByDeck, undefined, 'legacy return shape must stay untouched');
+  const evBlock = DM2.validateExportCards([seedCards[2]], 'separate', 100, ['speaking']);
+  assert.strictEqual(evBlock.ok, false);
+  assert(evBlock.issues.some(i => i.severity === 'block' && i.code === 'ai_speaking'));
+  const mixedAiNoTarget = {
+    id: 'mix_ai',
+    sourceType: 'ai',
+    meaning: 'Mixed AI',
+    sentences: [{ id: 'm1', plain: '混合AI。', ankiCloze: '混合{{c1::AI}}。' }]
+  };
+  const evMixed = DM2.validateExportCards([seedCards[0], mixedAiNoTarget], 'separate', 100, ['reading', 'listening', 'speaking']);
+  assert.strictEqual(evMixed.ok, true, 'mixed export without explicit Speaking target must warn & skip AI from Speaking');
+  assert(evMixed.eligibleByDeck.reading.includes('rp_1'));
+  assert(evMixed.eligibleByDeck.listening.includes('rp_1'));
+  assert(!evMixed.eligibleByDeck.speaking.includes('mix_ai'));
+  assert(evMixed.warnings.some(w => w.code === 'ai_speaking'));
+
+  // getStagedDeckCounts separates ready, aiBlocked, unstudied
+  const stCounts = DM2.getStagedDeckCounts(null, true);
+  assert.strictEqual(stCounts.listening.ready, 1);
+  assert.strictEqual(stCounts.reading.ready, 0); // rp_1 already exported for reading
+  assert.strictEqual(stCounts.speaking.unstudied, 1); // sp_native
+  assert.strictEqual(stCounts.speaking.aiBlocked, 1); // sp_ai_block
+
+  // setScenesLastExportedAt batches multiple scenes into ONE saveMeta transaction
+  metaSetCalls = 0;
+  assert.strictEqual(DM2.setScenesLastExportedAt({ rp_1: 5000, sp_native: 6000 }), true);
+  assert.strictEqual(metaSetCalls, 1, 'setScenesLastExportedAt must perform a single meta write');
+  assert.strictEqual(DM2.getSceneMeta('rp_1').lastExportedAt, 5000);
+  assert.strictEqual(DM2.getSceneMeta('sp_native').lastExportedAt, 6000);
+
+  // queueLexiconReExport clears exportedDecks
+  assert.strictEqual(DM2.queueLexiconReExport(['rp_1']), 1);
+  const afterQueue = JSON.parse(ls.getItem('dragonmine_cards_v1')).find(c => c.id === 'rp_1');
+  assert.strictEqual(afterQueue.exported, false);
+  assert.deepStrictEqual(afterQueue.exportedDecks, { reading: 0, listening: 0, speaking: 0 });
+  assert.strictEqual(DM2.getSceneMeta('rp_1').lastExportedAt, 0);
+});
+
+test('Milestone A: index.html parseBackupPayload round-trip & strict additive validation', () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const m1 = html.match(/function cleanCardMarkup\(v\) \{[\s\S]*?\n\}/);
+  const m2 = html.match(/function parseBackupPayload\(data\) \{[\s\S]*?\n\}/);
+  const m3 = html.match(/function ensureSentenceIds\(cards\) \{[\s\S]*?\n\}/);
+  assert(m1 && m2, 'parseBackupPayload extraction boundaries must stay intact');
+  const sb = {
+    escHtml: s => String(s || '').replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c])),
+    ensureSentenceIds: m3 ? null : (c => c)
+  };
+  const code = (m3 ? m3[0] + '\n' : '') + m1[0] + '\n' + m2[0];
+  vm.runInNewContext(code, sb, { filename: 'index-parse-backup.js' });
+  const norm = v => JSON.parse(JSON.stringify(v));
+
+  const validReadingCard = {
+    id: 'rp_b1',
+    createdAt: 1736000000000,
+    exported: false,
+    exportedDecks: { reading: 100, listening: 0, speaking: 200 },
+    sourceType: 'ai',
+    targetWord: '忍不住',
+    studied: false,
+    targetDecks: ['reading', 'listening'],
+    meaning: "can't help it",
+    sentences: [{ id: 's1', plain: '我忍不住笑了。', ankiCloze: '', sourceType: 'native' }]
+  };
+  const okV2 = sb.parseBackupPayload({ version: 2, cards: [validReadingCard] });
+  assert.strictEqual(okV2.cards.length, 1);
+  assert.deepStrictEqual(norm(okV2.cards[0].exportedDecks), { reading: 100, listening: 0, speaking: 200 });
+  assert.strictEqual(okV2.cards[0].sourceType, 'ai');
+  assert.strictEqual(okV2.cards[0].targetWord, '忍不住');
+  assert.strictEqual(okV2.cards[0].studied, false);
+  assert.deepStrictEqual(norm(okV2.cards[0].targetDecks), ['reading', 'listening']);
+  assert.strictEqual(okV2.cards[0].sentences[0].sourceType, 'native');
+  assert.strictEqual(okV2.cards[0].sentences[0].ankiCloze, '我忍不住笑了。');
+
+  // Strict cloze enforcement kept for v1, untagged v2, speaking v2, and legacy v2
+  assert.throws(() => sb.parseBackupPayload({ version: 1, cards: [validReadingCard] }), 'v1 must reject empty cloze');
+  assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [{ id: 'u1', sentences: [{ id: 's1', plain: '你好', ankiCloze: '' }] }] }), 'v2 untagged must reject empty cloze');
+  assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [{ id: 'sp1', targetDecks: ['speaking'], sentences: [{ id: 's1', plain: '你好', ankiCloze: '' }] }] }), 'v2 speaking must reject empty cloze');
+  assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [{ id: 'lg1', targetDecks: ['legacy'], sentences: [{ id: 's1', plain: '你好', ankiCloze: '' }] }] }), 'v2 legacy must reject empty cloze');
+
+  // exportedDecks strict rejection cases
+  class CustomObj {}
+  const protoEd = Object.defineProperty({}, '__proto__', { value: 1, enumerable: true });
+  const badExportedDecks = [
+    [1, 2],
+    new Date(),
+    new CustomObj(),
+    protoEd,
+    { reading: -1 },
+    { reading: NaN },
+    { reading: Infinity },
+    { reading: '100' },
+    { writing: 100 },
+    Object.defineProperty({}, 'constructor', { value: 1, enumerable: true })
+  ];
+  for (const bad of badExportedDecks) {
+    assert.throws(
+      () => sb.parseBackupPayload({ version: 2, cards: [Object.assign({}, validReadingCard, { exportedDecks: bad })] }),
+      'must reject invalid exportedDecks'
+    );
+  }
+
+  // Additive field strict rejection cases
+  assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [Object.assign({}, validReadingCard, { sourceType: 'llm' })] }));
+  assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [Object.assign({}, validReadingCard, { targetWord: '字'.repeat(201) })] }));
+  assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [Object.assign({}, validReadingCard, { targetWord: 'a\u001fb' })] }));
+  assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [Object.assign({}, validReadingCard, { studied: 'false' })] }));
+  assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [Object.assign({}, validReadingCard, { targetDecks: ['reading', 'reading'] })] }));
+  assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [Object.assign({}, validReadingCard, { targetDecks: ['writing'] })] }));
+  assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [Object.assign({}, validReadingCard, { sentences: [{ id: 's1', plain: '好', ankiCloze: '', sourceType: 'gpt' }] })] }));
+});
+
+test('Milestone A: sanitizeSettings & applySettingsToForm exportDecks persistence and null-DOM safety', () => {
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const mpMatch = html.match(/const DEFAULT_MINE_PREFS = \{[\s\S]*?\n\};\nfunction sanitizeMinePrefs\(raw\) \{[\s\S]*?\n\}/);
+  const sMatch = html.match(/function sanitizeSettings\(raw\) \{[\s\S]*?\n\}/);
+  const afMatch = html.match(/function applySettingsToForm\(s\) \{[\s\S]*?\n\}/);
+  assert(mpMatch && sMatch && afMatch, 'settings extraction boundaries must stay intact');
+
+  // Null-DOM safety
+  const nullSb = { document: { getElementById: () => null } };
+  vm.runInNewContext(mpMatch[0] + '\n' + sMatch[0] + '\n' + afMatch[0] + '\nthis._mp = DEFAULT_MINE_PREFS;', nullSb);
+  assert(!Object.prototype.hasOwnProperty.call(nullSb._mp, 'exportDecks'), 'DEFAULT_MINE_PREFS must not contain exportDecks');
+  const def = JSON.parse(JSON.stringify(nullSb.sanitizeSettings({})));
+  assert.deepStrictEqual(def.exportDecks, { reading: false, listening: false, speaking: false, legacy: true });
+  const custom = JSON.parse(JSON.stringify(nullSb.sanitizeSettings({
+    exportDecks: { reading: true, listening: 'yes', speaking: true, legacy: false }
+  })));
+  assert.deepStrictEqual(custom.exportDecks, { reading: true, listening: false, speaking: true, legacy: false });
+  assert.doesNotThrow(() => nullSb.applySettingsToForm(custom), 'applySettingsToForm must be null-DOM safe');
+
+  // Populated DOM check
+  const els = {
+    exportDeckReadingChk: { checked: false },
+    exportDeckListeningChk: { checked: false },
+    exportDeckSpeakingChk: { checked: false },
+    exportDeckLegacyChk: { checked: true }
+  };
+  const domSb = { document: { getElementById: id => els[id] || null } };
+  vm.runInNewContext(mpMatch[0] + '\n' + sMatch[0] + '\n' + afMatch[0], domSb);
+  domSb.applySettingsToForm(custom);
+  assert.strictEqual(els.exportDeckReadingChk.checked, true);
+  assert.strictEqual(els.exportDeckListeningChk.checked, false);
+  assert.strictEqual(els.exportDeckSpeakingChk.checked, true);
+  assert.strictEqual(els.exportDeckLegacyChk.checked, false);
+});
+
+test('Milestone A: ApkgBuilder.java Evildea 3-deck static invariants', () => {
+  const apkgJava = fs.readFileSync(path.join(SRC, 'ApkgBuilder.java'), 'utf8');
+  for (const tok of [
+    '1734620001001L', '1734620002001L', '1734620003001L',
+    '1734620001002L', '1734620001003L', '1734620001004L',
+    '1734620002002L', '1734620002003L', '1734620002004L',
+    '1734620004002L', '1734620004003L', '1734620004004L',
+    'guid("reading",', 'guid("listening",', 'guid("speaking",',
+    'DEFAULT_DCONF_JSON',
+    'com.nara.dragonmine/'
+  ]) {
+    assert(apkgJava.includes(tok), `ApkgBuilder.java missing ${tok}`);
+  }
+  const multiIdx = apkgJava.indexOf('private static void insertMultiDeckCol(');
+  assert(multiIdx > 0, 'insertMultiDeckCol must exist');
+  const multiRegion = apkgJava.slice(multiIdx);
+  assert(!/<script\b/i.test(multiRegion), 'Evildea models in insertMultiDeckCol must contain zero <script> tags');
+  const spIdx = apkgJava.indexOf('private static void emitSpeakingCard(');
+  const spEnd = apkgJava.indexOf('private static void ', spIdx + 10);
+  const spRegion = apkgJava.slice(spIdx, spEnd > spIdx ? spEnd : undefined);
+  assert(spRegion.includes('"ai".equalsIgnoreCase') && spRegion.includes('sourceType'), 'emitSpeakingCard must enforce AI guard');
+});
+
+test('Milestone A fix wave 2: P1-A..P1-F & P2 hardening regressions', () => {
+  const batchSrc = fs.readFileSync(path.join(WWW, 'dm-batch.js'), 'utf8');
+  const storeSrc = fs.readFileSync(path.join(WWW, 'v2-store.js'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const apkgJava = fs.readFileSync(path.join(SRC, 'ApkgBuilder.java'), 'utf8');
+
+  // Helper: load real DM2 into isolated VM
+  function loadDM2(seedCards) {
+    const mem = new Map();
+    if (seedCards) mem.set('dragonmine_cards_v1', JSON.stringify(seedCards));
+    const ls = {
+      getItem: k => mem.has(k) ? mem.get(k) : null,
+      setItem: (k, v) => { mem.set(k, String(v)); },
+      removeItem: k => { mem.delete(k); }
+    };
+    const sb = {
+      window: null,
+      localStorage: ls,
+      document: { getElementById: () => null },
+      Date, Math, JSON, RegExp, Object, Array, String, Number, Set, Map,
+      loadCards: () => JSON.parse(ls.getItem('dragonmine_cards_v1') || '[]'),
+      saveCards: next => { ls.setItem('dragonmine_cards_v1', JSON.stringify(next)); return true; }
+    };
+    sb.window = sb;
+    vm.runInNewContext(storeSrc, sb, { filename: 'v2-store-fix2.js' });
+    return { DM2: sb.DM2, ls, mem };
+  }
+
+  // P1-A: saveSdEditSentence & saveEditCardLine preserve sentence-level sourceType: 'ai' (including split-cloze edits)
+  {
+    const sdStart = shellSrc.indexOf('function saveSdEditSentence()');
+    const sdEnd = shellSrc.indexOf('function pruneDeletedSentenceFromCollections(');
+    assert(sdStart > 0 && sdEnd > sdStart, 'could not locate saveSdEditSentence');
+    let sdCards = [{
+      id: 'sc_a1',
+      sourceType: 'native',
+      exported: true,
+      exportedDecks: { reading: 100, listening: 100, speaking: 0 },
+      meaning: 'Test',
+      sentences: [{ id: 's_ai_1', plain: '原句。', ankiCloze: '{{c1::原句}}。', sourceType: ' AI ' }]
+    }];
+    let idSeq = 1;
+    const sdSb = {
+      sdEditTarget: { sceneId: 'sc_a1', sentenceId: 's_ai_1', isNew: false },
+      sdEditSlot: { text: '新句一新句二。', clozeGroups: { 0: 1, 1: 2 } },
+      toastMsg: () => {},
+      S: () => ({ getSceneMeta: () => ({ localOnly: false }), recordActivity: () => {} }),
+      cardNeedsCloze: () => true,
+      zeroedExportedDecks: () => ({ reading: 0, listening: 0, speaking: 0 }),
+      renderSceneDetail: () => {},
+      global: {
+        loadCards: () => JSON.parse(JSON.stringify(sdCards)),
+        saveCards: next => { sdCards = JSON.parse(JSON.stringify(next)); return true; },
+        freshId: () => 'new_' + (idSeq++),
+        buildSentenceRecords: () => [
+          { plain: '新句一', ankiCloze: '{{c1::新句一}}' },
+          { plain: '新句二', ankiCloze: '{{c1::新句二}}' }
+        ],
+        refreshUI: () => {}
+      },
+      Object, Array, String
+    };
+    vm.runInNewContext(shellSrc.slice(sdStart, sdEnd), sdSb, { filename: 'sd-edit-fix2.js' });
+    sdSb.saveSdEditSentence();
+    assert.strictEqual(sdCards[0].sentences.length, 2, 'P1-A: split-cloze must produce 2 records');
+    assert.strictEqual(sdCards[0].sentences[0].id, 's_ai_1');
+    assert.strictEqual(sdCards[0].sentences[0].sourceType, 'ai', 'P1-A: saveSdEditSentence must preserve sourceType=ai on rec 0');
+    assert.strictEqual(sdCards[0].sentences[1].sourceType, 'ai', 'P1-A: saveSdEditSentence must preserve sourceType=ai on split rec 1');
+
+    const elStart = html.indexOf('function saveEditCardLine()');
+    const elEnd = html.indexOf('function startEditCardInfo(');
+    assert(elStart > 0 && elEnd > elStart, 'could not locate saveEditCardLine');
+    let elCards = [{
+      id: 'sc_a2',
+      sourceType: 'native',
+      exported: true,
+      exportedDecks: { reading: 100, listening: 0, speaking: 0 },
+      meaning: 'Test2',
+      sentences: [{ id: 's_ai_2', plain: '原句。', ankiCloze: '{{c1::原句}}。', sourceType: 'ai' }]
+    }];
+    let elSeq = 1;
+    const elSb = {
+      editLineTarget: { cIdx: 0, sIdx: 0, isNew: false },
+      editLineSlot: { text: '新句。', clozeGroups: { 0: 1 } },
+      loadCards: () => JSON.parse(JSON.stringify(elCards)),
+      saveCards: next => { elCards = JSON.parse(JSON.stringify(next)); return true; },
+      buildSentenceRecords: () => [
+        { plain: '新句A', ankiCloze: '{{c1::新句A}}' },
+        { plain: '新句B', ankiCloze: '{{c1::新句B}}' }
+      ],
+      freshId: () => 'el_' + (elSeq++),
+      refreshUI: () => {},
+      toast: () => {},
+      window: {},
+      Object, Array, String
+    };
+    vm.runInNewContext(html.slice(elStart, elEnd), elSb, { filename: 'el-edit-fix2.js' });
+    elSb.saveEditCardLine();
+    assert.strictEqual(elCards[0].sentences.length, 2);
+    assert.strictEqual(elCards[0].sentences[0].id, 's_ai_2');
+    assert.strictEqual(elCards[0].sentences[0].sourceType, 'ai', 'P1-A: saveEditCardLine must preserve sourceType=ai on rec 0');
+    assert.strictEqual(elCards[0].sentences[1].sourceType, 'ai', 'P1-A: saveEditCardLine must preserve sourceType=ai on split rec 1');
+  }
+
+  // P1-C & P2-Batch: dm-batch.js case-insensitive AI block, \u200B, 1：, ⑪, pre-clozed/brace-wrapped, :::hint prevention
+  {
+    const bSb = { window: null, globalThis: null, Set, RegExp, Object, Array, String, Number, Math };
+    bSb.window = bSb;
+    bSb.globalThis = bSb;
+    vm.runInNewContext(batchSrc, bSb, { filename: 'dm-batch-fix2.js' });
+    const DMBatch = bSb.DMBatch;
+
+    for (const tag of ['AI', ' ai ', 'Ai']) {
+      const res = DMBatch.parseBatchRows('明天去北京 | 北京 | Beijing', {
+        sourceType: tag,
+        targetListening: true,
+        targetSpeaking: true
+      });
+      assert.strictEqual(res.speakingCount, 0, 'P1-C: must block ' + JSON.stringify(tag) + ' from Speaking');
+      assert.strictEqual(res.aiBlockedCount, 1);
+      assert.strictEqual(res.rows[0].canSpeak, false);
+      assert.strictEqual(res.rows[0].aiBlockedSpeaking, true);
+      assert.strictEqual(res.rows[0].ankiCloze, '');
+    }
+
+    assert.strictEqual(DMBatch.cleanLinePrefix('\u200B2. 我很好'), '我很好', 'P2-Batch: must strip ZWSP before prefix');
+    assert.strictEqual(DMBatch.cleanLinePrefix('1：你好吗？'), '你好吗？', 'P2-Batch: must strip full-width 1： prefix');
+    assert.strictEqual(DMBatch.cleanLinePrefix('⑪ 第十一句'), '第十一句', 'P2-Batch: must strip ⑪ prefix');
+    assert.strictEqual(DMBatch.cleanLinePrefix('⑳ 第二十句'), '第二十句', 'P2-Batch: must strip ⑳ prefix');
+    assert.strictEqual(DMBatch.cleanLinePrefix('12:30 出发'), '12:30 出发', 'P2-Batch: must keep time intact');
+    const zwDup = DMBatch.parseReadingPack('你好\n\u200B你好', { existingPlains: new Set(['\u200B你好']) });
+    assert.strictEqual(zwDup.lines.length, 1);
+    assert.strictEqual(zwDup.duplicatesInPaste, 1, 'P2-Batch: ZWSP must not defeat in-paste dedup');
+    assert.strictEqual(zwDup.alreadyInLibrary, 1, 'P2-Batch: ZWSP must not defeat library dedup');
+
+    const preCloze = DMBatch.buildSpeakingCloze('他很{{c1::着急}}。', '着急', 'anxious');
+    assert.strictEqual(preCloze.ok, false, 'P2-Batch: must skip already-clozed sentence');
+    assert.strictEqual(preCloze.ankiCloze, '');
+    assert(preCloze.warning.includes('already contains cloze'), 'P2-Batch: expected skip warning');
+
+    const braceWrap = DMBatch.buildSpeakingCloze('他说{{出发}}了', '出发', 'leave');
+    assert.strictEqual(braceWrap.ok, false, 'P2-Batch: must skip target wrapped in {{...}}');
+    assert.strictEqual(braceWrap.ankiCloze, '');
+
+    const colonHint = DMBatch.buildSpeakingCloze('他说a:吧', 'a:', ':hint');
+    assert.strictEqual(colonHint.ok, true);
+    assert(!colonHint.ankiCloze.includes(':::'), 'P2-Batch: must not emit :::hint');
+    assert.strictEqual(colonHint.ankiCloze, '他说{{c1::a::hint}}吧');
+  }
+
+  // P1-B, P1-D, P1-E, P1-F, P2-Preflight, P2-UX on extracted real index.html + DM2 functions
+  {
+    const rpCard = {
+      id: 'dm_rp_only',
+      sourceType: 'ai',
+      targetWord: '着急',
+      studied: true,
+      exported: false,
+      exportedDecks: { reading: 0, listening: 0, speaking: 0 },
+      targetDecks: ['reading', 'listening'],
+      meaning: 'anxious',
+      sentences: [{ id: 'rp_s1', plain: '他很着急。', ankiCloze: '他很着急。' }]
+    };
+    const partialLegCard = {
+      id: 'dm_rl_leg',
+      sourceType: 'native',
+      studied: true,
+      exported: true, // exported to legacy only
+      exportedDecks: { reading: 0, listening: 0, speaking: 0 },
+      targetDecks: ['reading', 'legacy'],
+      meaning: 'multi target',
+      sentences: [{ id: 'rl_s1', plain: '他很好。', ankiCloze: '他很{{c1::好}}。' }]
+    };
+    const untaggedDoneCard = {
+      id: 'dm_done',
+      sourceType: 'native',
+      studied: true,
+      exported: true,
+      exportedDecks: { reading: 0, listening: 0, speaking: 0 },
+      meaning: 'done',
+      sentences: [{ id: 'd_s1', plain: '完成了。', ankiCloze: '{{c1::完成}}了。' }]
+    };
+    const { DM2 } = loadDM2([rpCard, partialLegCard, untaggedDoneCard]);
+
+    // Extract real export helpers from index.html
+    const fnStart = html.indexOf('function normExpDecks(raw)');
+    const fnEnd = html.indexOf('function readExportOptionsInto(s)');
+    assert(fnStart > 0 && fnEnd > fnStart, 'could not locate export helpers block in index.html');
+    const ceStart = html.indexOf('function clearExportedCards()');
+    const ceEnd = html.indexOf('async function exportBackupJson()');
+    assert(ceStart > 0 && ceEnd > ceStart, 'could not locate clearExportedCards in index.html');
+    const dmLblStart = html.indexOf('function isMineSavedStateOpen()');
+    const dmLblEnd = html.indexOf('function updateMineAdvSummary()');
+    assert(dmLblStart > 0 && dmLblEnd > dmLblStart, 'could not locate updateQuickMineDismissLabel in index.html');
+
+    let storedCards = [JSON.parse(JSON.stringify(rpCard))];
+    let exportMode = 'separate';
+    let bridgeCalls = 0;
+    let toasts = [];
+    let pfBox = { hidden: true, innerHTML: '' };
+    let dismissLbl = { textContent: '' };
+    let dismissBtn = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+    let hasSceneDraft = false;
+    let metaWriteOk = true;
+    const els = {
+      exportPreflightBox: pfBox,
+      exportNewOnlyToggle: { checked: true },
+      syncLexiconAnkiToggle: { checked: false },
+      exportModeSelect: { get value() { return exportMode; } },
+      deckNameInput: { value: 'DragonMine Chinese' },
+      ttsToggle: { checked: true },
+      storyContextToggle: { checked: false },
+      exportDeckReadingChk: { checked: false },
+      exportDeckListeningChk: { checked: false },
+      exportDeckSpeakingChk: { checked: false },
+      exportDeckLegacyChk: { checked: true },
+      quickMineDismissLbl: dismissLbl,
+      quickMineDismissBtn: dismissBtn,
+      mineSavedState: { hidden: true }
+    };
+    const idxSb = {
+      window: null,
+      document: { getElementById: id => els[id] || null },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      LAST_EXPORT_KEY: 'dragonmine_last_export_v1',
+      escHtml: s => String(s || '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])),
+      loadCards: () => JSON.parse(JSON.stringify(storedCards)),
+      saveCards: next => { storedCards = JSON.parse(JSON.stringify(next)); return true; },
+      loadSettings: () => ({ exportDecks: { reading: false, listening: false, speaking: false, legacy: true } }),
+      saveExportOptions: () => {},
+      refreshUI: () => {},
+      confirm: () => true,
+      toast: m => { toasts.push(m); },
+      hasReadingOrBatchDirty: () => true,
+      Date, Math, JSON, RegExp, Object, Array, String, Number, Set, Map
+    };
+    idxSb.window = idxSb;
+    idxSb.window.DM2 = Object.assign({}, DM2, {
+      hasMineDraft: () => hasSceneDraft,
+      setScenesLastExportedAt: () => metaWriteOk
+    });
+    idxSb.window.AndroidBridge = {
+      exportApkg: () => { bridgeCalls++; return 'OK:/test.apkg'; }
+    };
+    vm.runInNewContext(
+      html.slice(fnStart, fnEnd) + '\n' + html.slice(ceStart, ceEnd) + '\n' + html.slice(dmLblStart, dmLblEnd),
+      idxSb,
+      { filename: 'index-fix2.js' }
+    );
+
+    // P1-B: Default Legacy-only exportToAnki skips Reading/Listening-only card in BOTH separate and dynamic modes
+    exportMode = 'separate';
+    idxSb.exportToAnki();
+    assert.strictEqual(bridgeCalls, 0, 'P1-B: Legacy-only separate must skip Reading/Listening-only card');
+    assert.strictEqual(pfBox.hidden, true, 'P1-B: Legacy-only separate must not show missing-cloze preflight error for Reading Pack');
+    exportMode = 'dynamic';
+    idxSb.exportToAnki();
+    assert.strictEqual(bridgeCalls, 0, 'P1-B: Legacy-only dynamic must not leak Reading Pack into Legacy deck');
+
+    // P1-D: clearExportedCards keeps partial-deck ['reading', 'legacy'] card exported to Legacy only
+    storedCards = [JSON.parse(JSON.stringify(partialLegCard)), JSON.parse(JSON.stringify(untaggedDoneCard))];
+    idxSb.clearExportedCards();
+    assert.deepStrictEqual(storedCards.map(c => c.id), ['dm_rl_leg'], 'P1-D: clearExportedCards must keep partial-deck card awaiting Reading');
+
+    // P1-E: computeEmittedDecksForCard & computeDeckCountsFallback handle 'AI' and ' ai ' on card & sentence
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(idxSb.computeEmittedDecksForCard(
+        { id: 'c_ai_u', sourceType: 'AI', sentences: [{ id: 's1', plain: '他好', ankiCloze: '{{c1::他}}好' }] },
+        ['reading', 'speaking'],
+        'separate'
+      ))),
+      ['reading'],
+      'P1-E: uppercase card AI must not be emitted to Speaking'
+    );
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(idxSb.computeEmittedDecksForCard(
+        { id: 'c_ai_s', sourceType: 'native', sentences: [{ id: 's1', plain: '他好', ankiCloze: '{{c1::他}}好', sourceType: ' ai ' }] },
+        ['reading', 'speaking'],
+        'separate'
+      ))),
+      ['reading'],
+      'P1-E: padded sentence ai must not be emitted to Speaking'
+    );
+    const fbCounts = JSON.parse(JSON.stringify(idxSb.computeDeckCountsFallback([
+      { id: 'fb1', sourceType: 'AI', sentences: [{ id: 's1', plain: '他好', ankiCloze: '{{c1::他}}好' }] },
+      { id: 'fb2', sourceType: 'native', sentences: [{ id: 's1', plain: '他好', ankiCloze: '{{c1::他}}好', sourceType: ' ai ' }] }
+    ], true)));
+    assert.strictEqual(fbCounts.speaking.ready, 0, 'P1-E: computeDeckCountsFallback must not count AI/ai as Speaking ready');
+    assert.strictEqual(fbCounts.speaking.aiBlocked, 2);
+
+    // P1-F: Mixed ['reading', 'legacy'] separate partial-cloze parity + dynamic empty s0.plain parity
+    const partialClozeCard = {
+      id: 'dm_mix_pc',
+      sourceType: 'native',
+      meaning: 'partial cloze',
+      sentences: [
+        { id: 's1', plain: '他好。', ankiCloze: '{{c1::他}}好。' },
+        { id: 's2', plain: '我好。', ankiCloze: '我好。' }
+      ]
+    };
+    const mixValSep = DM2.validateExportCards([partialClozeCard], 'separate', 100, ['reading', 'legacy']);
+    assert(mixValSep.eligibleByDeck.legacy.includes('dm_mix_pc'), 'P1-F: mixed validateExportCards separate must include partial-cloze card in legacy');
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(idxSb.computeEmittedDecksForCard(partialClozeCard, ['reading', 'legacy'], 'separate'))),
+      ['reading', 'legacy'],
+      'P1-F: mixed computeEmittedDecksForCard separate must match ApkgBuilder partial-cloze emit'
+    );
+    const legOnlyValSep = DM2.validateExportCards([partialClozeCard], 'separate', 100, ['legacy']);
+    assert.strictEqual(legOnlyValSep.ok, false, 'P1-F: Legacy-only separate must stay strict');
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(idxSb.computeEmittedDecksForCard(partialClozeCard, ['legacy'], 'separate'))),
+      [],
+      'P1-F: Legacy-only computeEmittedDecksForCard separate must stay strict'
+    );
+    const emptyS0Dyn = {
+      id: 'dm_dyn_s1',
+      sourceType: 'native',
+      meaning: 'dyn s1',
+      sentences: [
+        { id: 's1', plain: '', ankiCloze: '' },
+        { id: 's2', plain: '你好。', ankiCloze: '你好。' }
+      ]
+    };
+    const mixValDyn = DM2.validateExportCards([emptyS0Dyn], 'dynamic', 100, ['reading', 'legacy']);
+    assert(mixValDyn.eligibleByDeck.legacy.includes('dm_dyn_s1'), 'P1-F: dynamic validateExportCards must accept card with non-empty s1.plain');
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(idxSb.computeEmittedDecksForCard(emptyS0Dyn, ['reading', 'legacy'], 'dynamic'))),
+      ['reading', 'legacy'],
+      'P1-F: dynamic computeEmittedDecksForCard must match ApkgBuilder first non-empty plain'
+    );
+
+    // P2-Preflight: blocking ai_speaking appears at index 0 ahead of 10 empty_meaning warnings
+    const warnCards = Array.from({ length: 10 }, (_, i) => ({
+      id: 'warn_' + i,
+      sourceType: 'ai',
+      targetDecks: ['reading'],
+      meaning: '',
+      sentences: [{ id: 'w_s' + i, plain: '测试' + i, ankiCloze: '' }]
+    }));
+    const badSpeakCard = {
+      id: 'bad_sp',
+      sourceType: 'ai',
+      targetDecks: ['speaking'],
+      meaning: 'bad',
+      sentences: [{ id: 'bs_1', plain: '不好。', ankiCloze: '{{c1::不好}}。' }]
+    };
+    const pfVal = DM2.validateExportCards(warnCards.concat([badSpeakCard]), 'separate', 100, ['reading', 'speaking']);
+    assert.strictEqual(pfVal.ok, false);
+    assert.strictEqual(pfVal.issues[0].severity, 'block', 'P2-Preflight: blocking issue must be ordered first');
+    assert.strictEqual(pfVal.issues[0].code, 'ai_speaking');
+    assert.strictEqual(pfVal.issues[0].sceneId, 'bad_sp');
+    idxSb.renderExportPreflightBox(pfVal);
+    assert(pfBox.innerHTML.indexOf('[BLOCK]') !== -1 && pfBox.innerHTML.indexOf('[BLOCK]') < pfBox.innerHTML.indexOf('[WARN]'), 'P2-Preflight: [BLOCK] must render before [WARN]');
+    assert(pfBox.innerHTML.includes('data-preflight-fix="bad_sp"'), 'P2-Preflight: Fix button must stay intact');
+
+    // P2-UX: updateQuickMineDismissLabel shows Save Draft ONLY when hasMineDraft() is true
+    hasSceneDraft = false;
+    idxSb.updateQuickMineDismissLabel();
+    assert.strictEqual(dismissLbl.textContent, 'Close', 'P2-UX: in-memory Reading/Batch dirty state must read Close');
+    hasSceneDraft = true;
+    idxSb.updateQuickMineDismissLabel();
+    assert.strictEqual(dismissLbl.textContent, 'Save Draft', 'P2-UX: persisted Scene draft must read Save Draft');
+
+    // P2-UX: exportToAnki warns if setScenesLastExportedAt returns false
+    storedCards = [{
+      id: 'dm_meta_fail',
+      sourceType: 'native',
+      studied: true,
+      exported: false,
+      targetDecks: ['legacy'],
+      meaning: 'ok',
+      sentences: [{ id: 'mf_1', plain: '你好。', ankiCloze: '{{c1::你好}}。' }]
+    }];
+    exportMode = 'separate';
+    metaWriteOk = false;
+    toasts = [];
+    idxSb.exportToAnki();
+    assert(toasts.some(t => /could not save export timestamp/i.test(t)), 'P2-UX: must toast warning when setScenesLastExportedAt returns false');
+  }
+
+  // P2-ReExport: queueLexiconReExport rejects unrecognized non-empty deckOpt without resetting decks
+  {
+    const seed = [{
+      id: 'rq_1',
+      exported: true,
+      exportedDecks: { reading: 100, listening: 200, speaking: 300 },
+      sentences: [{ id: 's1', plain: '测试。', ankiCloze: '{{c1::测试}}。' }]
+    }];
+    const { DM2, ls } = loadDM2(seed);
+    for (const badDeck of ['bogus_deck', '   ', 123]) {
+      assert.strictEqual(DM2.queueLexiconReExport(['rq_1'], badDeck), 0, 'P2-ReExport: must return 0 for ' + JSON.stringify(badDeck));
+    }
+    const afterBad = JSON.parse(ls.getItem('dragonmine_cards_v1'))[0];
+    assert.strictEqual(afterBad.exported, true);
+    assert.deepStrictEqual(afterBad.exportedDecks, { reading: 100, listening: 200, speaking: 300 });
+  }
+
+  // P2-Shell: saveSceneMetaDetail checks sentence-level AI overrides & flips case-insensitive AI -> Native; v2Refresh calls syncExportDeckCounts
+  {
+    const smStart = shellSrc.indexOf('function saveSceneMetaDetail(');
+    const smEnd = shellSrc.indexOf('function toggleArchiveScene(');
+    const effMatch = shellSrc.match(/function effectiveSourceType\(sc, s\) \{[\s\S]*?\n  \}/);
+    assert(smStart > 0 && smEnd > smStart && effMatch, 'could not locate saveSceneMetaDetail');
+    let smCards = [{
+      id: 'sc_sent_ai',
+      sourceType: 'native',
+      meaning: 'Mixed',
+      targetDecks: ['reading'],
+      sentences: [{ id: 's1', plain: '好。', ankiCloze: '{{c1::好}}。', sourceType: ' AI ' }]
+    }];
+    const smEls = {
+      sdTitleIn: { value: 'Mixed' },
+      sdHmmIn: { value: '' },
+      sdNotesIn: { value: '' },
+      sdFrontHintChk: { checked: false },
+      sdContextSel: { value: 'default' },
+      sdLocalChk: { checked: false },
+      sdSourceSel: { value: 'native' },
+      sdStudiedChk: { checked: true },
+      sdDeckReadingChk: { checked: true },
+      sdDeckListeningChk: { checked: false },
+      sdDeckSpeakingChk: { checked: true },
+      sdDeckLegacyChk: { checked: false }
+    };
+    const smToasts = [];
+    const smSb = {
+      document: { getElementById: id => smEls[id] || null },
+      S: () => ({
+        getScenes: () => JSON.parse(JSON.stringify(smCards)),
+        sceneHasAllClozes: () => true,
+        setSceneMeta: () => {},
+        recordActivity: () => {}
+      }),
+      cardIsStudied: () => true,
+      cardNeedsCloze: () => true,
+      syncSdAiSpeakWarn: () => {},
+      zeroedExportedDecks: () => ({ reading: 0, listening: 0, speaking: 0 }),
+      renderSceneDetail: () => {},
+      toastMsg: m => { smToasts.push(m); },
+      escH: s => String(s || ''),
+      sdEditMode: false, sdEditTarget: null, sdEditSlot: null,
+      global: {
+        loadCards: () => JSON.parse(JSON.stringify(smCards)),
+        saveCards: next => { smCards = JSON.parse(JSON.stringify(next)); return true; },
+        refreshUI: () => {}
+      },
+      Object, Array, String, RegExp
+    };
+    vm.runInNewContext(effMatch[0] + '\n' + shellSrc.slice(smStart, smEnd), smSb, { filename: 'sm-fix2.js' });
+    smSb.saveSceneMetaDetail('sc_sent_ai');
+    assert(smToasts.some(t => /Speaking/i.test(t)), 'P2-Shell: must block Speaking when sentence has AI override');
+    assert.deepStrictEqual(smCards[0].targetDecks, ['reading'], 'P2-Shell: card targetDecks must stay unchanged');
+
+    // Now test AI -> Native flip deletes padded uppercase ' AI ' sentence override
+    smCards[0].sourceType = 'ai';
+    smToasts.length = 0;
+    smSb.saveSceneMetaDetail('sc_sent_ai');
+    assert.strictEqual(smCards[0].sourceType, 'native');
+    assert.strictEqual(smCards[0].sentences[0].sourceType, undefined, 'P2-Shell: flipping AI->Native must delete /\\s*ai\\s*/i sentence override');
+
+    // P2-UX: v2Refresh() calls syncExportDeckCounts()
+    const vrMatch = shellSrc.match(/global\.v2Refresh = function\(\) \{[\s\S]*?\n  \};/);
+    assert(vrMatch, 'could not locate v2Refresh');
+    let syncCalled = 0;
+    const vrSb = {
+      global: { syncExportDeckCounts: () => { syncCalled++; } },
+      syncDraftDot: () => {},
+      renderActiveTab: () => {},
+      activeSceneId: '',
+      document: { getElementById: () => null },
+      W: () => null
+    };
+    vm.runInNewContext(vrMatch[0], vrSb, { filename: 'vr-fix2.js' });
+    vrSb.global.v2Refresh();
+    assert.strictEqual(syncCalled, 1, 'P2-UX: v2Refresh() must call syncExportDeckCounts()');
+  }
+
+  // P2-Java: static contract check for new ApkgBuilder.java hardening helpers
+  assert(apkgJava.includes('stripUnicodeWs(') && apkgJava.includes('\\u3000'), 'P2-Java: stripUnicodeWs must handle Unicode whitespace');
+  assert(apkgJava.includes('!(rawCardSource instanceof String)') && apkgJava.includes('!(rawSentSource instanceof String)'), 'P2-Java: emitSpeakingCard must fail closed on non-string sourceType');
+  assert(apkgJava.includes('return new LinkedHashSet<>();'), 'P2-Java: parseCardTargetDecks must fail closed on non-array targetDecks');
+  assert(apkgJava.includes('.replace("\\r\\n", "\\n")') && apkgJava.includes('.replace("\\r", "\\n")'), 'P2-Java: escHtml must normalize CRLF/CR');
 });
 
 Promise.all(asyncPending).then(() => {

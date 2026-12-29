@@ -1325,24 +1325,21 @@ def run_suite(port, viewport):
         page.keyboard.press('Escape')
         page.wait_for_timeout(60)
 
-        # carApplyLines empty middle slot + accurate toast (UI-4)
+        # carApplyLines empty middle slot + accurate 12-line cap toast (UI-4)
         page.evaluate("""(pair) => {
+            const mk = t => ({ text: t, clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false });
             window._setMineDraftVars({
-                sentenceSlots: [
-                    { text: '甲', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false },
-                    { text: '', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false },
-                    { text: '乙', clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: '', pinyinEdited: false, splitClozes: false, mergeAdjacent: true, hint: '', frontHint: false }
-                ]
+                sentenceSlots: ['甲', '', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10'].map(mk)
             });
             renderSentences();
             openCarouselModal([pair.front]);
-            document.getElementById('carNote').value = '中\\n丙\\n丁';
+            document.getElementById('carNote').value = '中\\nL11\\nL12\\nL13';
             carApplyLines();
         }""", red_img_pair)
         page.wait_for_timeout(80)
         applied_slots = page.evaluate('window._getMineDraftVars().sentenceSlots.map(s => s.text)')
-        assert applied_slots == ['甲', '中', '乙', '丙'], f'carApplyLines empty middle fill failed (UI-4): {applied_slots}'
-        assert 'Added 2 of 3 line(s) (max 4)' in page.inner_text('#toast'), f'Unexpected carApplyLines toast: {page.inner_text("#toast")!r}'
+        assert applied_slots == ['甲', '中', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12'], f'carApplyLines empty middle fill failed (UI-4): {applied_slots}'
+        assert 'Added 3 of 4 line(s) (max 12)' in page.inner_text('#toast'), f'Unexpected carApplyLines toast: {page.inner_text("#toast")!r}'
 
         # 16e. Shot Editor fitCanvas aspect ratio, no backing-store realloc on pointermove, .shot-note-acts >=44px & portrait 600x1200 reachability (UI-9, UI-10, UI-15)
         page.click('#fabQuickMine')
@@ -1698,6 +1695,284 @@ def run_suite(port, viewport):
 
         errors.extend(page3.evaluate("() => Array.isArray(window._dmSecErrors) ? window._dmSecErrors.slice() : []"))
         ctx3.close()
+
+        # Milestone A E2E: 3-way Quick Mine switcher, 12-line Scene draft, Reading Pack, Batch Paste, Export 3-deck UI & durable undo
+        ctx4 = browser.new_context(viewport=viewport, device_scale_factor=2)
+        page4 = ctx4.new_page()
+        page4.on('console', lambda m: errors.append(f'console.{m.type}: {m.text}') if m.type == 'error' else None)
+        page4.on('pageerror', lambda e: errors.append(f'pageerror: {e}'))
+        page4.on('dialog', lambda d: d.accept())
+        page4.add_init_script("""(() => {
+            window._dmSecErrors = [];
+            document.addEventListener('securitypolicyviolation', e => {
+                window._dmSecErrors.push('CSP:' + e.violatedDirective + ':' + e.blockedURI);
+            });
+            window._mockApkgPayloads = [];
+            window._mockApkgReturn = 'OK:DragonMine_test.apkg';
+            window.AndroidBridge = {
+                speakWithRate: () => {},
+                speak: () => {},
+                stopSpeaking: () => {},
+                copyText: () => true,
+                readClipboardText: () => '',
+                openPleco: () => {},
+                exportApkg: (p) => {
+                    window._mockApkgPayloads.push(JSON.parse(p));
+                    return window._mockApkgReturn;
+                }
+            };
+        })();""")
+        page4.route('**/*', lambda r: (external_requests.append(r.request.url), r.abort()) if not r.request.url.startswith(f'http://127.0.0.1:{port}') and not r.request.url.startswith(('data:', 'blob:')) else r.continue_())
+        page4.goto(f'http://127.0.0.1:{port}/index.html')
+        page4.wait_for_load_state('networkidle')
+        page4.evaluate("() => { localStorage.clear(); }")
+        page4.reload()
+        page4.wait_for_load_state('networkidle')
+
+        # Still exactly 5 bottom nav buttons (no 6th tab)
+        assert page4.locator('.nav button').count() == 5, f'Expected exactly 5 bottom nav tabs at {label}'
+
+        # Quick Mine 3-way mode switcher + 12-line Scene draft persistence across reload
+        page4.click('#fabQuickMine')
+        page4.wait_for_timeout(100)
+        for btn_id in ('#mineModeSceneBtn', '#mineModeReadingBtn', '#mineModeBatchBtn'):
+            assert page4.locator(btn_id).is_visible(), f'Missing mode switcher button {btn_id} at {label}'
+        assert page4.eval_on_selector('#mineFormWrap', 'el => !el.hidden'), 'Default Quick Mine mode must be Scene'
+        assert page4.eval_on_selector('#mineReadingPane', 'el => el.hidden'), 'Reading pane must start hidden'
+        assert page4.eval_on_selector('#mineBatchPane', 'el => el.hidden'), 'Batch pane must start hidden'
+        assert_no_overflow(page4, f'ma_qm_scene@{label}', 'quickMineOverlay')
+
+        # Enter 12 lines in Scene mode and verify draft survives reload
+        page4.fill('#ta-0', '第一句测试。')
+        page4.dispatch_event('#ta-0', 'input')
+        for idx in range(1, 12):
+            page4.click('#mineFormWrap button:has-text("Add line")')
+            page4.fill(f'#ta-{idx}', f'第{idx + 1}句测试。')
+            page4.dispatch_event(f'#ta-{idx}', 'input')
+        page4.wait_for_timeout(80)
+        assert page4.locator('#mineFormWrap textarea[id^="ta-"]').count() == 12, 'Scene mode must accept 12 lines'
+        page4.click('#quickMineOverlay .overlay-head button')
+        page4.wait_for_timeout(80)
+        page4.reload()
+        page4.wait_for_load_state('networkidle')
+        page4.click('#fabQuickMine')
+        page4.wait_for_timeout(100)
+        reloaded_scene_lines = page4.evaluate("window._getMineDraftVars().sentenceSlots.map(s => s.text)")
+        assert len(reloaded_scene_lines) == 12 and reloaded_scene_lines[0] == '第一句测试。' and reloaded_scene_lines[11] == '第12句测试。', f'12-line Scene draft did not survive reload: {reloaded_scene_lines}'
+        page4.evaluate("v2ClearMineDraft()")
+
+        # Reading Pack mode: 13 lines -> truncated to 12 / 12, AI variation default, Listening ON, Ready ON, Light & Dark Ink
+        page4.click('#mineModeReadingBtn')
+        page4.wait_for_timeout(80)
+        assert page4.eval_on_selector('#mineReadingPane', 'el => !el.hidden'), 'Reading pane must be visible'
+        assert page4.eval_on_selector('#rpSourceAiBtn', 'el => el.getAttribute("aria-pressed")') == 'true', 'Reading Pack must default to AI variation'
+        assert page4.is_checked('#rpEmitListeningChk') is True
+        assert page4.is_checked('#rpStudiedChk') is True
+        assert_no_overflow(page4, f'ma_reading_light@{label}', 'quickMineOverlay')
+
+        page4.fill('#rpTargetIn', '忍不住')
+        page4.dispatch_event('#rpTargetIn', 'input')
+        page4.fill('#rpMeaningIn', "can't help laughing")
+        page4.dispatch_event('#rpMeaningIn', 'input')
+        rp_13 = '\n'.join([f'{i}. 我忍不住笑了第{i}次。' for i in range(1, 14)])
+        page4.fill('#rpLinesIn', rp_13)
+        page4.dispatch_event('#rpLinesIn', 'input')
+        page4.wait_for_timeout(80)
+        assert page4.inner_text('#rpLineCountLbl').strip() == '12 / 12 lines', f'Unexpected rpLineCountLbl: {page4.inner_text("#rpLineCountLbl")!r}'
+        assert 'Kept first 12 of 13 lines' in page4.inner_text('#rpPreviewBox'), 'Reading Pack must show >12 truncation warning'
+
+        # Dark Ink check on Reading Pack
+        page4.evaluate("toggleTheme()")
+        page4.wait_for_timeout(80)
+        assert page4.evaluate('document.documentElement.dataset.theme') == 'dark'
+        assert_no_overflow(page4, f'ma_reading_dark@{label}', 'quickMineOverlay')
+        page4.evaluate("toggleTheme()")
+        page4.wait_for_timeout(60)
+
+        page4.click('#saveReadingPackBtn')
+        page4.wait_for_timeout(120)
+        assert page4.eval_on_selector('#mineSavedState', 'el => !el.hidden'), 'Post-save confirmation must appear for Reading Pack'
+        rp_card = page4.evaluate("loadCards().find(c => c.targetWord === '忍不住')")
+        assert rp_card is not None, 'Reading Pack card was not saved'
+        assert rp_card['sourceType'] == 'ai' and rp_card['studied'] is True
+        assert rp_card['targetDecks'] == ['reading', 'listening']
+        assert len(rp_card['sentences']) == 12 and rp_card['image'] == ''
+        assert all(s.get('targetWord', '') == '' for s in rp_card['sentences'])
+        rp_id = rp_card['id']
+
+        # Close Quick Mine -> verify Words tab counts Reading Pack ONCE (Seen 1×) & Scene Detail shows AI micro-mark
+        page4.click('#quickMineOverlay .overlay-head button')
+        page4.wait_for_timeout(80)
+        page4.click('#nav-words')
+        page4.wait_for_timeout(120)
+        assert_no_overflow(page4, f'ma_words_rp@{label}')
+        rp_word_btn = page4.locator('#tab-words [data-open-word="忍不住"]')
+        assert rp_word_btn.count() >= 1, 'Reading Pack targetWord must appear in Words tab'
+        rp_word_btn.first.click()
+        page4.wait_for_timeout(120)
+        wd_text = page4.inner_text('#wordDetailOverlay')
+        assert 'Seen 1×' in wd_text, f'Reading Pack word must be counted ONCE (Seen 1×), got: {wd_text[:240]!r}'
+        page4.evaluate("window._handleAndroidBack()")
+        page4.wait_for_timeout(80)
+
+        page4.evaluate("(id) => openSceneDetail(id)", rp_id)
+        page4.wait_for_timeout(100)
+        assert_no_overflow(page4, f'ma_sd_ai@{label}', 'sceneDetailOverlay')
+        assert page4.locator('#sceneDetailOverlay .sc-micro--ai').count() >= 1, 'Scene Detail must display AI micro-mark for Reading Pack'
+        page4.evaluate("window._handleAndroidBack()")
+        page4.wait_for_timeout(80)
+
+        # Batch Paste mode: messy LLM rows, duplicate row, AI guard, Light & Dark Ink, To Study -> Mark Ready
+        page4.click('#fabQuickMine')
+        page4.wait_for_timeout(80)
+        page4.click('#mineModeBatchBtn')
+        page4.wait_for_timeout(80)
+        assert page4.eval_on_selector('#mineBatchPane', 'el => !el.hidden'), 'Batch pane must be visible'
+        assert_no_overflow(page4, f'ma_batch_light@{label}', 'quickMineOverlay')
+
+        bp_messy = '\n'.join([
+            '- **1. 他很着急。** ｜ 着急 ｜ **anxious | worried**',
+            '2) 明天去北京。 | 北京 | Beijing',
+            '',
+            '| --- | --- | --- |',
+            '1. 他很着急。 | 着急 | duplicate row'
+        ])
+        page4.fill('#bpRowsIn', bp_messy)
+        page4.dispatch_event('#bpRowsIn', 'input')
+        page4.wait_for_timeout(80)
+        bp_prev = page4.inner_text('#bpPreviewBox')
+        assert 'Parsed 3' in bp_prev and 'Listening: 2' in bp_prev and 'Speaking: 2' in bp_prev, f'Unexpected batch preview counts: {bp_prev!r}'
+        assert 'Duplicate sentence in paste' in bp_prev, f'Duplicate warning missing from batch preview: {bp_prev!r}'
+        assert page4.locator('#bpPreviewBox .batch-preview-row').nth(2).locator('.sc-dk').count() == 0, 'Duplicate row must not have L/S deck badges'
+        assert page4.inner_text('#saveBatchBtn').strip() == 'Save 2 Cards', f'Unexpected save button label: {page4.inner_text("#saveBatchBtn")!r}'
+
+        # Switch to AI variation -> Speaking forced unchecked & #bpAiSpeakWarn shown
+        page4.click('#bpSourceAiBtn')
+        page4.wait_for_timeout(80)
+        assert page4.is_checked('#bpDeckSpeakingChk') is False, 'AI variation must force #bpDeckSpeakingChk unchecked'
+        assert page4.eval_on_selector('#bpAiSpeakWarn', 'el => !el.hidden'), '#bpAiSpeakWarn must show when switching to AI variation'
+
+        # Dark Ink check on Batch Paste (with AI warning visible)
+        page4.evaluate("toggleTheme()")
+        page4.wait_for_timeout(80)
+        assert page4.evaluate('document.documentElement.dataset.theme') == 'dark'
+        assert_no_overflow(page4, f'ma_batch_dark@{label}', 'quickMineOverlay')
+        page4.evaluate("toggleTheme()")
+        page4.wait_for_timeout(60)
+
+        # Switch back to Native -> Speaking restored, toggle Already studied OFF -> save
+        page4.click('#bpSourceNativeBtn')
+        page4.wait_for_timeout(80)
+        assert page4.is_checked('#bpDeckSpeakingChk') is True, 'Switching back to Native must restore #bpDeckSpeakingChk'
+        assert page4.eval_on_selector('#bpAiSpeakWarn', 'el => el.hidden'), '#bpAiSpeakWarn must hide on Native'
+        page4.uncheck('#bpStudiedChk')
+        page4.wait_for_timeout(60)
+        page4.click('#saveBatchBtn')
+        page4.wait_for_timeout(120)
+
+        saved_batch = page4.evaluate("loadCards().filter(c => c.sentences.some(s => s.plain === '他很着急。' || s.plain === '明天去北京。'))")
+        assert len(saved_batch) == 2, f'Duplicate row must NOT be saved (expected 2 cards, got {len(saved_batch)})'
+        assert all(c['studied'] is False and c['sourceType'] == 'native' for c in saved_batch), f'Batch cards must be saved as To Study/native: {saved_batch}'
+        zhaoji_card = [c for c in saved_batch if c['sentences'][0]['plain'] == '他很着急。'][0]
+        assert zhaoji_card['sentences'][0]['ankiCloze'] == '他很{{c1::着急::anxious | worried}}。', f'Unexpected batch cloze: {zhaoji_card}'
+
+        # Close Quick Mine -> open Scene Detail -> 1-tap Mark Ready
+        page4.click('#quickMineOverlay .overlay-head button')
+        page4.wait_for_timeout(80)
+        page4.evaluate("(id) => openSceneDetail(id)", zhaoji_card['id'])
+        page4.wait_for_timeout(100)
+        mark_ready_btn = page4.locator('#sceneDetailOverlay [data-sd-mark-ready]')
+        assert mark_ready_btn.count() == 1, 'Expected 1-tap Mark Ready button on To Study scene'
+        mark_ready_btn.click()
+        page4.wait_for_timeout(80)
+        assert page4.evaluate("(id) => loadCards().find(c => c.id === id).studied", zhaoji_card['id']) is True, 'Mark Ready must set studied=true'
+        assert page4.locator('#sceneDetailOverlay [data-sd-mark-ready]').count() == 0, 'Mark Ready row must hide once Ready'
+        page4.evaluate("window._handleAndroidBack()")
+        page4.wait_for_timeout(80)
+
+        # Seed 1 AI Speaking-targeted card to test AI-blocked count in Export 3-deck UI
+        page4.evaluate("""() => {
+            const cards = loadCards();
+            cards.push({
+                id: 'dm_ma_ai_sp',
+                createdAt: Date.now() - 5000,
+                exported: false,
+                exportedDecks: { reading: 0, listening: 0, speaking: 0 },
+                sourceType: 'ai',
+                targetWord: '着急',
+                studied: true,
+                targetDecks: ['speaking'],
+                meaning: 'AI blocked speaking test',
+                hmm: '',
+                sceneFrontHint: false,
+                sentences: [{ id: 'ma_s_ai', plain: '人工智能句子。', targetWord: '句子', ankiCloze: '人工智能{{c1::句子}}。', hint: 'sentence' }]
+            });
+            saveCards(cards);
+        }""")
+
+        # Export 3-deck UI: Light & Dark Ink, counts, toggle persistence across reload, ERR handling, partial export & durable Revert
+        page4.evaluate("openExportSettings()")
+        page4.wait_for_timeout(100)
+        assert_no_overflow(page4, f'ma_export_light@{label}', 'exportSettingsOverlay')
+        for chk_id in ('#exportDeckReadingChk', '#exportDeckListeningChk', '#exportDeckSpeakingChk', '#exportDeckLegacyChk'):
+            assert page4.locator(chk_id).count() == 1, f'Missing export deck toggle {chk_id}'
+        assert '1 ready' in page4.inner_text('#exportDeckReadingCnt'), f'Expected 1 ready Reading card: {page4.inner_text("#exportDeckReadingCnt")!r}'
+        assert 'AI blocked' in page4.inner_text('#exportDeckSpeakingCnt'), f'Expected AI blocked count: {page4.inner_text("#exportDeckSpeakingCnt")!r}'
+        assert page4.eval_on_selector('#exportStagedNote', 'el => !el.hidden') and '1 card held in To Study' in page4.inner_text('#exportStagedNote'), f'Expected held To Study note: {page4.inner_text("#exportStagedNote")!r}'
+
+        # Dark Ink check on Export 3-deck UI
+        page4.evaluate("toggleTheme()")
+        page4.wait_for_timeout(80)
+        assert page4.evaluate('document.documentElement.dataset.theme') == 'dark'
+        assert_no_overflow(page4, f'ma_export_dark@{label}', 'exportSettingsOverlay')
+        page4.evaluate("toggleTheme()")
+        page4.wait_for_timeout(60)
+
+        # Configure Reading-only export and verify persistence across reload
+        page4.check('#exportDeckReadingChk')
+        page4.uncheck('#exportDeckListeningChk')
+        page4.uncheck('#exportDeckSpeakingChk')
+        page4.uncheck('#exportDeckLegacyChk')
+        page4.wait_for_timeout(80)
+        page4.reload()
+        page4.wait_for_load_state('networkidle')
+        page4.evaluate("openExportSettings()")
+        page4.wait_for_timeout(100)
+        assert page4.is_checked('#exportDeckReadingChk') is True, 'exportDeckReadingChk must persist across reload'
+        assert page4.is_checked('#exportDeckListeningChk') is False, 'exportDeckListeningChk must persist across reload'
+        assert page4.is_checked('#exportDeckSpeakingChk') is False, 'exportDeckSpeakingChk must persist across reload'
+        assert page4.is_checked('#exportDeckLegacyChk') is False, 'exportDeckLegacyChk must persist across reload'
+
+        # Bridge returns ERR:boom -> ZERO cards marked exported, revert bar stays hidden
+        page4.evaluate("window._mockApkgReturn = 'ERR:boom'")
+        page4.click('#exportSettingsOverlay button:has-text("Export .apkg to AnkiDroid")')
+        page4.wait_for_timeout(100)
+        rp_after_err = page4.evaluate("(id) => loadCards().find(c => c.id === id)", rp_id)
+        assert rp_after_err['exportedDecks']['reading'] == 0 and rp_after_err['exported'] is False, 'ERR:boom must mark ZERO cards exported'
+        assert page4.eval_on_selector('#exportRevertBar', 'el => el.hidden'), 'Revert bar must stay hidden after ERR:boom'
+
+        # Reading-only export succeeds -> exportedDecks.reading > 0 while exported === false -> survives reload -> Revert restores exact 0
+        page4.evaluate("window._mockApkgReturn = 'OK:DragonMine_test.apkg'")
+        page4.click('#exportSettingsOverlay button:has-text("Export .apkg to AnkiDroid")')
+        page4.wait_for_timeout(120)
+        rp_after_ok = page4.evaluate("(id) => loadCards().find(c => c.id === id)", rp_id)
+        assert rp_after_ok['exportedDecks']['reading'] > 0, 'Reading-only export must set exportedDecks.reading > 0'
+        assert rp_after_ok['exported'] is False, 'Partial Reading-only export must keep exported === false so Clear exported will not delete it'
+        assert page4.eval_on_selector('#exportRevertBar', 'el => !el.hidden'), 'Revert bar must appear after OK export'
+
+        page4.reload()
+        page4.wait_for_load_state('networkidle')
+        page4.evaluate("openExportSettings()")
+        page4.wait_for_timeout(100)
+        assert page4.eval_on_selector('#exportRevertBar', 'el => !el.hidden'), '#exportRevertBar must remain visible after page.reload()'
+        page4.click('#exportRevertBtn')
+        page4.wait_for_timeout(100)
+        rp_after_rev = page4.evaluate("(id) => loadCards().find(c => c.id === id)", rp_id)
+        assert rp_after_rev['exportedDecks']['reading'] == 0 and rp_after_rev['exported'] is False, 'Revert must restore exact prior exportedDecks.reading === 0'
+        assert page4.eval_on_selector('#exportRevertBar', 'el => el.hidden'), 'Revert bar must hide after clicking Revert'
+
+        errors.extend(page4.evaluate("() => Array.isArray(window._dmSecErrors) ? window._dmSecErrors.slice() : []"))
+        ctx4.close()
         browser.close()
 
     assert not external_requests, f'Unexpected external requests on {label}: {external_requests}'

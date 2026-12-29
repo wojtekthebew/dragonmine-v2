@@ -6,6 +6,11 @@
   const META_CORRUPT_BACKUP_KEY = 'dragonmine_meta_v2_corrupt_backup';
   const DRAFT_KEY = 'dragonmine_draft_v2';
   const SCHEMA_VERSION = 4;
+  const MAX_SCENE_LINES = 12;
+  const VALID_DECKS = ['reading', 'listening', 'speaking', 'legacy'];
+  const EVILDEA_DECKS = ['reading', 'listening', 'speaking'];
+  const VALID_DECK_SET = new Set(VALID_DECKS);
+  const EVILDEA_DECK_SET = new Set(EVILDEA_DECKS);
   const WORD_STATUSES = ['new', 'learning', 'familiar', 'known'];
   const WORD_STATUS_LABELS = {
     new: 'New',
@@ -800,6 +805,26 @@
     return saveMeta(meta);
   }
 
+  function setScenesLastExportedAt(tsBySceneId) {
+    if (!isPlainObject(tsBySceneId)) return false;
+    const keys = Object.keys(tsBySceneId);
+    if (!keys.length) return true;
+    const meta = loadMeta();
+    let changed = false;
+    for (let i = 0; i < keys.length; i++) {
+      const id = keys[i];
+      if (!isSafeKey(id)) continue;
+      const rawTs = tsBySceneId[id];
+      const ts = (typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs >= 0) ? rawTs : 0;
+      const cur = hasOwn(meta.sceneMeta, id)
+        ? meta.sceneMeta[id]
+        : { title: '', notes: '', archived: false, localOnly: false, updatedAt: 0, lastExportedAt: 0 };
+      meta.sceneMeta[id] = Object.assign({}, cur, { lastExportedAt: ts });
+      changed = true;
+    }
+    return changed ? saveMeta(meta) : true;
+  }
+
   // ===== CHAR META =====
   function hasCharUserMeta(cm) {
     if (!cm) return false;
@@ -928,6 +953,100 @@
   function isSceneArchived(c) { return !!(c && getSceneMeta(c.id).archived); }
   function isSceneLocalOnly(c) { return !!(c && getSceneMeta(c.id).localOnly); }
 
+  function isAiTag(val) {
+    return typeof val === 'string' && val.trim().toLowerCase() === 'ai';
+  }
+
+  function getEffectiveSourceType(card, sent) {
+    if ((card && isAiTag(card.sourceType)) || (sent && isAiTag(sent.sourceType))) return 'ai';
+    return 'native';
+  }
+
+  function isCardStudied(card) {
+    return !(card && card.studied === false);
+  }
+
+  function normalizeExportedDecks(raw) {
+    const src = isPlainObject(raw) ? raw : {};
+    const out = { reading: 0, listening: 0, speaking: 0 };
+    for (let i = 0; i < EVILDEA_DECKS.length; i++) {
+      const d = EVILDEA_DECKS[i];
+      if (!hasOwn(src, d)) continue;
+      const v = src[d];
+      out[d] = (typeof v === 'number' && Number.isFinite(v) && v >= 0) ? v : 0;
+    }
+    return out;
+  }
+
+  function normalizeTargetDecks(raw) {
+    if (!Array.isArray(raw) || raw.length === 0) return null;
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < raw.length; i++) {
+      const item = raw[i];
+      if (typeof item !== 'string') continue;
+      const d = item.trim().toLowerCase();
+      if (!VALID_DECK_SET.has(d) || seen.has(d)) continue;
+      seen.add(d);
+      out.push(d);
+    }
+    return out.length ? out : null;
+  }
+
+  function isLocalOnlyCard(card, sceneMetaMap) {
+    if (!card) return false;
+    if (hasOwn(card, '_localOnly')) return !!card._localOnly;
+    if (card.localOnly === true) return true;
+    if (!isSafeKey(card.id)) return false;
+    if (sceneMetaMap) {
+      return !!(hasOwn(sceneMetaMap, card.id) && sceneMetaMap[card.id] && sceneMetaMap[card.id].localOnly);
+    }
+    return isSceneLocalOnly(card);
+  }
+
+  function cardNeedsCloze(card) {
+    if (!card) return true;
+    if (isLocalOnlyCard(card, null)) return false;
+    const td = normalizeTargetDecks(card.targetDecks);
+    if (td && td.indexOf('speaking') === -1 && td.indexOf('legacy') === -1) return false;
+    return true;
+  }
+
+  function cardAllowsDeck(card, deck) {
+    const d = typeof deck === 'string' ? deck.trim().toLowerCase() : '';
+    if (!VALID_DECK_SET.has(d)) return false;
+    const td = card ? normalizeTargetDecks(card.targetDecks) : null;
+    if (!td) return true;
+    return td.indexOf(d) !== -1;
+  }
+
+  function isCardExportedForDeck(card, deck) {
+    if (!card) return false;
+    const d = typeof deck === 'string' ? deck.trim().toLowerCase() : '';
+    if (d === 'legacy') return !!card.exported;
+    if (!EVILDEA_DECK_SET.has(d)) return false;
+    return normalizeExportedDecks(card.exportedDecks)[d] > 0;
+  }
+
+  function isCardFullyExportedForTargets(card /*, fallbackDecks */) {
+    if (!card) return false;
+    const td = normalizeTargetDecks(card.targetDecks);
+    const ed = normalizeExportedDecks(card.exportedDecks);
+    if (td) {
+      for (let i = 0; i < td.length; i++) {
+        const d = td[i];
+        if (d === 'legacy') {
+          if (!card.exported) return false;
+        } else if (!(ed[d] > 0)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (card.exported === true) return true;
+    return ed.reading > 0 && ed.listening > 0 && ed.speaking > 0;
+  }
+
   function sceneHasAllClozes(sc) {
     if (!sc || !Array.isArray(sc.sentences) || !sc.sentences.length) return false;
     return sc.sentences.every(function(s) { return s && /\{\{c[1-9][0-9]{0,2}::(?=.)[^}]*\}\}/.test(s.ankiCloze || ''); });
@@ -970,12 +1089,115 @@
     return out;
   }
 
+  function getCardTargetWords(card) {
+    if (!card || typeof card.targetWord !== 'string') return [];
+    const rawTokens = card.targetWord.replace(/\u001f/g, ' ').trim().split(/[\s,，、;；\/]+/);
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < rawTokens.length; i++) {
+      const cleaned = rawTokens[i].replace(/^[\s.,!?;:，。！？；：、"'“”‘’()（）\[\]【】《》「」『』]+|[\s.,!?;:，。！？；：、"'“”‘’()（）\[\]【】《》「」『』]+$/g, '');
+      if (!cleaned || !isSafeKey(cleaned) || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+    return out;
+  }
+
+  function getEffectiveSentenceTargetWords(card, sent) {
+    const out = [];
+    const seen = new Set();
+    const sWords = extractSentenceWords(sent);
+    for (let i = 0; i < sWords.length; i++) {
+      if (isSafeKey(sWords[i]) && !seen.has(sWords[i])) {
+        seen.add(sWords[i]);
+        out.push(sWords[i]);
+      }
+    }
+    const cWords = getCardTargetWords(card);
+    for (let j = 0; j < cWords.length; j++) {
+      if (!seen.has(cWords[j])) {
+        seen.add(cWords[j]);
+        out.push(cWords[j]);
+      }
+    }
+    return out;
+  }
+
+  function getStagedDeckCounts(cards, newOnly) {
+    const counts = {
+      reading: { ready: 0, aiBlocked: 0, missingCloze: 0, unstudied: 0 },
+      listening: { ready: 0, aiBlocked: 0, missingCloze: 0, unstudied: 0 },
+      speaking: { ready: 0, aiBlocked: 0, missingCloze: 0, unstudied: 0 },
+      legacy: { ready: 0, aiBlocked: 0, missingCloze: 0, unstudied: 0 }
+    };
+    const list = Array.isArray(cards) ? cards : getScenes();
+    const sm = Array.isArray(cards) ? loadMeta().sceneMeta : null;
+    const onlyNew = !!newOnly;
+
+    for (let ci = 0; ci < list.length; ci++) {
+      const c = list[ci];
+      if (!c || !isValidSceneId(c.id)) continue;
+      const metaEntry = (sm && hasOwn(sm, c.id)) ? sm[c.id] : null;
+      const archived = hasOwn(c, '_archived') ? !!c._archived : !!(metaEntry && metaEntry.archived);
+      const localOnly = isLocalOnlyCard(c, sm);
+      if (archived || localOnly) continue;
+
+      const studied = isCardStudied(c);
+      const sents = Array.isArray(c.sentences) ? c.sentences : [];
+      const plainSents = sents.filter(function(s) { return s && typeof s.plain === 'string' && s.plain.trim(); });
+      const cardIsAi = isAiTag(c.sourceType);
+
+      for (let di = 0; di < VALID_DECKS.length; di++) {
+        const deck = VALID_DECKS[di];
+        if (!cardAllowsDeck(c, deck)) continue;
+        if (onlyNew && isCardExportedForDeck(c, deck)) continue;
+        if (!studied) {
+          counts[deck].unstudied++;
+          continue;
+        }
+        if (deck === 'reading' || deck === 'listening') {
+          if (plainSents.length > 0) counts[deck].ready++;
+        } else if (deck === 'speaking') {
+          if (cardIsAi) {
+            counts.speaking.aiBlocked++;
+          } else {
+            let hasNativeClozed = false;
+            let hasAiSent = false;
+            for (let si = 0; si < plainSents.length; si++) {
+              const s = plainSents[si];
+              if (getEffectiveSourceType(c, s) === 'ai') {
+                hasAiSent = true;
+              } else if (extractClozeOrdinals(s.ankiCloze || '').length > 0) {
+                hasNativeClozed = true;
+              }
+            }
+            if (hasAiSent) counts.speaking.aiBlocked++;
+            if (hasNativeClozed) counts.speaking.ready++;
+            else if (!hasAiSent) counts.speaking.missingCloze++;
+          }
+        } else {
+          const allLegacyReady = sents.length > 0 && sents.every(function(s) {
+            return s && typeof s.plain === 'string' && s.plain.trim() && extractClozeOrdinals(s.ankiCloze || '').length > 0;
+          });
+          if (allLegacyReady) counts.legacy.ready++;
+          else counts.legacy.missingCloze++;
+        }
+      }
+    }
+    return counts;
+  }
+
   function getAllSentences() {
     const out = [];
     getScenes().forEach(sc => {
+      const cardTargetWord = typeof sc.targetWord === 'string' ? sc.targetWord : '';
+      const exportedDecks = normalizeExportedDecks(sc.exportedDecks);
+      const targetDecks = normalizeTargetDecks(sc.targetDecks);
+      const studied = isCardStudied(sc);
       (sc.sentences || []).forEach((s, idx) => {
         const plain = s.plain || '';
         const pinyin = s.pinyin || autoPinyinSafe(plain);
+        const effWords = getEffectiveSentenceTargetWords(sc, s);
         out.push({
           sentenceId: s.id || (sc.id + '_s' + idx),
           sceneId: sc.id,
@@ -988,11 +1210,17 @@
           maskedHtml: s.maskedHtml || escHtmlSafe(plain),
           revealHtml: s.revealHtml || escHtmlSafe(plain),
           targetWord: s.targetWord || '',
-          targetWords: extractSentenceWords(s),
+          cardTargetWord: cardTargetWord,
+          targetWords: effWords,
+          effectiveTargetWords: effWords.slice(),
           targetPinyinHtml: s.targetPinyinHtml || '',
           hint: s.hint || '',
           frontHint: !!s.frontHint,
           charMode: !!s.charMode,
+          sourceType: getEffectiveSourceType(sc, s),
+          studied: studied,
+          targetDecks: targetDecks ? targetDecks.slice() : null,
+          exportedDecks: Object.assign({}, exportedDecks),
           exported: !!sc.exported,
           archived: sc._archived,
           localOnly: sc._localOnly,
@@ -1278,7 +1506,16 @@
 
     const cards = loadCardsSafe();
     cards.forEach(function(c) {
-      if (!c || !Array.isArray(c.sentences)) return;
+      if (!c) return;
+      getCardTargetWords(c).forEach(function(tok) {
+        const hw = resolveFromAliasMap(tok, aliasMap);
+        const py = (isSafeKey(hw) && hasOwn(meta.wordMeta, hw) && typeof meta.wordMeta[hw].pinyin === 'string')
+          ? meta.wordMeta[hw].pinyin.trim()
+          : '';
+        addForm(tok, py);
+        addForm(hw, py);
+      });
+      if (!Array.isArray(c.sentences)) return;
       c.sentences.forEach(function(s) {
         extractSentenceWords(s).forEach(function(tok) {
           const hw = resolveFromAliasMap(tok, aliasMap);
@@ -1422,7 +1659,10 @@
     wordCols.forEach(function(cids, hw) { ensure(hw); });
 
     scenes.forEach(function(sc) {
-      (sc.sentences || []).forEach(function(s, sIdx) {
+      const cardTargets = getCardTargetWords(sc);
+      const cardMatchedBySent = new Set();
+      const sents = sc.sentences || [];
+      sents.forEach(function(s, sIdx) {
         const tokens = extractSentenceWords(s);
         if (!tokens.length) return;
         const sentId = s.id || (sc.id + '_s' + sIdx);
@@ -1432,6 +1672,7 @@
           const hw = resolveFromAliasMap(tok, aliasMap);
           if (!isSafeKey(hw) || touched.has(hw)) return;
           touched.add(hw);
+          cardMatchedBySent.add(hw);
 
           const entry = ensure(hw);
           if (sc._archived && !includeArchived) {
@@ -1463,6 +1704,8 @@
               maskedHtml: s.maskedHtml || escHtmlSafe(s.plain || ''),
               revealHtml: s.revealHtml || escHtmlSafe(s.plain || ''),
               hint: s.hint || '',
+              sourceType: getEffectiveSourceType(sc, s),
+              exportedDecks: normalizeExportedDecks(sc.exportedDecks),
               exported: !!sc.exported,
               localOnly: sc._localOnly,
               archived: sc._archived,
@@ -1475,6 +1718,69 @@
           }
         });
       });
+
+      // Reading Pack fallback: count +1 once per card when matched only via card.targetWord
+      if (cardTargets.length > 0) {
+        const cardTouched = new Set();
+        const ts = sc.createdAt || 0;
+        const firstPlainSent = sents.find(function(x) { return x && x.plain; }) || sents[0] || null;
+        const sampleMean = (sc.meaning || (firstPlainSent && firstPlainSent.hint) || '').trim();
+        const sampleText = (firstPlainSent && firstPlainSent.plain) ? firstPlainSent.plain : '';
+        cardTargets.forEach(function(tok) {
+          const hw = resolveFromAliasMap(tok, aliasMap);
+          if (!isSafeKey(hw) || cardTouched.has(hw)) return;
+          cardTouched.add(hw);
+
+          const entry = ensure(hw);
+          const alreadyCountedInCard = cardMatchedBySent.has(hw);
+          if (sc._archived && !includeArchived) {
+            if (!alreadyCountedInCard) entry.archivedEncounterCount++;
+            return;
+          }
+          if (!alreadyCountedInCard) {
+            entry.encounterCount++;
+            if (ts > 0 && (!entry.firstSeen || ts < entry.firstSeen)) entry.firstSeen = ts;
+            if (ts >= entry.lastSeen) {
+              entry.lastSeen = ts;
+              if (sampleMean) entry.sampleMeaning = sampleMean;
+              if (sampleText) entry.samplePlain = sampleText;
+            } else {
+              if (!entry.sampleMeaning && sampleMean) entry.sampleMeaning = sampleMean;
+              if (!entry.samplePlain && sampleText) entry.samplePlain = sampleText;
+            }
+          }
+          sents.forEach(function(s, sIdx) {
+            if (!s) return;
+            const sentId = s.id || (sc.id + '_s' + sIdx);
+            const sentKey = sc.id + ':' + sentId;
+            if (entry._sentIds.has(sentKey)) return;
+            entry._sentIds.add(sentKey);
+            const sPy = s.pinyin || autoPinyinSafe(s.plain || '');
+            entry.relatedSentences.push({
+              sentenceId: sentId,
+              sceneId: sc.id,
+              sceneTitle: sc._title,
+              matchedForm: tok,
+              plain: s.plain || '',
+              pinyin: sPy,
+              pinyinHtml: s.pinyinHtml || colorPinyinSafe(sPy, null),
+              maskedHtml: s.maskedHtml || escHtmlSafe(s.plain || ''),
+              revealHtml: s.revealHtml || escHtmlSafe(s.plain || ''),
+              hint: s.hint || '',
+              sourceType: getEffectiveSourceType(sc, s),
+              exportedDecks: normalizeExportedDecks(sc.exportedDecks),
+              exported: !!sc.exported,
+              localOnly: sc._localOnly,
+              archived: sc._archived,
+              createdAt: ts
+            });
+          });
+          if (!entry._sceneIds.has(sc.id)) {
+            entry._sceneIds.add(sc.id);
+            entry.relatedScenes.push(sceneById.get(sc.id));
+          }
+        });
+      }
     });
 
     // Segmented ambient encounters (token-matched only, never raw .includes, excluding clozed scenes)
@@ -2016,6 +2322,7 @@
         }
         if (cardTouched) {
           c.exported = false;
+          c.exportedDecks = { reading: 0, listening: 0, speaking: 0 };
           if (isSafeKey(c.id)) {
             const curSm = hasOwn(meta.sceneMeta, c.id) ? meta.sceneMeta[c.id] : { title: (c.meaning || '').trim(), notes: '', archived: false, localOnly: false, updatedAt: 0, lastExportedAt: 0 };
             meta.sceneMeta[c.id] = Object.assign({}, curSm, { updatedAt: now });
@@ -2135,6 +2442,7 @@
         s.revealHtml = entry.revealHtml;
         s.widgetTeaser = entry.widgetTeaser;
         c.exported = false;
+        c.exportedDecks = { reading: 0, listening: 0, speaking: 0 };
         if (isSafeKey(c.id) && hasOwn(meta.sceneMeta, c.id)) {
           meta.sceneMeta[c.id].updatedAt = now;
         }
@@ -2614,7 +2922,7 @@
       const nextImg = isValidDraftImg(d.image) ? d.image : '';
       const nextBack = (nextImg && d.backImage && d.backImage !== nextImg && isValidDraftImg(d.backImage)) ? d.backImage : '';
       const nextSlots = (Array.isArray(d.slots) && d.slots.length)
-        ? d.slots.slice(0, 4).map(function(rawSlot) {
+        ? d.slots.slice(0, MAX_SCENE_LINES).map(function(rawSlot) {
             const s = isPlainObject(rawSlot) ? rawSlot : {};
             return {
               text: typeof s.text === 'string' ? s.text : '',
@@ -2703,32 +3011,78 @@
     const dirtySceneIds = [];
     const scenes = getScenes();
     scenes.forEach(function(sc) {
-      if (sc._archived || sc._localOnly || !sc.exported) return;
-      const hasWord = (sc.sentences || []).some(function(s) {
-        return extractSentenceWords(s).some(function(tok) {
+      if (sc._archived || sc._localOnly) return;
+      const ed = normalizeExportedDecks(sc.exportedDecks);
+      const activeDeckTs = [];
+      for (let di = 0; di < EVILDEA_DECKS.length; di++) {
+        const ts = ed[EVILDEA_DECKS[di]];
+        if (ts > 0) activeDeckTs.push(ts);
+      }
+      if (!sc.exported && !activeDeckTs.length) return;
+
+      const cardHasWord = getCardTargetWords(sc).some(function(tok) {
+        return resolveFromAliasMap(tok, aliasMap) === hw;
+      });
+      const sentHasWord = !cardHasWord && (sc.sentences || []).some(function(s) {
+        return getEffectiveSentenceTargetWords(sc, s).some(function(tok) {
           return resolveFromAliasMap(tok, aliasMap) === hw;
         });
       });
-      if (!hasWord) return;
+      if (!cardHasWord && !sentHasWord) return;
+
       const lastExp = Number(sc._lastExportedAt || 0);
-      if (latestLexTs > lastExp) dirtySceneIds.push(sc.id);
+      const legacyDrifted = !!(sc.exported && latestLexTs > lastExp);
+      const deckDrifted = activeDeckTs.some(function(ts) { return latestLexTs > ts; });
+      if (legacyDrifted || deckDrifted) dirtySceneIds.push(sc.id);
     });
     return { headword: hw, dirtySceneIds: dirtySceneIds, count: dirtySceneIds.length };
   }
 
-  function queueLexiconReExport(sceneIds) {
+  function queueLexiconReExport(sceneIds, deckOpt) {
     const idSet = toStringSet(sceneIds);
     if (!idSet.size) return 0;
+    let normDeck = '';
+    if (deckOpt !== undefined && deckOpt !== null && deckOpt !== '') {
+      const rawDeck = typeof deckOpt === 'string' ? deckOpt.trim().toLowerCase() : '';
+      if (!VALID_DECK_SET.has(rawDeck)) return 0;
+      normDeck = rawDeck;
+    }
     const cards = loadCardsSafe();
     let count = 0;
+    const clearedLegacyIds = [];
     cards.forEach(function(c) {
-      if (c && idSet.has(c.id) && c.exported) {
+      if (!c || !idSet.has(c.id)) return;
+      const ed = normalizeExportedDecks(c.exportedDecks);
+      const hasEvildea = ed.reading > 0 || ed.listening > 0 || ed.speaking > 0;
+      if (!c.exported && !hasEvildea) return;
+
+      if (normDeck === 'legacy') {
+        if (!c.exported) return;
         c.exported = false;
+        clearedLegacyIds.push(c.id);
+        count++;
+      } else if (normDeck) {
+        if (!(ed[normDeck] > 0)) return;
+        ed[normDeck] = 0;
+        c.exportedDecks = ed;
+        c.exported = false;
+        count++;
+      } else {
+        c.exported = false;
+        c.exportedDecks = { reading: 0, listening: 0, speaking: 0 };
+        clearedLegacyIds.push(c.id);
         count++;
       }
     });
     if (count > 0) {
       if (!saveCardsSafe(cards)) return 0;
+      if (clearedLegacyIds.length > 0) {
+        const tsMap = {};
+        for (let i = 0; i < clearedLegacyIds.length; i++) {
+          tsMap[clearedLegacyIds[i]] = 0;
+        }
+        setScenesLastExportedAt(tsMap);
+      }
       recordActivity('Queued ' + count + ' scene(s) for Anki re-export');
     }
     return count;
@@ -2773,9 +3127,12 @@
     cloned.forEach(function(c) {
       if (!c || !Array.isArray(c.sentences)) return;
       const sceneTargetChars = new Set();
+      getCardTargetWords(c).forEach(function(tok) {
+        Array.from(tok).filter(isHanziChar).forEach(function(ch) { sceneTargetChars.add(ch); });
+      });
       c.sentences.forEach(function(s) {
         if (!s) return;
-        const tWords = extractSentenceWords(s);
+        const tWords = getEffectiveSentenceTargetWords(c, s);
         let fallbackMeaning = '';
         let firstCustomTargetPy = '';
         tWords.forEach(function(tok) {
@@ -2856,57 +3213,342 @@
     return out.sort(function(a, b) { return a - b; });
   }
 
-  function validateExportCards(cards, mode, payloadByteLen) {
+  function validateExportCards(cards, mode, payloadByteLen, decksOpt) {
     const MAX_PAYLOAD_BYTES = 33554432;
     const list = Array.isArray(cards) ? cards : [];
     const effMode = mode === 'dynamic' ? 'dynamic' : 'separate';
     const sizeError = Number(payloadByteLen || 0) > MAX_PAYLOAD_BYTES
       ? 'Export package exceeds the 32 MB limit. Export fewer scenes at a time.'
       : '';
-    const validCards = [];
+    const normDecks = normalizeTargetDecks(decksOpt);
+    const hasEvildea = !!(normDecks && normDecks.some(function(d) { return EVILDEA_DECK_SET.has(d); }));
+
+    if (!hasEvildea) {
+      const validCards = [];
+      const invalidSceneSet = new Set();
+      const issues = [];
+
+      list.forEach(function(c, idx) {
+        if (!c || !isValidSceneId(c.id)) {
+          issues.push({ sceneId: (c && c.id) ? String(c.id) : '', title: 'Scene #' + (idx + 1), reason: 'Invalid scene ID' });
+          return;
+        }
+        const title = (c._title || c.meaning || '').trim() || ('Scene ' + c.id);
+        if (!Array.isArray(c.sentences) || !c.sentences.length) {
+          invalidSceneSet.add(c.id);
+          issues.push({ sceneId: c.id, title: title, reason: 'No sentences in scene' });
+          return;
+        }
+        let badReason = '';
+        for (let i = 0; i < c.sentences.length; i++) {
+          const s = c.sentences[i];
+          if (!s || typeof s.plain !== 'string' || !s.plain.trim()) {
+            badReason = 'Line ' + (i + 1) + ' is empty';
+            break;
+          }
+          if (typeof s.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(s.id)) {
+            badReason = 'Line ' + (i + 1) + ' has an invalid ID';
+            break;
+          }
+          if (effMode !== 'dynamic' && extractClozeOrdinals(s.ankiCloze || '').length === 0) {
+            badReason = 'Line ' + (i + 1) + ' is missing a valid cloze blank';
+            break;
+          }
+        }
+        if (badReason) {
+          invalidSceneSet.add(c.id);
+          issues.push({ sceneId: c.id, title: title, reason: badReason });
+        } else {
+          validCards.push(c);
+        }
+      });
+
+      return {
+        ok: !sizeError && issues.length === 0,
+        validCards: validCards,
+        invalidSceneIds: Array.from(invalidSceneSet),
+        issues: issues,
+        sizeError: sizeError
+      };
+    }
+
+    const eligibleByDeck = { reading: [], listening: [], speaking: [], legacy: [] };
+    const validCardSet = new Set();
     const invalidSceneSet = new Set();
     const issues = [];
+    const blocking = [];
+    const warnings = [];
+
+    function pushIssue(entry) {
+      issues.push(entry);
+      if (entry.severity === 'block') blocking.push(entry);
+      else warnings.push(entry);
+    }
 
     list.forEach(function(c, idx) {
       if (!c || !isValidSceneId(c.id)) {
-        issues.push({ sceneId: (c && c.id) ? String(c.id) : '', title: 'Scene #' + (idx + 1), reason: 'Invalid scene ID' });
+        pushIssue({
+          sceneId: (c && c.id) ? String(c.id) : '',
+          cardId: (c && c.id) ? String(c.id) : '',
+          title: 'Scene #' + (idx + 1),
+          sentIndex: -1,
+          deck: '',
+          severity: 'block',
+          code: 'invalid_scene_id',
+          reason: 'Invalid scene ID'
+        });
         return;
       }
       const title = (c._title || c.meaning || '').trim() || ('Scene ' + c.id);
-      if (!Array.isArray(c.sentences) || !c.sentences.length) {
+      const td = normalizeTargetDecks(c.targetDecks);
+      const cardDecks = normDecks.filter(function(d) { return !td || td.indexOf(d) !== -1; });
+      if (!cardDecks.length) return;
+
+      const sents = Array.isArray(c.sentences) ? c.sentences : [];
+      if (!sents.length) {
         invalidSceneSet.add(c.id);
-        issues.push({ sceneId: c.id, title: title, reason: 'No sentences in scene' });
+        pushIssue({
+          sceneId: c.id,
+          cardId: c.id,
+          title: title,
+          sentIndex: -1,
+          deck: cardDecks[0],
+          severity: 'block',
+          code: 'no_sentences',
+          reason: 'No sentences in scene'
+        });
         return;
       }
-      let badReason = '';
-      for (let i = 0; i < c.sentences.length; i++) {
-        const s = c.sentences[i];
-        if (!s || typeof s.plain !== 'string' || !s.plain.trim()) {
-          badReason = 'Line ' + (i + 1) + ' is empty';
-          break;
-        }
-        if (typeof s.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(s.id)) {
-          badReason = 'Line ' + (i + 1) + ' has an invalid ID';
-          break;
-        }
-        if (effMode !== 'dynamic' && extractClozeOrdinals(s.ankiCloze || '').length === 0) {
-          badReason = 'Line ' + (i + 1) + ' is missing a valid cloze blank';
-          break;
-        }
+
+      const plainOkIdx = [];
+      const badIdIdx = [];
+      const emptyIdx = [];
+      for (let i = 0; i < sents.length; i++) {
+        const s = sents[i];
+        const hasValidId = !!(s && typeof s.id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(s.id));
+        const hasPlain = !!(s && typeof s.plain === 'string' && s.plain.trim());
+        if (!hasPlain) emptyIdx.push(i);
+        else if (!hasValidId) badIdIdx.push(i);
+        else plainOkIdx.push(i);
       }
-      if (badReason) {
+
+      for (let bi = 0; bi < badIdIdx.length; bi++) {
+        const si = badIdIdx[bi];
         invalidSceneSet.add(c.id);
-        issues.push({ sceneId: c.id, title: title, reason: badReason });
-      } else {
-        validCards.push(c);
+        pushIssue({
+          sceneId: c.id,
+          cardId: c.id,
+          title: title,
+          sentIndex: si,
+          deck: cardDecks[0],
+          severity: 'block',
+          code: 'invalid_sentence_id',
+          reason: 'Line ' + (si + 1) + ' has an invalid ID'
+        });
+      }
+      for (let ei = 0; ei < emptyIdx.length; ei++) {
+        const si = emptyIdx[ei];
+        const sev = plainOkIdx.length === 0 ? 'block' : 'warn';
+        if (sev === 'block') invalidSceneSet.add(c.id);
+        pushIssue({
+          sceneId: c.id,
+          cardId: c.id,
+          title: title,
+          sentIndex: si,
+          deck: cardDecks[0],
+          severity: sev,
+          code: 'empty_line',
+          reason: 'Line ' + (si + 1) + ' is empty'
+        });
+      }
+
+      for (let di = 0; di < cardDecks.length; di++) {
+        const deck = cardDecks[di];
+        if (deck === 'reading') {
+          if (plainOkIdx.length > 0 && badIdIdx.length === 0) {
+            eligibleByDeck.reading.push(c.id);
+            validCardSet.add(c.id);
+            if (!(typeof c.meaning === 'string' && c.meaning.trim())) {
+              pushIssue({
+                sceneId: c.id,
+                cardId: c.id,
+                title: title,
+                sentIndex: -1,
+                deck: 'reading',
+                severity: 'warn',
+                code: 'empty_meaning',
+                reason: 'Reading card has empty meaning on back'
+              });
+            }
+          } else {
+            invalidSceneSet.add(c.id);
+          }
+        } else if (deck === 'listening') {
+          if (plainOkIdx.length > 0 && badIdIdx.length === 0) {
+            eligibleByDeck.listening.push(c.id);
+            validCardSet.add(c.id);
+          } else {
+            invalidSceneSet.add(c.id);
+          }
+        } else if (deck === 'speaking') {
+          const explicitSpeaking = !!(td && td.indexOf('speaking') !== -1) || normDecks.length === 1;
+          const cardIsAi = isAiTag(c.sourceType);
+          if (explicitSpeaking) {
+            if (cardIsAi) {
+              invalidSceneSet.add(c.id);
+              pushIssue({
+                sceneId: c.id,
+                cardId: c.id,
+                title: title,
+                sentIndex: -1,
+                deck: 'speaking',
+                severity: 'block',
+                code: 'ai_speaking',
+                reason: 'AI-generated line blocked from 3. Chinese Speaking'
+              });
+            } else {
+              let nativeClozed = 0;
+              let speakBlocked = false;
+              for (let pi = 0; pi < plainOkIdx.length; pi++) {
+                const si = plainOkIdx[pi];
+                const s = sents[si];
+                if (getEffectiveSourceType(c, s) === 'ai') {
+                  speakBlocked = true;
+                  pushIssue({
+                    sceneId: c.id,
+                    cardId: c.id,
+                    title: title,
+                    sentIndex: si,
+                    deck: 'speaking',
+                    severity: 'block',
+                    code: 'ai_speaking',
+                    reason: 'Line ' + (si + 1) + ' is AI-generated (blocked from 3. Chinese Speaking)'
+                  });
+                } else if (extractClozeOrdinals(s.ankiCloze || '').length === 0) {
+                  speakBlocked = true;
+                  pushIssue({
+                    sceneId: c.id,
+                    cardId: c.id,
+                    title: title,
+                    sentIndex: si,
+                    deck: 'speaking',
+                    severity: 'block',
+                    code: 'missing_cloze',
+                    reason: 'Line ' + (si + 1) + ' is missing a valid cloze blank for Speaking'
+                  });
+                } else {
+                  nativeClozed++;
+                }
+              }
+              if (nativeClozed > 0 && !speakBlocked && badIdIdx.length === 0) {
+                eligibleByDeck.speaking.push(c.id);
+                validCardSet.add(c.id);
+              } else {
+                invalidSceneSet.add(c.id);
+              }
+            }
+          } else {
+            // Mixed multi-deck export without explicit Speaking target: warn and skip AI / cloze-less cards
+            if (cardIsAi) {
+              pushIssue({
+                sceneId: c.id,
+                cardId: c.id,
+                title: title,
+                sentIndex: -1,
+                deck: 'speaking',
+                severity: 'warn',
+                code: 'ai_speaking',
+                reason: 'Skipped AI-generated card from 3. Chinese Speaking'
+              });
+            } else {
+              let nativeClozed = 0;
+              let missingCloze = 0;
+              for (let pi = 0; pi < plainOkIdx.length; pi++) {
+                const si = plainOkIdx[pi];
+                const s = sents[si];
+                if (getEffectiveSourceType(c, s) === 'ai') {
+                  pushIssue({
+                    sceneId: c.id,
+                    cardId: c.id,
+                    title: title,
+                    sentIndex: si,
+                    deck: 'speaking',
+                    severity: 'warn',
+                    code: 'ai_speaking',
+                    reason: 'Line ' + (si + 1) + ' is AI-generated (skipped from 3. Chinese Speaking)'
+                  });
+                } else if (extractClozeOrdinals(s.ankiCloze || '').length === 0) {
+                  missingCloze++;
+                } else {
+                  nativeClozed++;
+                }
+              }
+              if (nativeClozed > 0 && badIdIdx.length === 0) {
+                eligibleByDeck.speaking.push(c.id);
+                validCardSet.add(c.id);
+              } else if (missingCloze > 0) {
+                pushIssue({
+                  sceneId: c.id,
+                  cardId: c.id,
+                  title: title,
+                  sentIndex: -1,
+                  deck: 'speaking',
+                  severity: 'warn',
+                  code: 'missing_cloze',
+                  reason: 'Skipped from 3. Chinese Speaking (no valid cloze)'
+                });
+              }
+            }
+          }
+        } else if (deck === 'legacy') {
+          const isMixedLegacy = normDecks.some(function(d) { return d !== 'legacy'; });
+          const legacyReady = badIdIdx.length === 0 && (
+            effMode === 'dynamic'
+              ? plainOkIdx.length > 0
+              : (isMixedLegacy
+                ? sents.some(function(s) { return s && extractClozeOrdinals(s.ankiCloze || '').length > 0; })
+                : (plainOkIdx.length === sents.length && sents.every(function(s) { return extractClozeOrdinals(s.ankiCloze || '').length > 0; })))
+          );
+          if (legacyReady) {
+            eligibleByDeck.legacy.push(c.id);
+            validCardSet.add(c.id);
+          } else if (td && td.indexOf('legacy') !== -1) {
+            invalidSceneSet.add(c.id);
+            pushIssue({
+              sceneId: c.id,
+              cardId: c.id,
+              title: title,
+              sentIndex: -1,
+              deck: 'legacy',
+              severity: 'block',
+              code: 'missing_cloze',
+              reason: 'Missing valid cloze blank for Legacy Cloze'
+            });
+          } else {
+            pushIssue({
+              sceneId: c.id,
+              cardId: c.id,
+              title: title,
+              sentIndex: -1,
+              deck: 'legacy',
+              severity: 'warn',
+              code: 'missing_cloze',
+              reason: 'Skipped from Legacy Cloze (no valid cloze)'
+            });
+          }
+        }
       }
     });
 
+    const validCards = list.filter(function(c) { return c && validCardSet.has(c.id); });
     return {
-      ok: !sizeError && issues.length === 0,
+      ok: !sizeError && blocking.length === 0,
+      blocking: blocking,
+      warnings: warnings,
+      issues: blocking.concat(warnings),
+      eligibleByDeck: eligibleByDeck,
       validCards: validCards,
       invalidSceneIds: Array.from(invalidSceneSet),
-      issues: issues,
       sizeError: sizeError
     };
   }
@@ -2916,6 +3558,9 @@
     META_CORRUPT_BACKUP_KEY,
     DRAFT_KEY,
     SCHEMA_VERSION,
+    MAX_SCENE_LINES,
+    VALID_DECKS,
+    EVILDEA_DECKS,
     WORD_STATUSES,
     WORD_STATUS_LABELS,
     isHanziChar,
@@ -2934,11 +3579,23 @@
     recordActivity,
     getSceneMeta,
     setSceneMeta,
+    setScenesLastExportedAt,
     initNewSceneMeta,
     deleteSceneMeta,
     pruneMissingSceneMeta,
     isSceneArchived,
     isSceneLocalOnly,
+    getEffectiveSourceType,
+    isCardStudied,
+    normalizeExportedDecks,
+    normalizeTargetDecks,
+    cardNeedsCloze,
+    cardAllowsDeck,
+    isCardExportedForDeck,
+    isCardFullyExportedForTargets,
+    getCardTargetWords,
+    getEffectiveSentenceTargetWords,
+    getStagedDeckCounts,
     sceneHasAllClozes,
     sceneBadgeHtml,
     getScenes,
@@ -2983,6 +3640,7 @@
   };
 
   global.DM2 = DM2;
+  global.MAX_SCENE_LINES = MAX_SCENE_LINES;
   global.isSceneArchived = isSceneArchived;
   global.isSceneLocalOnly = isSceneLocalOnly;
   global.v2RecordActivity = recordActivity;

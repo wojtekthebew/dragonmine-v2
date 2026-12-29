@@ -44,6 +44,11 @@
   <div class="wrap mine-ov-wrap">
   <!-- TAB 1: MINE -->
   <section id="tab-mine" class="panel active">
+    <div class="seg-inline mine-mode-seg" role="tablist" aria-label="Capture mode">
+      <button type="button" id="mineModeSceneBtn" role="tab" class="active" aria-selected="true" data-mine-mode="scene">Scene</button>
+      <button type="button" id="mineModeReadingBtn" role="tab" aria-selected="false" data-mine-mode="reading">Reading</button>
+      <button type="button" id="mineModeBatchBtn" role="tab" aria-selected="false" data-mine-mode="batch">Batch</button>
+    </div>
     <div id="mineFormWrap">
     <div class="mine-col-side">
     <div class="card">
@@ -109,6 +114,21 @@
             <option value="front">Context: Front masked</option>
             <option value="back">Context: Back only</option>
           </select>
+          <select id="mineSourceSelect" aria-label="Source provenance">
+            <option value="native" selected>Source: Native (mined dialogue)</option>
+            <option value="ai">Source: AI variation (no Speaking)</option>
+          </select>
+          <div class="mine-adv-decks-wrap">
+            <div class="mini">Target decks (leave unchecked for any eligible deck)</div>
+            <div class="sd-decks-grid">
+              <label class="mine-adv-check"><input type="checkbox" id="mineDeckReadingChk"><span>Reading</span></label>
+              <label class="mine-adv-check"><input type="checkbox" id="mineDeckListeningChk"><span>Listening</span></label>
+              <label class="mine-adv-check"><input type="checkbox" id="mineDeckSpeakingChk"><span>Speaking</span></label>
+              <label class="mine-adv-check"><input type="checkbox" id="mineDeckLegacyChk"><span>Legacy</span></label>
+            </div>
+            <div id="mineAiSpeakWarn" class="batch-warn-banner" role="alert" hidden>AI variations cannot target 3. Chinese Speaking. Uncheck Speaking or switch Source to Native.</div>
+          </div>
+          <label class="toggle-row mine-adv-toggle"><span>Already studied (ready for export)</span><input id="mineStudiedChk" type="checkbox" checked style="width:18px;height:18px"></label>
           <label class="toggle-row mine-adv-toggle"><span>Local only (skip Anki export; clozes optional)</span><input id="mineLocalOnlyChk" type="checkbox" onchange="saveMinePref('localOnly',this.checked);if(window.v2SaveMineDraft)window.v2SaveMineDraft();updateMineAdvSummary()" style="width:18px;height:18px"></label>
         </div>
       </div>
@@ -119,6 +139,96 @@
       <button type="button" id="saveSceneBtn" class="btn btn-gold btn-block" onclick="saveSceneCard()"><span data-dm-ico="check" data-dm-size="15"></span><span>Save Scene Card</span></button>
     </div>
     </div>
+
+    <div id="mineReadingPane" class="batch-pane" hidden>
+      <div class="batch-col-in">
+        <div class="card">
+          <div class="lbl">Reading Pack <span>1 multi-line card · no cloze required</span></div>
+          <div class="batch-field">
+            <label for="rpTargetIn" class="mini batch-field-lbl">Target Word</label>
+            <input id="rpTargetIn" type="text" lang="zh-Hans" maxlength="200" placeholder="e.g. 忍不住">
+          </div>
+          <div class="batch-field">
+            <label for="rpMeaningIn" class="mini batch-field-lbl">English Meaning</label>
+            <input id="rpMeaningIn" type="text" placeholder="e.g. can't help (doing sth)">
+          </div>
+          <div class="batch-field">
+            <div class="batch-lbl-row">
+              <label for="rpLinesIn" class="mini batch-field-lbl">Context Lines (6–12)</label>
+              <span id="rpLineCountLbl" class="mini batch-cnt">0 / 12 lines</span>
+            </div>
+            <textarea id="rpLinesIn" rows="6" lang="zh-Hans" placeholder="Paste 6–12 Simplified Chinese lines (one per row). Numbering and bolding are cleaned automatically."></textarea>
+          </div>
+          <div class="batch-source-row">
+            <span class="mini batch-field-lbl">Source</span>
+            <div id="rpSourceSeg" class="seg-inline batch-source-seg" role="group" aria-label="Reading Pack source">
+              <button type="button" id="rpSourceNativeBtn" aria-pressed="false">Native</button>
+              <button type="button" id="rpSourceAiBtn" class="active" aria-pressed="true">AI variation</button>
+            </div>
+          </div>
+          <label class="toggle-row">
+            <span>Also create Listening cards</span>
+            <input id="rpEmitListeningChk" type="checkbox" checked style="width:18px;height:18px">
+          </label>
+          <label class="toggle-row">
+            <span>Already studied — mark Ready</span>
+            <input id="rpStudiedChk" type="checkbox" checked style="width:18px;height:18px">
+          </label>
+        </div>
+      </div>
+      <div class="batch-col-preview">
+        <div class="card batch-preview-card">
+          <div class="lbl">Live Preview</div>
+          <div id="rpPreviewBox" aria-live="polite"><div class="batch-empty-hint">Paste 6–12 Simplified Chinese sentences (one per line) to preview your Reading Pack.</div></div>
+        </div>
+      </div>
+      <div class="mine-save-dock">
+        <button type="button" id="saveReadingPackBtn" class="btn btn-gold btn-block" disabled>Save Reading Pack</button>
+      </div>
+    </div>
+
+    <div id="mineBatchPane" class="batch-pane" hidden>
+      <div class="batch-col-in">
+        <div class="card">
+          <div class="lbl">Batch Paste <span>Speaking / Listening</span></div>
+          <div class="batch-field">
+            <label for="bpRowsIn" class="mini batch-field-lbl">Batch Rows</label>
+            <textarea id="bpRowsIn" rows="7" lang="zh-Hans" placeholder="Chinese sentence | target word | English hint"></textarea>
+            <div class="mini batch-helper">Auto-strips <code>1.</code>, <code>-</code>, <code>**bold**</code>, and accepts <code>|</code> or <code>｜</code>.</div>
+          </div>
+          <div class="batch-source-row">
+            <span class="mini batch-field-lbl">Source</span>
+            <div id="bpSourceSeg" class="seg-inline batch-source-seg" role="group" aria-label="Batch source provenance">
+              <button type="button" id="bpSourceNativeBtn" class="active" aria-pressed="true">Native</button>
+              <button type="button" id="bpSourceAiBtn" aria-pressed="false">AI variation</button>
+            </div>
+          </div>
+          <label class="toggle-row">
+            <span>2. Chinese Listening</span>
+            <input id="bpDeckListeningChk" type="checkbox" checked style="width:18px;height:18px">
+          </label>
+          <label class="toggle-row">
+            <span>3. Chinese Speaking</span>
+            <input id="bpDeckSpeakingChk" type="checkbox" checked style="width:18px;height:18px">
+          </label>
+          <div id="bpAiSpeakWarn" class="batch-warn-banner" role="alert" hidden></div>
+          <label class="toggle-row">
+            <span>Already studied — mark Ready</span>
+            <input id="bpStudiedChk" type="checkbox" checked style="width:18px;height:18px">
+          </label>
+        </div>
+      </div>
+      <div class="batch-col-preview">
+        <div class="card batch-preview-card">
+          <div class="lbl">Live Preview</div>
+          <div id="bpPreviewBox" aria-live="polite"><div class="batch-empty-hint">Paste rows as <code>Chinese sentence | target word | English hint</code>.</div></div>
+        </div>
+      </div>
+      <div class="mine-save-dock">
+        <button type="button" id="saveBatchBtn" class="btn btn-gold btn-block" disabled>Save Batch</button>
+      </div>
+    </div>
+
     <div id="mineSavedState" class="mine-saved-state" hidden></div>
   </section>
 
@@ -146,6 +256,26 @@
   <section id="tab-export" class="panel active">
     <div class="card">
       <div class="lbl">Export to AnkiDroid (.apkg) <span id="queueCountLbl">0 cards</span></div>
+      <div class="export-decks-block" role="group" aria-label="Target Anki decks">
+        <div class="export-decks-head">Evildea 3-Deck Export</div>
+        <label class="toggle-row export-deck-row">
+          <span class="export-deck-lbl"><span data-dm-ico="book" data-dm-size="15"></span><span>1. Chinese Reading</span></span>
+          <span class="export-deck-side"><span id="exportDeckReadingCnt" class="export-deck-cnt">0 ready</span><input id="exportDeckReadingChk" type="checkbox" style="width:20px;height:20px"></span>
+        </label>
+        <label class="toggle-row export-deck-row">
+          <span class="export-deck-lbl"><span data-dm-ico="volume" data-dm-size="15"></span><span>2. Chinese Listening</span></span>
+          <span class="export-deck-side"><span id="exportDeckListeningCnt" class="export-deck-cnt">0 ready</span><input id="exportDeckListeningChk" type="checkbox" style="width:20px;height:20px"></span>
+        </label>
+        <label class="toggle-row export-deck-row">
+          <span class="export-deck-lbl"><span data-dm-ico="target" data-dm-size="15"></span><span>3. Chinese Speaking</span></span>
+          <span class="export-deck-side"><span id="exportDeckSpeakingCnt" class="export-deck-cnt">0 ready</span><input id="exportDeckSpeakingChk" type="checkbox" style="width:20px;height:20px"></span>
+        </label>
+        <label class="toggle-row export-deck-row">
+          <span class="export-deck-lbl"><span data-dm-ico="scenes" data-dm-size="15"></span><span>Legacy Cloze / Dynamic</span></span>
+          <span class="export-deck-side"><span id="exportDeckLegacyCnt" class="export-deck-cnt">0 ready</span><input id="exportDeckLegacyChk" type="checkbox" checked style="width:20px;height:20px"></span>
+        </label>
+        <div id="exportStagedNote" class="mini export-staged-note" hidden></div>
+      </div>
       <div style="margin-bottom:10px">
         <div style="font-size:12px;color:var(--muted);margin-bottom:4px">Deck Name</div>
         <input id="deckNameInput" type="text" value="DragonMine Chinese">
@@ -285,6 +415,9 @@ document.querySelectorAll('[data-dm-ico]').forEach(function(el) {
 <script src="pinyin_dict.js"></script>
 <script>
 const STORAGE_KEY = 'dragonmine_cards_v1';
+const MAX_SCENE_LINES = 12;
+window.MAX_SCENE_LINES = MAX_SCENE_LINES;
+const LAST_EXPORT_KEY = 'dragonmine_last_export_v1';
 let _imagePickGen = 0;
 window._getImagePickGen = () => _imagePickGen;
 let _savingScene = false;
@@ -639,6 +772,7 @@ function sanitizeSettings(raw) {
   const goal = (typeof p.dailyGoal === 'number' && Number.isFinite(p.dailyGoal) && p.dailyGoal >= 1) ? Math.min(50, Math.floor(p.dailyGoal)) : 5;
   const remH = (typeof p.remHour === 'number' && Number.isFinite(p.remHour) && p.remHour >= 0 && p.remHour <= 23) ? Math.floor(p.remHour) : 20;
   const remM = (typeof p.remMinute === 'number' && Number.isFinite(p.remMinute) && p.remMinute >= 0 && p.remMinute <= 59) ? Math.floor(p.remMinute) : 0;
+  const rawDecks = (p.exportDecks && typeof p.exportDecks === 'object' && !Array.isArray(p.exportDecks)) ? p.exportDecks : {};
   return {
     dailyGoal: goal,
     remHour: remH,
@@ -651,6 +785,12 @@ function sanitizeSettings(raw) {
     includeTts: p.includeTts !== false,
     syncLexiconAnki: p.syncLexiconAnki !== false,
     ttsRate: (p.ttsRate === 0.75 || p.ttsRate === '0.75') ? 0.75 : 1.0,
+    exportDecks: {
+      reading: rawDecks.reading === true,
+      listening: rawDecks.listening === true,
+      speaking: rawDecks.speaking === true,
+      legacy: rawDecks.legacy !== false
+    },
     minePrefs: sanitizeMinePrefs(p.minePrefs)
   };
 }
@@ -712,6 +852,562 @@ function setMineOcrMode(mode) {
   saveMinePref('ocrMode', m);
   syncMineOcrModeUI(m);
 }
+let _mineMode = 'scene';
+let _rpSource = 'ai';
+let _bpSource = 'native';
+let _bpLastSpeakChoice = true;
+let _bpAiSpeakAttempted = false;
+
+function hasReadingOrBatchDirty() {
+  const vals = ['rpTargetIn', 'rpMeaningIn', 'rpLinesIn', 'bpRowsIn'].map(id => {
+    const el = document.getElementById(id);
+    return el && typeof el.value === 'string' ? el.value.trim() : '';
+  });
+  return vals.some(Boolean);
+}
+window._hasReadingOrBatchDirty = hasReadingOrBatchDirty;
+
+function getMineSelectedTargetDecks() {
+  const defs = [['reading', 'mineDeckReadingChk'], ['listening', 'mineDeckListeningChk'], ['speaking', 'mineDeckSpeakingChk'], ['legacy', 'mineDeckLegacyChk']];
+  const picked = defs.filter(([, id]) => {
+    const el = document.getElementById(id);
+    return !!(el && el.checked);
+  }).map(([k]) => k);
+  return picked.length ? picked : null;
+}
+
+function syncMineAiWarn() {
+  const warn = document.getElementById('mineAiSpeakWarn');
+  if (!warn) return;
+  const srcEl = document.getElementById('mineSourceSelect');
+  const spEl = document.getElementById('mineDeckSpeakingChk');
+  warn.hidden = !(srcEl && srcEl.value === 'ai' && spEl && spEl.checked);
+}
+
+function getExistingNormalizedPlains() {
+  const set = new Set();
+  const cards = loadCards();
+  cards.forEach(c => {
+    if (!c || !Array.isArray(c.sentences)) return;
+    c.sentences.forEach(s => {
+      if (s && typeof s.plain === 'string') {
+        const norm = s.plain.trim().replace(/\s+/g, '');
+        if (norm) set.add(norm);
+      }
+    });
+  });
+  return set;
+}
+
+function syncMineModeUI() {
+  const map = {
+    scene: ['mineModeSceneBtn', 'mineFormWrap'],
+    reading: ['mineModeReadingBtn', 'mineReadingPane'],
+    batch: ['mineModeBatchBtn', 'mineBatchPane']
+  };
+  const savedOpen = isMineSavedStateOpen();
+  Object.keys(map).forEach(k => {
+    const btn = document.getElementById(map[k][0]);
+    const pane = document.getElementById(map[k][1]);
+    const active = _mineMode === k;
+    if (btn) {
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+    if (pane) pane.hidden = savedOpen ? true : !active;
+  });
+}
+
+function setMineMode(mode) {
+  const next = ['scene', 'reading', 'batch'].includes(mode) ? mode : 'scene';
+  _mineMode = next;
+  const savedEl = document.getElementById('mineSavedState');
+  if (savedEl && !savedEl.hidden) {
+    savedEl.hidden = true;
+    savedEl.innerHTML = '';
+  }
+  syncMineModeUI();
+  if (next === 'reading') updateReadingPreview();
+  else if (next === 'batch') updateBatchPreview();
+  updateQuickMineDismissLabel();
+}
+
+function setRpSource(src) {
+  _rpSource = src === 'native' ? 'native' : 'ai';
+  const nBtn = document.getElementById('rpSourceNativeBtn');
+  const aBtn = document.getElementById('rpSourceAiBtn');
+  if (nBtn) { nBtn.classList.toggle('active', _rpSource === 'native'); nBtn.setAttribute('aria-pressed', String(_rpSource === 'native')); }
+  if (aBtn) { aBtn.classList.toggle('active', _rpSource === 'ai'); aBtn.setAttribute('aria-pressed', String(_rpSource === 'ai')); }
+  updateReadingPreview();
+}
+
+function setBpSource(src) {
+  const next = src === 'ai' ? 'ai' : 'native';
+  const spChk = document.getElementById('bpDeckSpeakingChk');
+  if (next === 'ai' && _bpSource !== 'ai') {
+    if (spChk) {
+      _bpLastSpeakChoice = !!spChk.checked;
+      if (spChk.checked) _bpAiSpeakAttempted = true;
+      spChk.checked = false;
+    }
+  } else if (next === 'native' && _bpSource !== 'native') {
+    _bpAiSpeakAttempted = false;
+    if (spChk) spChk.checked = _bpLastSpeakChoice;
+  }
+  _bpSource = next;
+  const nBtn = document.getElementById('bpSourceNativeBtn');
+  const aBtn = document.getElementById('bpSourceAiBtn');
+  if (nBtn) { nBtn.classList.toggle('active', _bpSource === 'native'); nBtn.setAttribute('aria-pressed', String(_bpSource === 'native')); }
+  if (aBtn) { aBtn.classList.toggle('active', _bpSource === 'ai'); aBtn.setAttribute('aria-pressed', String(_bpSource === 'ai')); }
+  syncBpAiSpeakWarn();
+  updateBatchPreview();
+}
+
+function syncBpAiSpeakWarn() {
+  const warn = document.getElementById('bpAiSpeakWarn');
+  if (!warn) return;
+  const spChk = document.getElementById('bpDeckSpeakingChk');
+  const show = _bpSource === 'ai' && (!!(spChk && spChk.checked) || _bpAiSpeakAttempted);
+  warn.hidden = !show;
+  if (show) {
+    warn.textContent = 'AI-generated lines cannot enter 3. Chinese Speaking (real native lines only). Uncheck Speaking or switch Source to Native.';
+  }
+}
+
+function updateReadingPreview() {
+  const box = document.getElementById('rpPreviewBox');
+  const cntLbl = document.getElementById('rpLineCountLbl');
+  const saveBtn = document.getElementById('saveReadingPackBtn');
+  const raw = (document.getElementById('rpLinesIn') || {}).value || '';
+  const targetWord = ((document.getElementById('rpTargetIn') || {}).value || '').trim();
+  const meaning = ((document.getElementById('rpMeaningIn') || {}).value || '').trim();
+  const emitListening = !!(document.getElementById('rpEmitListeningChk') && document.getElementById('rpEmitListeningChk').checked);
+  const studied = !(document.getElementById('rpStudiedChk') && !document.getElementById('rpStudiedChk').checked);
+  const maxLines = (typeof MAX_SCENE_LINES === 'number' ? MAX_SCENE_LINES : 12);
+  if (!window.DMBatch || typeof window.DMBatch.parseReadingPack !== 'function') {
+    if (box) box.innerHTML = '<div class="batch-empty-hint">Batch parser module unavailable.</div>';
+    if (saveBtn) saveBtn.disabled = true;
+    return null;
+  }
+  const parsed = window.DMBatch.parseReadingPack(raw, {
+    targetWord: targetWord,
+    meaning: meaning,
+    sourceType: _rpSource,
+    emitListening: emitListening,
+    studied: studied,
+    existingPlains: getExistingNormalizedPlains(),
+    maxLines: maxLines
+  });
+  if (cntLbl) cntLbl.textContent = parsed.lines.length + ' / ' + maxLines + ' lines';
+  if (saveBtn) saveBtn.disabled = parsed.lines.length === 0;
+  if (!box) return parsed;
+  if (!parsed.lines.length && !(parsed.errors && parsed.errors.length)) {
+    box.innerHTML = '<div class="batch-empty-hint">Paste 6–12 Simplified Chinese sentences (one per line) to preview your Reading Pack.</div>';
+    return parsed;
+  }
+  const cp = parsed.cardPreview || {};
+  const metaParts = [
+    'Reading: ' + (cp.readingCount || 0) + ' card (' + parsed.lines.length + ' line' + (parsed.lines.length === 1 ? '' : 's') + ')',
+    'Listening: ' + (cp.listeningCount || 0) + ' card' + (cp.listeningCount === 1 ? '' : 's'),
+    studied ? 'Ready' : 'To Study',
+    _rpSource === 'ai' ? 'AI variation' : 'Native'
+  ];
+  let html = '<div class="batch-preview-head">' + escHtml(metaParts.join(' · ')) + '</div>';
+  if (parsed.warnings && parsed.warnings.length) {
+    html += '<div class="batch-preview-warn">' + parsed.warnings.map(w => '<div>' + escHtml(w) + '</div>').join('') + '</div>';
+  }
+  if (parsed.errors && parsed.errors.length) {
+    html += '<div class="batch-warn-banner">' + parsed.errors.map(err => '<div>' + escHtml(err) + '</div>').join('') + '</div>';
+  }
+  if (parsed.lines.length) {
+    const nonHzSet = new Set(parsed.nonHanziLines || []);
+    html += '<div class="batch-preview-list">' + parsed.lines.map((ln, idx) =>
+      '<div class="batch-preview-row">' +
+        '<span class="batch-preview-num">' + (idx + 1) + '</span>' +
+        '<span class="batch-preview-zh" lang="zh-Hans">' + escHtml(ln) + '</span>' +
+        (nonHzSet.has(idx) ? '<span class="sc-micro sc-micro--study">No Hanzi</span>' : '') +
+      '</div>'
+    ).join('') + '</div>';
+  }
+  box.innerHTML = html;
+  return parsed;
+}
+
+function updateBatchPreview() {
+  const box = document.getElementById('bpPreviewBox');
+  const saveBtn = document.getElementById('saveBatchBtn');
+  const raw = (document.getElementById('bpRowsIn') || {}).value || '';
+  const targetListening = !!(document.getElementById('bpDeckListeningChk') && document.getElementById('bpDeckListeningChk').checked);
+  const spChecked = !!(document.getElementById('bpDeckSpeakingChk') && document.getElementById('bpDeckSpeakingChk').checked);
+  const studied = !(document.getElementById('bpStudiedChk') && !document.getElementById('bpStudiedChk').checked);
+  syncBpAiSpeakWarn();
+  if (!window.DMBatch || typeof window.DMBatch.parseBatchRows !== 'function') {
+    if (box) box.innerHTML = '<div class="batch-empty-hint">Batch parser module unavailable.</div>';
+    if (saveBtn) saveBtn.disabled = true;
+    return null;
+  }
+  const parsed = window.DMBatch.parseBatchRows(raw, {
+    sourceType: _bpSource,
+    targetListening: targetListening,
+    targetSpeaking: spChecked || (_bpSource === 'ai' && _bpAiSpeakAttempted),
+    studied: studied,
+    existingPlains: getExistingNormalizedPlains(),
+    maxRows: 100
+  });
+  const saveable = (parsed.rows || []).filter(r => r && (r.canListen || (r.canSpeak && _bpSource === 'native')));
+  if (saveBtn) {
+    saveBtn.disabled = saveable.length === 0;
+    saveBtn.textContent = saveable.length > 0 ? ('Save ' + saveable.length + ' Card' + (saveable.length === 1 ? '' : 's')) : 'Save Batch';
+  }
+  if (!box) return parsed;
+  if (!parsed.rows.length) {
+    box.innerHTML = '<div class="batch-empty-hint">Paste rows as <code>Chinese sentence | target word | English hint</code>. Bullet numbers, bolding, and full-width pipes are stripped automatically.</div>';
+    return parsed;
+  }
+  const skipped = (parsed.skippedBlanks || 0) + (parsed.skippedSeparators || 0) + (parsed.duplicatesInPaste || 0);
+  const summaryParts = [
+    'Parsed ' + parsed.rows.length,
+    'Listening: ' + (parsed.listeningCount || 0),
+    'Speaking: ' + (parsed.speakingCount || 0)
+  ];
+  if (skipped > 0) summaryParts.push('Skipped: ' + skipped);
+  if (parsed.aiBlockedCount > 0) summaryParts.push('AI blocked: ' + parsed.aiBlockedCount);
+  let html = '<div class="batch-preview-head">' + escHtml(summaryParts.join(' · ')) + '</div>';
+  if (parsed.warnings && parsed.warnings.length) {
+    html += '<div class="batch-preview-warn">' + parsed.warnings.map(w => '<div>' + escHtml(w) + '</div>').join('') + '</div>';
+  }
+  if (parsed.errors && parsed.errors.length) {
+    html += '<div class="batch-warn-banner">' + parsed.errors.map(err => '<div>' + escHtml(err) + '</div>').join('') + '</div>';
+  }
+  html += '<div class="batch-preview-list">' + parsed.rows.map(r => {
+    const badges = [];
+    if (r.canListen) badges.push('<span class="sc-dk is-done">L</span>');
+    if (r.canSpeak && _bpSource === 'native') badges.push('<span class="sc-dk is-done">S</span>');
+    if (r.aiBlockedSpeaking) badges.push('<span class="sc-micro sc-micro--ai">AI blocked</span>');
+    if (r.alreadyInLibrary) badges.push('<span class="sc-micro sc-micro--study">In library</span>');
+    const rowWarns = (r.warnings && r.warnings.length) ? ('<div class="batch-preview-row-warn">' + escHtml(r.warnings.join(' · ')) + '</div>') : '';
+    const rowCls = 'batch-preview-row batch-preview-row--col' + (r.duplicateInPaste ? ' batch-preview-row--dup' : '');
+    return '<div class="' + rowCls + '">' +
+      '<div class="batch-preview-row-top">' +
+        '<span class="batch-preview-zh" lang="zh-Hans">' + escHtml(r.sentence) + '</span>' +
+        '<span class="batch-preview-badges">' + badges.join(' ') + '</span>' +
+      '</div>' +
+      '<div class="batch-preview-meta">' +
+        (r.targetWord ? ('<span>Target: <strong lang="zh-Hans">' + escHtml(r.targetWord) + '</strong></span>') : '<span>No target</span>') +
+        (r.hint ? ('<span>Hint: ' + escHtml(r.hint) + '</span>') : '') +
+      '</div>' +
+      ((r.canSpeak && _bpSource === 'native' && r.ankiCloze) ? ('<div class="batch-preview-cloze" lang="zh-Hans">' + escHtml(r.ankiCloze) + '</div>') : '') +
+      rowWarns +
+    '</div>';
+  }).join('') + '</div>';
+  box.innerHTML = html;
+  return parsed;
+}
+
+function recordMinedBatchToday(n) {
+  const add = Math.max(1, Number(n) || 1);
+  const s = loadStats();
+  if (s.todayCount === 0) s.streak = (s.streak || 0) + 1;
+  s.todayCount += add;
+  s.lastDate = todayStr();
+  localStorage.setItem(STATS_KEY, JSON.stringify(s));
+}
+
+function saveReadingPack() {
+  if (_savingScene || window._editingCardImgId) return;
+  const parsed = updateReadingPreview();
+  if (!parsed || !parsed.lines.length) { toast('Paste at least 1 Chinese line'); return; }
+  const targetWordRaw = ((document.getElementById('rpTargetIn') || {}).value || '').replace(/\u001f/g, ' ').trim().slice(0, 200);
+  const meaning = ((document.getElementById('rpMeaningIn') || {}).value || '').replace(/\u001f/g, ' ').trim();
+  const emitListening = !!(document.getElementById('rpEmitListeningChk') && document.getElementById('rpEmitListeningChk').checked);
+  const studied = !(document.getElementById('rpStudiedChk') && !document.getElementById('rpStudiedChk').checked);
+  const sentences = parsed.lines.map(line => {
+    const slot = {
+      text: line,
+      clozedIdx: [],
+      clozeGroups: {},
+      activeGroup: 1,
+      charMode: false,
+      pinyin: autoPinyin(line),
+      pinyinEdited: false,
+      splitClozes: false,
+      mergeAdjacent: true,
+      hint: '',
+      frontHint: false,
+      _sceneMeaning: meaning,
+      _sceneFrontHint: false
+    };
+    const rec = buildSentenceRecords(slot, { allowEmptyCloze: true })[0];
+    rec.id = freshId();
+    rec.targetWord = '';
+    rec.targetPinyinHtml = '';
+    return rec;
+  });
+  const card = {
+    id: 'dm_' + freshId(),
+    createdAt: Date.now(),
+    image: '',
+    backImage: '',
+    exported: false,
+    exportedDecks: { reading: 0, listening: 0, speaking: 0 },
+    sourceType: _rpSource,
+    targetWord: targetWordRaw,
+    studied: studied,
+    targetDecks: emitListening ? ['reading', 'listening'] : ['reading'],
+    meaning: meaning,
+    hmm: '',
+    sceneFrontHint: false,
+    sentences: sentences
+  };
+  const cards = loadCards();
+  const prevCards = cards.slice();
+  cards.unshift(card);
+  if (!saveCards(cards)) return;
+  if (window.v2InitNewSceneMeta) {
+    const metaOk = window.v2InitNewSceneMeta(card, { localOnly: false });
+    if (metaOk === false) {
+      saveCards(prevCards);
+      toast('Could not save Reading Pack metadata. Your library is unchanged.');
+      return;
+    }
+  }
+  const prevStats = loadStats();
+  let statsSaved = true;
+  try { recordMinedBatchToday(1); } catch (_) { statsSaved = false; }
+  const nextStats = loadStats();
+  const goal = Number(loadSettings().dailyGoal) || 5;
+  const goalJustMet = !!(statsSaved && prevStats.todayCount < goal && nextStats.todayCount >= goal);
+  ['rpTargetIn', 'rpMeaningIn', 'rpLinesIn'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  updateReadingPreview();
+  refreshUI();
+  if (window.v2RecordActivity) window.v2RecordActivity('Saved Reading Pack (' + sentences.length + ' lines)');
+  toast(statsSaved ? ('Saved Reading Pack (' + sentences.length + ' lines)!') : 'Reading Pack saved; streak could not be updated.');
+  window._lastSavedScene = {
+    id: card.id,
+    headline: 'Reading Pack saved',
+    localOnly: false,
+    image: '',
+    firstPlain: sentences[0] ? sentences[0].plain : '',
+    meaning: meaning || targetWordRaw,
+    todayCount: nextStats.todayCount,
+    goal: goal,
+    streak: nextStats.streak,
+    goalJustMet: goalJustMet
+  };
+  showMineSavedState(window._lastSavedScene);
+  updateQuickMineDismissLabel();
+}
+
+function buildSpeakingSentenceFromRow(row) {
+  const plain = row.sentence;
+  const tw = (row.targetWord || '').replace(/\u001f/g, ' ').trim().slice(0, 200);
+  const hint = (row.hint || '').replace(/\u001f/g, ' ').trim();
+  const py = autoPinyin(plain);
+  const pyHtml = colorPinyinHtml(py, null);
+  const twPy = tw ? autoPinyin(tw) : '';
+  const twPyHtml = twPy ? colorPinyinHtml(twPy, null) : '';
+  const safeHint = hint.replace(/:{2,}/g, ':').replace(/[{}]/g, '').trim();
+  const blankText = safeHint ? ('[ ' + safeHint + ' ]') : '[ ___ ]';
+  let maskedHtml = escHtml(plain);
+  let revealHtml = escHtml(plain);
+  let widgetTeaser = plain;
+  const idx = tw ? plain.indexOf(tw) : -1;
+  if (idx >= 0) {
+    const before = plain.slice(0, idx);
+    const match = plain.slice(idx, idx + tw.length);
+    const after = plain.slice(idx + tw.length);
+    maskedHtml = escHtml(before) + '<span class="blank">' + escHtml(blankText) + '</span>' + escHtml(after);
+    revealHtml = escHtml(before) + '<span class="cloze-mark">' + escHtml(match) + '</span>' + escHtml(after);
+    widgetTeaser = (before + ' ' + (safeHint ? ('[' + safeHint + ']') : '[ ___ ]') + ' ' + after).trim();
+  }
+  return {
+    id: freshId(),
+    plain: plain,
+    hint: hint,
+    frontHint: !!safeHint,
+    charMode: false,
+    pinyin: py,
+    pinyinHtml: pyHtml,
+    targetWord: tw,
+    targetPinyinHtml: twPyHtml,
+    ankiCloze: row.ankiCloze,
+    maskedHtml: maskedHtml,
+    revealHtml: revealHtml,
+    widgetTeaser: widgetTeaser
+  };
+}
+
+function saveBatchCards() {
+  if (_savingScene || window._editingCardImgId) return;
+  const spChk = document.getElementById('bpDeckSpeakingChk');
+  const listenChk = document.getElementById('bpDeckListeningChk');
+  const wantListen = !!(listenChk && listenChk.checked);
+  const wantSpeak = _bpSource === 'native' && !!(spChk && spChk.checked);
+  if (!wantListen && !wantSpeak) {
+    toast(_bpSource === 'ai' ? 'Enable Listening (AI lines cannot target Speaking)' : 'Select Listening and/or Speaking');
+    return;
+  }
+  const parsed = updateBatchPreview();
+  if (!parsed || !parsed.rows.length) { toast('Paste at least 1 valid batch row'); return; }
+  const studied = !(document.getElementById('bpStudiedChk') && !document.getElementById('bpStudiedChk').checked);
+  const clozeRe = /\{\{c[1-9][0-9]{0,2}::[^:}][^}]*\}\}/;
+  const newCards = [];
+  const now = Date.now();
+  parsed.rows.forEach((row, i) => {
+    const canSpeakRow = wantSpeak && _bpSource === 'native' && row.canSpeak && row.ankiCloze && clozeRe.test(row.ankiCloze);
+    const canListenRow = wantListen && row.canListen;
+    const rowDecks = [];
+    if (canListenRow) rowDecks.push('listening');
+    if (canSpeakRow) rowDecks.push('speaking');
+    if (!rowDecks.length) return;
+    const tw = (row.targetWord || '').replace(/\u001f/g, ' ').trim().slice(0, 200);
+    const hint = (row.hint || '').replace(/\u001f/g, ' ').trim();
+    let sentRec;
+    if (canSpeakRow) {
+      sentRec = buildSpeakingSentenceFromRow(row);
+    } else {
+      sentRec = buildSentenceRecords({
+        text: row.sentence,
+        clozedIdx: [],
+        clozeGroups: {},
+        activeGroup: 1,
+        charMode: false,
+        pinyin: autoPinyin(row.sentence),
+        pinyinEdited: false,
+        splitClozes: false,
+        mergeAdjacent: true,
+        hint: hint,
+        frontHint: false,
+        _sceneMeaning: hint,
+        _sceneFrontHint: false
+      }, { allowEmptyCloze: true })[0];
+      sentRec.id = freshId();
+      sentRec.targetWord = tw;
+      sentRec.targetPinyinHtml = tw ? colorPinyinHtml(autoPinyin(tw), null) : '';
+    }
+    newCards.push({
+      id: 'dm_' + freshId(),
+      createdAt: now - i,
+      image: '',
+      backImage: '',
+      exported: false,
+      exportedDecks: { reading: 0, listening: 0, speaking: 0 },
+      sourceType: _bpSource,
+      targetWord: tw,
+      studied: studied,
+      targetDecks: rowDecks,
+      meaning: hint,
+      hmm: '',
+      sceneFrontHint: false,
+      sentences: [sentRec]
+    });
+  });
+  if (!newCards.length) { toast('No eligible rows to save (check target words for Speaking)'); return; }
+  const cards = loadCards();
+  const prevCards = cards.slice();
+  const nextCards = newCards.concat(cards);
+  if (!saveCards(nextCards)) return;
+  if (window.v2InitNewSceneMeta) {
+    const initialized = [];
+    for (let i = 0; i < newCards.length; i++) {
+      const ok = window.v2InitNewSceneMeta(newCards[i], { localOnly: false });
+      if (ok === false) {
+        saveCards(prevCards);
+        if (window.v2DeleteSceneMeta) {
+          initialized.forEach(c => {
+            window.v2DeleteSceneMeta(c.id, (c.sentences || []).map(s => s && s.id).filter(Boolean));
+          });
+        }
+        toast('Could not save batch metadata. Your library is unchanged.');
+        return;
+      }
+      initialized.push(newCards[i]);
+    }
+  }
+  const prevStats = loadStats();
+  let statsSaved = true;
+  try { recordMinedBatchToday(newCards.length); } catch (_) { statsSaved = false; }
+  const nextStats = loadStats();
+  const goal = Number(loadSettings().dailyGoal) || 5;
+  const goalJustMet = !!(statsSaved && prevStats.todayCount < goal && nextStats.todayCount >= goal);
+  const rowsIn = document.getElementById('bpRowsIn');
+  if (rowsIn) rowsIn.value = '';
+  updateBatchPreview();
+  refreshUI();
+  if (window.v2RecordActivity) window.v2RecordActivity('Batch saved ' + newCards.length + ' card(s)');
+  toast(statsSaved ? ('Saved ' + newCards.length + ' batch card(s)!') : 'Batch saved; streak could not be updated.');
+  window._lastSavedScene = {
+    id: newCards[0].id,
+    headline: 'Batch saved (' + newCards.length + ' card' + (newCards.length === 1 ? '' : 's') + ')',
+    localOnly: false,
+    image: '',
+    firstPlain: newCards[0].sentences[0] ? newCards[0].sentences[0].plain : '',
+    meaning: newCards[0].meaning || '',
+    todayCount: nextStats.todayCount,
+    goal: goal,
+    streak: nextStats.streak,
+    goalJustMet: goalJustMet
+  };
+  showMineSavedState(window._lastSavedScene);
+  updateQuickMineDismissLabel();
+}
+
+let _mineBatchBound = false;
+function bindQuickMineBatchOnce() {
+  if (_mineBatchBound) return;
+  _mineBatchBound = true;
+  [['mineModeSceneBtn', 'scene'], ['mineModeReadingBtn', 'reading'], ['mineModeBatchBtn', 'batch']].forEach(([id, mode]) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.addEventListener('click', () => setMineMode(mode));
+  });
+  const rpNat = document.getElementById('rpSourceNativeBtn');
+  const rpAi = document.getElementById('rpSourceAiBtn');
+  if (rpNat) rpNat.addEventListener('click', () => setRpSource('native'));
+  if (rpAi) rpAi.addEventListener('click', () => setRpSource('ai'));
+  ['rpTargetIn', 'rpMeaningIn', 'rpLinesIn'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', () => { updateReadingPreview(); updateQuickMineDismissLabel(); });
+  });
+  ['rpEmitListeningChk', 'rpStudiedChk'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('change', updateReadingPreview);
+  });
+  const saveRpBtn = document.getElementById('saveReadingPackBtn');
+  if (saveRpBtn) saveRpBtn.addEventListener('click', saveReadingPack);
+
+  const bpNat = document.getElementById('bpSourceNativeBtn');
+  const bpAi = document.getElementById('bpSourceAiBtn');
+  if (bpNat) bpNat.addEventListener('click', () => setBpSource('native'));
+  if (bpAi) bpAi.addEventListener('click', () => setBpSource('ai'));
+  const bpRows = document.getElementById('bpRowsIn');
+  if (bpRows) bpRows.addEventListener('input', () => { updateBatchPreview(); updateQuickMineDismissLabel(); });
+  const bpListen = document.getElementById('bpDeckListeningChk');
+  if (bpListen) bpListen.addEventListener('change', updateBatchPreview);
+  const bpSpeak = document.getElementById('bpDeckSpeakingChk');
+  if (bpSpeak) {
+    bpSpeak.addEventListener('change', () => {
+      if (_bpSource === 'ai' && bpSpeak.checked) {
+        bpSpeak.checked = false;
+        _bpAiSpeakAttempted = true;
+        syncBpAiSpeakWarn();
+        toast('AI variations cannot target 3. Chinese Speaking');
+      } else if (_bpSource === 'native') {
+        _bpLastSpeakChoice = !!bpSpeak.checked;
+      }
+      updateBatchPreview();
+    });
+  }
+  const bpStud = document.getElementById('bpStudiedChk');
+  if (bpStud) bpStud.addEventListener('change', updateBatchPreview);
+  const saveBpBtn = document.getElementById('saveBatchBtn');
+  if (saveBpBtn) saveBpBtn.addEventListener('click', saveBatchCards);
+
+  ['mineSourceSelect', 'mineDeckReadingChk', 'mineDeckListeningChk', 'mineDeckSpeakingChk', 'mineDeckLegacyChk', 'mineStudiedChk'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('change', () => { syncMineAiWarn(); updateMineAdvSummary(); });
+  });
+}
+
 function isMineSavedStateOpen() {
   const el = document.getElementById('mineSavedState');
   return !!(el && !el.hidden);
@@ -721,7 +1417,9 @@ function updateQuickMineDismissLabel() {
   const btn = document.getElementById('quickMineDismissBtn');
   if (!lbl) return;
   const savedOpen = isMineSavedStateOpen();
-  const dirty = !savedOpen && !!(window.DM2 && typeof window.DM2.hasMineDraft === 'function' && window.DM2.hasMineDraft());
+  const dirty = !savedOpen && !!(
+    window.DM2 && typeof window.DM2.hasMineDraft === 'function' && window.DM2.hasMineDraft()
+  );
   lbl.textContent = dirty ? 'Save Draft' : 'Close';
   if (btn) btn.setAttribute('aria-label', dirty ? 'Save draft and close Quick Mine' : 'Close Quick Mine');
 }
@@ -733,6 +1431,15 @@ function updateMineAdvSummary() {
   if (!hintEl) return;
   const parts = [];
   if (loc) parts.push('Local only');
+  const srcEl = document.getElementById('mineSourceSelect');
+  if (srcEl && srcEl.value === 'ai') parts.push('AI');
+  const studEl = document.getElementById('mineStudiedChk');
+  if (studEl && !studEl.checked) parts.push('To Study');
+  const dk = getMineSelectedTargetDecks();
+  if (dk && dk.length) {
+    const map = { reading: 'R', listening: 'L', speaking: 'S', legacy: 'Leg' };
+    parts.push('Decks: ' + dk.map(d => map[d] || d).join('/'));
+  }
   const ctxEl = document.getElementById('sceneContextSelect');
   if (ctxEl && ctxEl.value && ctxEl.value !== 'default') parts.push('Ctx: ' + ctxEl.value);
   const fhEl = document.getElementById('sceneFrontHintChk');
@@ -776,16 +1483,16 @@ function applyMinePrefsToForm(opts) {
     const loc = document.getElementById('mineLocalOnlyChk');
     if (loc) loc.checked = prefs.localOnly;
   }
+  syncMineAiWarn();
   updateMineAdvSummary();
 }
 function resetMineSavedState() {
-  const formWrap = document.getElementById('mineFormWrap');
   const savedEl = document.getElementById('mineSavedState');
   if (savedEl) {
     savedEl.hidden = true;
     savedEl.innerHTML = '';
   }
-  if (formWrap) formWrap.hidden = false;
+  syncMineModeUI();
   updateQuickMineDismissLabel();
 }
 function updateMineSavedQueuedNote(show) {
@@ -801,12 +1508,15 @@ function updateMineSavedQueuedNote(show) {
 }
 function showMineSavedState(info) {
   const formWrap = document.getElementById('mineFormWrap');
+  const rpPane = document.getElementById('mineReadingPane');
+  const bpPane = document.getElementById('mineBatchPane');
   const savedEl = document.getElementById('mineSavedState');
-  if (!formWrap || !savedEl || !info) return;
+  if (!savedEl || !info) return;
   const statsPart = (typeof info.todayCount === 'number' && typeof info.goal === 'number')
     ? (' · Today ' + info.todayCount + '/' + info.goal)
     : '';
-  const headline = (info.localOnly ? 'Local scene saved' : 'Scene saved') + statsPart;
+  const baseTitle = info.headline ? info.headline : (info.localOnly ? 'Local scene saved' : 'Scene saved');
+  const headline = baseTitle + statsPart;
   const streakLine = typeof info.streak === 'number' ? (info.streak + 'd streak') : '';
   const imgUrl = info.image ? mediaUrl(info.image) : '';
   const thumbHtml = imgUrl
@@ -840,11 +1550,13 @@ function showMineSavedState(info) {
       '<p id="mineSavedQueuedNote" class="mini mine-saved-queued" hidden></p>' +
       '<div class="mine-saved-actions">' +
         '<button type="button" class="btn btn-primary" onclick="mineAnotherScene()">Mine Another</button>' +
-        '<button type="button" class="btn btn-ghost" onclick="viewLastSavedScene()">View Scene</button>' +
+        (info.id ? '<button type="button" class="btn btn-ghost" onclick="viewLastSavedScene()">View Scene</button>' : '') +
         '<button type="button" class="btn btn-ghost" onclick="closeQuickMine()">Done</button>' +
       '</div>' +
     '</div>';
-  formWrap.hidden = true;
+  if (formWrap) formWrap.hidden = true;
+  if (rpPane) rpPane.hidden = true;
+  if (bpPane) bpPane.hidden = true;
   savedEl.hidden = false;
   const ov = document.getElementById('quickMineOverlay');
   if (ov) ov.scrollTop = 0;
@@ -852,8 +1564,9 @@ function showMineSavedState(info) {
 }
 function mineAnotherScene() {
   resetMineSavedState();
-  const ta = document.getElementById('ta-0');
-  if (ta && typeof ta.focus === 'function') ta.focus();
+  const focusId = _mineMode === 'reading' ? 'rpTargetIn' : (_mineMode === 'batch' ? 'bpRowsIn' : 'ta-0');
+  const target = document.getElementById(focusId);
+  if (target && typeof target.focus === 'function') target.focus();
 }
 function viewLastSavedScene() {
   const last = window._lastSavedScene;
@@ -865,6 +1578,7 @@ function viewLastSavedScene() {
 window.getMinePrefs = getMinePrefs;
 window.saveMinePref = saveMinePref;
 window.setMineOcrMode = setMineOcrMode;
+window.setMineMode = setMineMode;
 window.applyMinePrefsToForm = applyMinePrefsToForm;
 window.updateMineAdvSummary = updateMineAdvSummary;
 window.isMineSavedStateOpen = isMineSavedStateOpen;
@@ -1131,7 +1845,8 @@ function escHtml(s) {
 
 function addSentenceSlot(initialText) {
   if (_savingScene) return;
-  if (sentenceSlots.length >= 4) { toast('Max 4 lines per scene'); return; }
+  const maxLines = (typeof MAX_SCENE_LINES === 'number' ? MAX_SCENE_LINES : 12);
+  if (sentenceSlots.length >= maxLines) { toast('Max ' + maxLines + ' lines per scene'); return; }
   const txt = typeof initialText === 'string' ? initialText : '';
   const prefs = typeof getMinePrefs === 'function' ? getMinePrefs() : { splitClozes: false, mergeAdjacent: true };
   sentenceSlots.push({ text: txt, clozedIdx: [], clozeGroups: {}, activeGroup: 1, charMode: false, pinyin: txt ? autoPinyin(txt) : '', pinyinEdited: false, splitClozes: !!prefs.splitClozes, mergeAdjacent: prefs.mergeAdjacent !== false, hint: '', frontHint: false });
@@ -1660,13 +2375,14 @@ function carApplyLines() {
   const raw = document.getElementById('carNote').value || '';
   const lines = raw.split(String.fromCharCode(10)).map(x => x.trim()).filter(Boolean);
   if (!lines.length && carMainIdx < 0) return toast('Add at least 1 line or pick a Main Shot');
+  const maxLines = (typeof MAX_SCENE_LINES === 'number' ? MAX_SCENE_LINES : 12);
   let added = 0;
   if (lines.length) {
     let li = 0;
     for (let i = 0; i < sentenceSlots.length && li < lines.length; i++) {
       if (!sentenceSlots[i].text.trim()) { onSentenceInput(i, lines[li++]); }
     }
-    while (li < lines.length && sentenceSlots.length < 4) {
+    while (li < lines.length && sentenceSlots.length < maxLines) {
       addSentenceSlot(lines[li++]);
     }
     added = li;
@@ -1700,8 +2416,8 @@ function carApplyLines() {
   }
   document.getElementById('carNote').value = '';
   closeCarousel();
-  if (added === 0 && hasMain) toast(lines.length ? 'Main Shot set (4-line limit reached)' : 'Main Shot set');
-  else if (lines.length > added) toast('Added ' + added + ' of ' + lines.length + ' line(s) (max 4)');
+  if (added === 0 && hasMain) toast(lines.length ? ('Main Shot set (' + maxLines + '-line limit reached)') : 'Main Shot set');
+  else if (lines.length > added) toast('Added ' + added + ' of ' + lines.length + ' line(s) (max ' + maxLines + ')');
   else toast('Added ' + added + ' line(s)');
 }
 
@@ -1755,15 +2471,17 @@ async function runMineOcr() {
     if (_savingScene || curToken !== pickToken || (currentBackImageData || currentImageData) !== startImg) return;
     const lines = txt.split(String.fromCharCode(10)).map(l => l.trim()).filter(Boolean);
     if (!lines.length) { toast('No Chinese text found'); return; }
+    const maxLines = (typeof MAX_SCENE_LINES === 'number' ? MAX_SCENE_LINES : 12);
     let li = 0;
     for (let i = 0; i < sentenceSlots.length && li < lines.length; i++) {
       if (!sentenceSlots[i].text.trim()) { onSentenceInput(i, lines[li++]); }
     }
-    while (li < lines.length && sentenceSlots.length < 4) {
+    while (li < lines.length && sentenceSlots.length < maxLines) {
       addSentenceSlot(lines[li++]);
     }
+    const added = li;
     renderSentences();
-    toast('OCR added ' + Math.min(lines.length, 4) + ' line(s)!');
+    toast(lines.length > added ? ('OCR added ' + added + ' of ' + lines.length + ' line(s) (max ' + maxLines + ')') : ('OCR added ' + added + ' line(s)!'));
   } catch (e) {
     const curToken = typeof _imagePickGen === 'number' ? _imagePickGen : 0;
     if (_savingScene || curToken !== pickToken || (currentBackImageData || currentImageData) !== startImg) return;
@@ -2104,6 +2822,15 @@ function commitSavedSceneCard(card, localOnly) {
   if (fhChk) fhChk.checked = prefs ? !!prefs.sceneFrontHint : false;
   const locChk = document.getElementById('mineLocalOnlyChk');
   if (locChk) locChk.checked = prefs ? !!prefs.localOnly : false;
+  const srcSel = document.getElementById('mineSourceSelect');
+  if (srcSel) srcSel.value = 'native';
+  const studChk = document.getElementById('mineStudiedChk');
+  if (studChk) studChk.checked = true;
+  ['mineDeckReadingChk', 'mineDeckListeningChk', 'mineDeckSpeakingChk', 'mineDeckLegacyChk'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.checked = false;
+  });
+  if (typeof syncMineAiWarn === 'function') syncMineAiWarn();
   if (typeof updateMineAdvSummary === 'function') updateMineAdvSummary();
   if (window.v2ClearMineDraft) window.v2ClearMineDraft();
   refreshUI();
@@ -2131,7 +2858,18 @@ function saveSceneCard() {
   const validSlots = sentenceSlots.filter(s => s.text.trim().length > 0);
   if (validSlots.length === 0) { toast('Paste at least 1 Chinese sentence'); return; }
   const localOnly = !!(document.getElementById('mineLocalOnlyChk') && document.getElementById('mineLocalOnlyChk').checked);
-  if (!localOnly) {
+  const srcSel = document.getElementById('mineSourceSelect');
+  const sourceType = (srcSel && srcSel.value === 'ai') ? 'ai' : 'native';
+  const studChk = document.getElementById('mineStudiedChk');
+  const studied = studChk ? !!studChk.checked : true;
+  const targetDecks = (typeof getMineSelectedTargetDecks === 'function') ? getMineSelectedTargetDecks() : null;
+  if (sourceType === 'ai' && Array.isArray(targetDecks) && targetDecks.includes('speaking')) {
+    if (typeof syncMineAiWarn === 'function') syncMineAiWarn();
+    toast('AI variations cannot target 3. Chinese Speaking. Uncheck Speaking or switch Source to Native.');
+    return;
+  }
+  const needsCloze = !localOnly && !(Array.isArray(targetDecks) && targetDecks.length > 0 && !targetDecks.includes('speaking') && !targetDecks.includes('legacy'));
+  if (needsCloze) {
     for (let i = 0; i < validSlots.length; i++) {
       const cg = validSlots[i].clozeGroups || {};
       const hasValidCloze = (typeof segmentForSlot === 'function')
@@ -2150,7 +2888,7 @@ function saveSceneCard() {
       }
     }
   }
-  const sentences = validSlots.reduce((acc, slot) => acc.concat(buildSentenceRecords(slot, { allowEmptyCloze: localOnly })), []).map(r => Object.assign(r, { id: freshId() }));
+  const sentences = validSlots.reduce((acc, slot) => acc.concat(buildSentenceRecords(slot, { allowEmptyCloze: !needsCloze })), []).map(r => Object.assign(r, { id: freshId() }));
   const ctxVal = document.getElementById('sceneContextSelect') ? document.getElementById('sceneContextSelect').value : 'default';
   const imgRaw = (currentImageData && currentImageData !== 'null') ? currentImageData : '';
   const backRaw = (currentBackImageData && currentBackImageData !== 'null' && currentBackImageData !== imgRaw) ? currentBackImageData : '';
@@ -2166,12 +2904,16 @@ function saveSceneCard() {
       createdAt: Date.now(),
       image: cleanImg,
       exported: false,
+      exportedDecks: { reading: 0, listening: 0, speaking: 0 },
+      sourceType: sourceType,
+      studied: studied,
       backImage: cleanBack,
       meaning: meaning,
       hmm: hmm,
       sceneFrontHint: sceneFrontHint,
       sentences: sentences
     };
+    if (Array.isArray(targetDecks) && targetDecks.length > 0) card.targetDecks = targetDecks.slice();
     if (['off', 'front', 'back'].includes(ctxVal)) card.contextMode = ctxVal;
     return card;
   };
@@ -2242,7 +2984,7 @@ function refreshUI() {
   const cards = loadCards();
   const stats = loadStats();
   const settings = loadSettings();
-  const activeCards = cards.filter(c => !(window.isSceneArchived && window.isSceneArchived(c)) && !(window.isSceneLocalOnly && window.isSceneLocalOnly(c)));
+  const activeCards = cards.filter(c => !(window.isSceneArchived && window.isSceneArchived(c)) && !(window.isSceneLocalOnly && window.isSceneLocalOnly(c)) && (typeof cardIsStudiedSafe === 'function' ? cardIsStudiedSafe(c) : !(c && c.studied === false)));
   const newCnt = activeCards.filter(c => !c.exported).length;
   const pillTxt = document.getElementById('statPillTxt');
   const pillEl = document.getElementById('statPill');
@@ -2260,7 +3002,8 @@ function refreshUI() {
 
   const teaserPool = activeCards.length > 0 ? activeCards : cards.filter(c => !(window.isSceneArchived && window.isSceneArchived(c)));
   const teaserCard = teaserPool.length > 0 ? teaserPool[Math.floor(Math.random() * teaserPool.length)] : null;
-  const teaserLine = teaserCard && teaserCard.sentences.length > 0 ? teaserCard.sentences[0].widgetTeaser : '先别 [ ___ ] ！';
+  const teaserSent = (teaserCard && teaserCard.sentences && teaserCard.sentences.length > 0) ? teaserCard.sentences[0] : null;
+  const teaserLine = teaserSent ? (teaserSent.widgetTeaser || teaserSent.plain || '先别 [ ___ ] ！') : '先别 [ ___ ] ！';
   if (window.AndroidBridge && window.AndroidBridge.syncWidgetState) {
     window.AndroidBridge.syncWidgetState(JSON.stringify({
       streak: stats.streak,
@@ -2271,6 +3014,7 @@ function refreshUI() {
       teaserCardId: teaserCard ? teaserCard.id : ''
     }));
   }
+  if (typeof syncExportDeckCounts === 'function') syncExportDeckCounts();
   renderDeckList();
   renderReview();
   if (window.v2Refresh) window.v2Refresh();
@@ -2452,18 +3196,29 @@ function renderCardEditChips() {
 
 function saveEditCardLine() {
   if (!editLineTarget || !editLineSlot || !editLineSlot.text.trim()) { toast('Line cannot be empty'); return; }
-  const cg = editLineSlot.clozeGroups || {};
-  if (!Object.keys(cg).some(k => cg[k] > 0)) { toast('Tap at least 1 word to cloze'); return; }
   const cards = loadCards();
   const card = cards[editLineTarget.cIdx];
   if (!card) return;
+  const isLocal = (typeof window.isSceneLocalOnly === 'function') ? !!window.isSceneLocalOnly(card) : false;
+  const needsCloze = !isLocal && !(window.DM2 && typeof window.DM2.cardNeedsCloze === 'function' && !window.DM2.cardNeedsCloze(card));
+  const cg = editLineSlot.clozeGroups || {};
+  if (needsCloze && !Object.keys(cg).some(k => cg[k] > 0)) { toast('Tap at least 1 word to cloze'); return; }
   editLineSlot._sceneMeaning = card.meaning || '';
   editLineSlot._sceneFrontHint = !!card.sceneFrontHint;
-  const recs = buildSentenceRecords(editLineSlot);
-  recs.forEach((r,i) => { r.id = i === 0 && !editLineTarget.isNew ? card.sentences[editLineTarget.sIdx].id : freshId(); });
+  const recs = buildSentenceRecords(editLineSlot, { allowEmptyCloze: !needsCloze });
+  const prevSent = !editLineTarget.isNew ? card.sentences[editLineTarget.sIdx] : null;
+  if (!editLineTarget.isNew && !prevSent) return;
+  const prevSourceType = (prevSent && typeof prevSent.sourceType === 'string' && prevSent.sourceType.trim())
+    ? (prevSent.sourceType.trim().toLowerCase() === 'ai' ? 'ai' : prevSent.sourceType.trim())
+    : '';
+  recs.forEach((r,i) => {
+    r.id = i === 0 && !editLineTarget.isNew ? prevSent.id : freshId();
+    if (prevSourceType) r.sourceType = prevSourceType;
+  });
   if (editLineTarget.isNew) card.sentences.push(...recs);
   else card.sentences.splice(editLineTarget.sIdx, 1, ...recs);
   card.exported = false;
+  card.exportedDecks = { reading: 0, listening: 0, speaking: 0 };
   if (!saveCards(cards)) return;
   const msg = editLineTarget.isNew ? 'Line added!' : 'Line updated!';
   editLineTarget = null;
@@ -2496,6 +3251,7 @@ function saveEditCardInfo(cIdx) {
     s.widgetTeaser = (s.ankiCloze || s.plain || '').replace(/\{\{c\d+::([^}]*?)\}\}/g, () => ' ' + (cue ? '[' + cue + ']' : '[ ___ ]') + ' ').trim();
   });
   card.exported = false;
+  card.exportedDecks = { reading: 0, listening: 0, speaking: 0 };
   if (!saveCards(cards)) return;
   editInfoCardIdx = -1;
   refreshUI();
@@ -2509,6 +3265,7 @@ function deleteCardLine(cIdx, sIdx) {
   const removedSent = card.sentences[sIdx];
   card.sentences.splice(sIdx, 1);
   card.exported = false;
+  card.exportedDecks = { reading: 0, listening: 0, speaking: 0 };
   if (!saveCards(cards)) return;
   if (removedSent && removedSent.id && window.DM2) {
     try {
@@ -2668,10 +3425,13 @@ function renderReview(cardIdOverride) {
 
 function clearExportedCards() {
   const cards = loadCards();
-  const expCount = cards.filter(c => c.exported).length;
+  const isFullyExp = c => !!(c && ((window.DM2 && typeof window.DM2.isCardFullyExportedForTargets === 'function')
+    ? window.DM2.isCardFullyExportedForTargets(c)
+    : !!c.exported));
+  const expCount = cards.filter(isFullyExp).length;
   if (expCount === 0) { toast('No exported cards to clear'); return; }
-  if (!confirm('Remove ' + expCount + ' exported card(s) from DragonMine?')) return;
-  const kept = cards.filter(c => !c.exported);
+  if (!confirm('Remove ' + expCount + ' fully exported card(s) from DragonMine? Partial-deck cards still awaiting another deck are kept.')) return;
+  const kept = cards.filter(c => !isFullyExp(c));
   if (!saveCards(kept)) return;
   const keptSentIds = [];
   kept.forEach(c => { if (c && Array.isArray(c.sentences)) c.sentences.forEach(s => { if (s && s.id) keptSentIds.push(s.id); }); });
@@ -2787,6 +3547,8 @@ function parseBackupPayload(data) {
   if (!Array.isArray(list) || list.length > 5000) throw Error('Invalid cards');
   const metaScene = (isV2 && data.meta && data.meta.sceneMeta && typeof data.meta.sceneMeta === 'object') ? data.meta.sceneMeta : {};
   const ids = new Set();
+  const validDecks = ['reading', 'listening', 'speaking', 'legacy'];
+  const evildeaDecks = ['reading', 'listening', 'speaking'];
   const text = (o,k,max=100000) => {
     const v=o[k]; if(v===undefined) return '';
     if(typeof v!=='string'||v.length>max||v.includes('\u001f')) throw Error('Invalid '+k); return v;
@@ -2798,6 +3560,44 @@ function parseBackupPayload(data) {
     const isLocal = !!(Object.prototype.hasOwnProperty.call(metaScene, c.id) && metaScene[c.id] && metaScene[c.id].localOnly === true);
     const out={id:c.id,createdAt:Number.isFinite(c.createdAt)?c.createdAt:0,exported:c.exported===true,sceneFrontHint:c.sceneFrontHint===true};
     if(['off','front','back'].includes(c.contextMode)) out.contextMode=c.contextMode;
+    if(c.sourceType!==undefined){
+      if(c.sourceType!=='native' && c.sourceType!=='ai') throw Error('Invalid sourceType');
+      out.sourceType=c.sourceType;
+    }
+    if(c.targetWord!==undefined){
+      out.targetWord=text(c,'targetWord',200);
+    }
+    if(c.studied!==undefined){
+      if(typeof c.studied!=='boolean') throw Error('Invalid studied');
+      out.studied=c.studied;
+    }
+    if(c.targetDecks!==undefined){
+      if(!Array.isArray(c.targetDecks) || c.targetDecks.length>validDecks.length) throw Error('Invalid targetDecks');
+      const seenDk=new Set();
+      const cleanDk=[];
+      for(let di=0;di<c.targetDecks.length;di++){
+        const d=c.targetDecks[di];
+        if(typeof d!=='string' || !validDecks.includes(d) || seenDk.has(d)) throw Error('Invalid targetDecks');
+        seenDk.add(d);
+        cleanDk.push(d);
+      }
+      out.targetDecks=cleanDk;
+    }
+    if(c.exportedDecks!==undefined){
+      if(!c.exportedDecks || typeof c.exportedDecks!=='object' || Array.isArray(c.exportedDecks)) throw Error('Invalid exportedDecks');
+      const proto=Object.getPrototypeOf(c.exportedDecks);
+      if(proto!==null && Object.getPrototypeOf(proto)!==null) throw Error('Invalid exportedDecks');
+      const ownKeys=Object.getOwnPropertyNames(c.exportedDecks);
+      const ed={reading:0,listening:0,speaking:0};
+      for(let ki=0;ki<ownKeys.length;ki++){
+        const k=ownKeys[ki];
+        if(k==='__proto__'||k==='constructor'||k==='prototype'||!evildeaDecks.includes(k)) throw Error('Invalid exportedDecks');
+        const val=c.exportedDecks[k];
+        if(typeof val!=='number'||!Number.isFinite(val)||val<0) throw Error('Invalid exportedDecks');
+        ed[k]=val;
+      }
+      out.exportedDecks=ed;
+    }
     for(const k of ['meaning','hmm','image','backImage']) out[k]=text(c,k,k.endsWith('mage')?11000000:100000);
     for(const k of ['image','backImage']) {
       if(!out[k]) continue;
@@ -2807,15 +3607,20 @@ function parseBackupPayload(data) {
       const eqIdx = b64.indexOf('=');
       if(b64.length === 0 || b64.length % 4 !== 0 || (eqIdx !== -1 && (eqIdx < b64.length - 2 || b64.slice(eqIdx) !== '='.repeat(b64.length - eqIdx)))) throw Error('Invalid image');
     }
+    const allowClozeless = isLocal || (isV2 && Array.isArray(out.targetDecks) && out.targetDecks.length > 0 && !out.targetDecks.includes('speaking') && !out.targetDecks.includes('legacy'));
     const lineIds=new Set();
     out.sentences=c.sentences.map((r,i)=>{
       if(!r || typeof r!=='object') throw Error('Invalid line');
       const n={id:r.id===undefined?'legacy-'+i:r.id,frontHint:r.frontHint===true,charMode:r.charMode===true};
       if(!id(n.id)||lineIds.has(n.id)) throw Error('Invalid sentence ID'); lineIds.add(n.id);
+      if(r.sourceType!==undefined){
+        if(r.sourceType!=='native' && r.sourceType!=='ai') throw Error('Invalid sentence sourceType');
+        n.sourceType=r.sourceType;
+      }
       for(const k of ['plain','hint','pinyin','targetWord','ankiCloze','widgetTeaser','pinyinHtml','targetPinyinHtml','maskedHtml','revealHtml']) n[k]=text(r,k);
-      if(!n.plain.trim() || (!isLocal && !n.ankiCloze.trim())) throw Error('Empty line');
-      if(!isLocal && !/\{\{c[1-9][0-9]{0,2}::[^:}][^}]*\}\}/.test(n.ankiCloze)) throw Error('Missing cloze');
-      if(isLocal && !n.ankiCloze.trim()) n.ankiCloze = n.plain;
+      if(!n.plain.trim() || (!allowClozeless && !n.ankiCloze.trim())) throw Error('Empty line');
+      if(!allowClozeless && !/\{\{c[1-9][0-9]{0,2}::[^:}][^}]*\}\}/.test(n.ankiCloze)) throw Error('Missing cloze');
+      if(allowClozeless && !n.ankiCloze.trim()) n.ankiCloze = n.plain;
       for(const k of ['pinyinHtml','targetPinyinHtml','maskedHtml','revealHtml']) n[k]=cleanCardMarkup(n[k]);
       return n;
     });
@@ -2904,54 +3709,131 @@ function importBackupJson(ev) {
 
 function markAllNew() {
   const cards = loadCards();
-  cards.forEach(c => c.exported = false);
+  cards.forEach(c => {
+    if (!c) return;
+    c.exported = false;
+    c.exportedDecks = { reading: 0, listening: 0, speaking: 0 };
+  });
   if (!saveCards(cards)) return;
   refreshUI();
   toast('All cards marked as New');
 }
 
+function normExpDecks(raw) {
+  if (window.DM2 && typeof window.DM2.normalizeExportedDecks === 'function') {
+    return window.DM2.normalizeExportedDecks(raw);
+  }
+  const d = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const ok = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0) ? v : 0;
+  return { reading: ok(d.reading), listening: ok(d.listening), speaking: ok(d.speaking) };
+}
+
+function cardIsStudiedSafe(c) {
+  if (window.DM2 && typeof window.DM2.isCardStudied === 'function') return window.DM2.isCardStudied(c);
+  return !(c && c.studied === false);
+}
+
+function cardAllowsDeckSafe(c, deck) {
+  if (window.DM2 && typeof window.DM2.cardAllowsDeck === 'function') return window.DM2.cardAllowsDeck(c, deck);
+  if (c && Array.isArray(c.targetDecks) && c.targetDecks.length > 0) return c.targetDecks.includes(deck);
+  return true;
+}
+
+function isCardExportedForDeckSafe(c, deck) {
+  if (window.DM2 && typeof window.DM2.isCardExportedForDeck === 'function') return window.DM2.isCardExportedForDeck(c, deck);
+  if (!c) return false;
+  if (deck === 'legacy') return !!c.exported;
+  const ed = normExpDecks(c.exportedDecks);
+  return ed[deck] > 0;
+}
+
+function loadLastExportBatch() {
+  if (window._lastExportBatch && typeof window._lastExportBatch === 'object') return window._lastExportBatch;
+  try {
+    const raw = localStorage.getItem(LAST_EXPORT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    window._lastExportBatch = parsed;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveLastExportBatch(batch) {
+  window._lastExportBatch = batch || null;
+  try {
+    if (batch) localStorage.setItem(LAST_EXPORT_KEY, JSON.stringify(batch));
+    else localStorage.removeItem(LAST_EXPORT_KEY);
+  } catch (_) {}
+}
+
 function syncExportRevertBar() {
   const bar = document.getElementById('exportRevertBar');
   if (!bar) return;
-  const batch = window._lastExportBatch;
-  if (!batch || !Array.isArray(batch.newlyMarkedIds) || !batch.newlyMarkedIds.length) {
+  const batch = loadLastExportBatch();
+  const itemIds = (batch && batch.items && typeof batch.items === 'object')
+    ? Object.keys(batch.items)
+    : ((batch && Array.isArray(batch.newlyMarkedIds)) ? batch.newlyMarkedIds : []);
+  if (!batch || !itemIds.length) {
     bar.hidden = true;
     bar.innerHTML = '';
     return;
   }
-  const n = batch.newlyMarkedIds.length;
+  const n = itemIds.length;
+  const dkNames = { reading: 'Reading', listening: 'Listening', speaking: 'Speaking', legacy: 'Legacy' };
+  const deckSuffix = (Array.isArray(batch.decks) && batch.decks.length)
+    ? (' (' + batch.decks.map(d => dkNames[d] || d).join(', ') + ')')
+    : '';
   bar.hidden = false;
   bar.innerHTML =
-    '<span>Marked ' + n + ' scene' + (n === 1 ? '' : 's') + ' as exported.</span>' +
+    '<span>Marked ' + n + ' scene' + (n === 1 ? '' : 's') + ' as exported' + escHtml(deckSuffix) + '.</span>' +
     '<div class="export-revert-acts">' +
       '<button type="button" id="exportRevertBtn" class="btn btn-outline btn-xs" onclick="revertLastExport()">Revert to New</button>' +
       '<button type="button" class="btn btn-subtle btn-xs" onclick="dismissExportRevertBar()">Dismiss</button>' +
     '</div>';
 }
+
 function dismissExportRevertBar() {
-  window._lastExportBatch = null;
+  saveLastExportBatch(null);
   syncExportRevertBar();
 }
+
 function revertLastExport() {
-  const batch = window._lastExportBatch;
-  if (!batch || !Array.isArray(batch.newlyMarkedIds) || !batch.newlyMarkedIds.length) return;
-  const idSet = new Set(batch.newlyMarkedIds);
+  const batch = loadLastExportBatch();
+  if (!batch) return;
+  const hasItemsMap = !!(batch.items && typeof batch.items === 'object' && Object.keys(batch.items).length > 0);
+  const targetIds = hasItemsMap
+    ? Object.keys(batch.items)
+    : (Array.isArray(batch.newlyMarkedIds) ? batch.newlyMarkedIds : []);
+  if (!targetIds.length) return;
+  const idSet = new Set(targetIds);
   const cards = loadCards();
   let count = 0;
+  const restoreTsMap = {};
   cards.forEach(c => {
-    if (c && idSet.has(c.id)) {
+    if (!c || !idSet.has(c.id)) return;
+    if (hasItemsMap && Object.prototype.hasOwnProperty.call(batch.items, c.id)) {
+      const prev = batch.items[c.id] || {};
+      c.exported = prev.prevExported === true;
+      c.exportedDecks = normExpDecks(prev.prevExportedDecks);
+      restoreTsMap[c.id] = Number(prev.prevLastExportedAt || 0);
+    } else {
       c.exported = false;
-      count++;
+      restoreTsMap[c.id] = Number((batch.prevExportedAt && batch.prevExportedAt[c.id]) || 0);
     }
+    count++;
   });
   if (!saveCards(cards)) return;
-  if (window.DM2 && typeof window.DM2.setSceneMeta === 'function' && batch.prevExportedAt) {
-    batch.newlyMarkedIds.forEach(id => {
-      const prevTs = Number(batch.prevExportedAt[id] || 0);
-      window.DM2.setSceneMeta(id, { lastExportedAt: prevTs });
+  if (window.DM2 && typeof window.DM2.setScenesLastExportedAt === 'function') {
+    window.DM2.setScenesLastExportedAt(restoreTsMap);
+  } else if (window.DM2 && typeof window.DM2.setSceneMeta === 'function') {
+    Object.keys(restoreTsMap).forEach(id => {
+      window.DM2.setSceneMeta(id, { lastExportedAt: restoreTsMap[id] });
     });
   }
-  window._lastExportBatch = null;
+  saveLastExportBatch(null);
   syncExportRevertBar();
   refreshUI();
   toast('Reverted ' + count + ' scene(s) to New');
@@ -2960,20 +3842,105 @@ window.syncExportRevertBar = syncExportRevertBar;
 window.dismissExportRevertBar = dismissExportRevertBar;
 window.revertLastExport = revertLastExport;
 
+function isAiCardOrSentSafe(card, sent) {
+  if (window.DM2 && typeof window.DM2.getEffectiveSourceType === 'function') {
+    return window.DM2.getEffectiveSourceType(card, sent) === 'ai';
+  }
+  const isAi = v => typeof v === 'string' && v.trim().toLowerCase() === 'ai';
+  return !!((card && isAi(card.sourceType)) || (sent && isAi(sent.sourceType)));
+}
+
+function computeDeckCountsFallback(cards, newOnly) {
+  const out = {
+    reading: { ready: 0, aiBlocked: 0, missingCloze: 0, unstudied: 0 },
+    listening: { ready: 0, aiBlocked: 0, missingCloze: 0, unstudied: 0 },
+    speaking: { ready: 0, aiBlocked: 0, missingCloze: 0, unstudied: 0 },
+    legacy: { ready: 0, aiBlocked: 0, missingCloze: 0, unstudied: 0 }
+  };
+  const hasCloze = s => !!(s && /\{\{c[1-9][0-9]{0,2}::[^:}][^}]*\}\}/.test(s.ankiCloze || ''));
+  (cards || []).forEach(c => {
+    if (!c) return;
+    if ((window.isSceneArchived && window.isSceneArchived(c)) || (window.isSceneLocalOnly && window.isSceneLocalOnly(c))) return;
+    const studied = cardIsStudiedSafe(c);
+    const sents = Array.isArray(c.sentences) ? c.sentences : [];
+    const hasPlain = sents.some(s => s && typeof s.plain === 'string' && s.plain.trim().length > 0);
+    const isAiCard = isAiCardOrSentSafe(c, null);
+    ['reading', 'listening', 'speaking', 'legacy'].forEach(d => {
+      if (!cardAllowsDeckSafe(c, d)) return;
+      if (newOnly && isCardExportedForDeckSafe(c, d)) return;
+      if (!studied) { out[d].unstudied++; return; }
+      if (d === 'reading' || d === 'listening') {
+        if (hasPlain) out[d].ready++;
+      } else if (d === 'speaking') {
+        if (isAiCard) { out[d].aiBlocked++; return; }
+        const hasAiSent = sents.some(s => s && isAiCardOrSentSafe(c, s));
+        const hasNativeClozed = sents.some(s => s && !isAiCardOrSentSafe(c, s) && hasCloze(s));
+        if (hasAiSent) out[d].aiBlocked++;
+        if (hasNativeClozed) out[d].ready++;
+        else if (!hasAiSent) out[d].missingCloze++;
+      } else {
+        if (hasPlain) out[d].ready++;
+      }
+    });
+  });
+  return out;
+}
+
+function syncExportDeckCounts() {
+  const rCnt = document.getElementById('exportDeckReadingCnt');
+  const lCnt = document.getElementById('exportDeckListeningCnt');
+  const sCnt = document.getElementById('exportDeckSpeakingCnt');
+  const legCnt = document.getElementById('exportDeckLegacyCnt');
+  const noteEl = document.getElementById('exportStagedNote');
+  if (!rCnt && !lCnt && !sCnt && !legCnt && !noteEl) return;
+  const cards = loadCards();
+  const newEl = document.getElementById('exportNewOnlyToggle');
+  const newOnly = newEl ? !!newEl.checked : true;
+  const counts = (window.DM2 && typeof window.DM2.getStagedDeckCounts === 'function')
+    ? window.DM2.getStagedDeckCounts(cards, newOnly)
+    : computeDeckCountsFallback(cards, newOnly);
+  if (rCnt && counts.reading) rCnt.textContent = (counts.reading.ready || 0) + ' ready';
+  if (lCnt && counts.listening) lCnt.textContent = (counts.listening.ready || 0) + ' ready';
+  if (sCnt && counts.speaking) {
+    const aiB = counts.speaking.aiBlocked || 0;
+    sCnt.innerHTML = escHtml((counts.speaking.ready || 0) + ' ready') + (aiB > 0 ? (' · <span class="export-deck-warn">' + aiB + ' AI blocked</span>') : '');
+  }
+  if (legCnt && counts.legacy) legCnt.textContent = (counts.legacy.ready || 0) + ' ready';
+  if (noteEl) {
+    const unstudiedTotal = cards.filter(c => c && !(window.isSceneArchived && window.isSceneArchived(c)) && !(window.isSceneLocalOnly && window.isSceneLocalOnly(c)) && !cardIsStudiedSafe(c)).length;
+    if (unstudiedTotal > 0) {
+      noteEl.textContent = unstudiedTotal + ' card' + (unstudiedTotal === 1 ? '' : 's') + ' held in To Study — mark Ready to include in export.';
+      noteEl.hidden = false;
+    } else {
+      noteEl.textContent = '';
+      noteEl.hidden = true;
+    }
+  }
+}
+window.syncExportDeckCounts = syncExportDeckCounts;
+
 function renderExportPreflightBox(val) {
   const pf = document.getElementById('exportPreflightBox');
   if (!pf) return;
   const validCount = Array.isArray(val.validCards) ? val.validCards.length : 0;
+  const issues = Array.isArray(val.issues) ? val.issues : [];
+  const deckLabels = { reading: 'Reading', listening: 'Listening', speaking: 'Speaking', legacy: 'Legacy' };
   let html = '<div class="export-preflight-head">' +
-    (val.sizeError ? escHtml(val.sizeError) : ('Found ' + val.issues.length + ' scene issue' + (val.issues.length === 1 ? '' : 's') + ' before export:')) +
+    (val.sizeError ? escHtml(val.sizeError) : ('Found ' + issues.length + ' issue' + (issues.length === 1 ? '' : 's') + ' before export:')) +
   '</div>';
-  if (val.issues && val.issues.length) {
-    html += val.issues.slice(0, 8).map(it =>
-      '<div class="export-preflight-row">' +
-        '<span><b>' + escHtml(it.title) + '</b>: ' + escHtml(it.reason) + '</span>' +
-        (it.sceneId ? '<button type="button" class="btn btn-outline btn-xs" data-preflight-fix="' + escHtml(it.sceneId) + '">Fix</button>' : '') +
-      '</div>'
-    ).join('');
+  if (issues.length) {
+    html += issues.slice(0, 10).map(it => {
+      const sevTag = it.severity === 'block'
+        ? '<span class="export-pf-sev export-pf-block">[BLOCK]</span> '
+        : (it.severity === 'warn' ? '<span class="export-pf-sev export-pf-warn">[WARN]</span> ' : '');
+      const dkTag = (it.deck && deckLabels[it.deck]) ? ('<span class="export-pf-deck">' + escHtml(deckLabels[it.deck]) + '</span> ') : '';
+      const label = it.title || it.sceneId || 'Scene';
+      const fixId = it.sceneId || it.cardId || '';
+      return '<div class="export-preflight-row">' +
+        '<span>' + sevTag + dkTag + '<b>' + escHtml(label) + '</b>: ' + escHtml(it.reason || '') + '</span>' +
+        (fixId ? '<button type="button" class="btn btn-outline btn-xs" data-preflight-fix="' + escHtml(fixId) + '">Fix</button>' : '') +
+      '</div>';
+    }).join('');
   }
   if (!val.sizeError && validCount > 0) {
     html += '<button type="button" id="exportValidOnlyBtn" class="btn btn-gold btn-sm" style="margin-top:8px;width:100%" onclick="exportToAnki({ validOnly: true })">Export ' + validCount + ' Valid Only</button>';
@@ -2982,12 +3949,60 @@ function renderExportPreflightBox(val) {
   pf.hidden = false;
 }
 
+function getSelectedExportDecks(settings) {
+  const rEl = document.getElementById('exportDeckReadingChk');
+  const lEl = document.getElementById('exportDeckListeningChk');
+  const spEl = document.getElementById('exportDeckSpeakingChk');
+  const legEl = document.getElementById('exportDeckLegacyChk');
+  const fallback = (settings && settings.exportDecks) ? settings.exportDecks : { reading: false, listening: false, speaking: false, legacy: true };
+  const map = {
+    reading: rEl ? !!rEl.checked : fallback.reading === true,
+    listening: lEl ? !!lEl.checked : fallback.listening === true,
+    speaking: spEl ? !!spEl.checked : fallback.speaking === true,
+    legacy: legEl ? !!legEl.checked : (fallback.legacy !== false)
+  };
+  return ['reading', 'listening', 'speaking', 'legacy'].filter(d => map[d]);
+}
+
+function computeEmittedDecksForCard(card, selectedDecks, mode) {
+  const out = [];
+  if (!card || !Array.isArray(selectedDecks)) return out;
+  const sents = Array.isArray(card.sentences) ? card.sentences : [];
+  const hasPlain = sents.some(s => s && typeof s.plain === 'string' && s.plain.trim().length > 0);
+  const hasCloze = s => {
+    if (window.DM2 && typeof window.DM2.extractClozeOrdinals === 'function') {
+      return window.DM2.extractClozeOrdinals((s && s.ankiCloze) || '').length > 0;
+    }
+    return !!(s && /\{\{c[1-9][0-9]{0,2}::[^:}][^}]*\}\}/.test(s.ankiCloze || ''));
+  };
+  const cardAi = isAiCardOrSentSafe(card, null);
+  const isMixedLegacy = selectedDecks.some(dk => dk !== 'legacy');
+  selectedDecks.forEach(d => {
+    if (!cardAllowsDeckSafe(card, d)) return;
+    if (d === 'reading' && hasPlain) out.push('reading');
+    else if (d === 'listening' && hasPlain) out.push('listening');
+    else if (d === 'speaking' && !cardAi && sents.some(s => s && !isAiCardOrSentSafe(card, s) && hasCloze(s))) out.push('speaking');
+    else if (d === 'legacy') {
+      const legacyOk = mode === 'dynamic'
+        ? hasPlain
+        : (isMixedLegacy ? sents.some(s => hasCloze(s)) : (sents.length > 0 && sents.every(s => hasCloze(s))));
+      if (legacyOk) out.push('legacy');
+    }
+  });
+  return out;
+}
+
 function exportToAnki(opts) {
   opts = opts || {};
   saveExportOptions();
   const pf = document.getElementById('exportPreflightBox');
   const allCards = loadCards();
   if (allCards.length === 0) { toast('Mine at least 1 card first!'); return; }
+  const settings = loadSettings();
+  const selectedDecks = getSelectedExportDecks(settings);
+  if (selectedDecks.length === 0) { toast('Select at least 1 deck to export'); return; }
+  const isEvildea = selectedDecks.some(d => d !== 'legacy');
+
   const newOnly = document.getElementById('exportNewOnlyToggle') && document.getElementById('exportNewOnlyToggle').checked;
   const syncLexEl = document.getElementById('syncLexiconAnkiToggle');
   const syncLexicon = syncLexEl ? !!syncLexEl.checked : true;
@@ -2996,31 +4011,61 @@ function exportToAnki(opts) {
   const includeTts = document.getElementById('ttsToggle').checked;
   const storyContext = !!(document.getElementById('storyContextToggle') && document.getElementById('storyContextToggle').checked);
 
-  const activeCards = allCards.filter(c => !(window.isSceneArchived && window.isSceneArchived(c)) && !(window.isSceneLocalOnly && window.isSceneLocalOnly(c)));
-  const candidates = newOnly ? activeCards.filter(c => !c.exported) : activeCards;
-  if (candidates.length === 0) { toast('No new cards to export! Tap Mark all as New if needed.'); return; }
+  const nonArchived = allCards.filter(c => !(window.isSceneArchived && window.isSceneArchived(c)) && !(window.isSceneLocalOnly && window.isSceneLocalOnly(c)));
+  const unstudiedCount = nonArchived.filter(c => !cardIsStudiedSafe(c)).length;
+  const activeCards = nonArchived.filter(c => cardIsStudiedSafe(c));
+  const candidates = isEvildea
+    ? activeCards.filter(c => selectedDecks.some(d => cardAllowsDeckSafe(c, d) && (!newOnly || !isCardExportedForDeckSafe(c, d))))
+    : activeCards.filter(c => cardAllowsDeckSafe(c, 'legacy') && (!newOnly || !c.exported));
+
+  if (candidates.length === 0) {
+    if (activeCards.length === 0 && unstudiedCount > 0) {
+      toast(unstudiedCount + ' card(s) held in To Study — mark Ready to export.');
+    } else {
+      toast('No new cards to export! Tap Mark all as New if needed.');
+    }
+    return;
+  }
 
   const enriched = (window.DM2 && typeof window.DM2.enrichCardsForAnkiExport === 'function')
     ? window.DM2.enrichCardsForAnkiExport(candidates, { syncLexicon: syncLexicon })
     : JSON.parse(JSON.stringify(candidates));
 
-  let payload = { deckName: deckName, mode: mode, includeTts: includeTts, storyContext: storyContext, cards: enriched };
+  const buildPayload = list => isEvildea
+    ? { deckName: deckName, mode: mode, decks: selectedDecks, includeTts: includeTts, storyContext: storyContext, cards: list }
+    : { deckName: deckName, mode: mode, includeTts: includeTts, storyContext: storyContext, cards: list };
+
+  let payload = buildPayload(enriched);
   let payloadStr = JSON.stringify(payload);
+  let warningCount = 0;
 
   if (window.DM2 && typeof window.DM2.validateExportCards === 'function') {
-    const val = window.DM2.validateExportCards(enriched, mode, payloadStr.length);
-    if (!val.ok && !opts.validOnly) {
-      renderExportPreflightBox(val);
+    const val = window.DM2.validateExportCards(enriched, mode, payloadStr.length, isEvildea ? selectedDecks : undefined);
+    warningCount = Array.isArray(val.warnings) ? val.warnings.length : (typeof val.warnings === 'number' && Number.isFinite(val.warnings) ? val.warnings : 0);
+    const derivedValidCards = (() => {
+      if (Array.isArray(val.validCards)) return val.validCards;
+      if (val.eligibleByDeck && typeof val.eligibleByDeck === 'object') {
+        const allowIds = new Set();
+        selectedDecks.forEach(d => {
+          (val.eligibleByDeck[d] || []).forEach(id => allowIds.add(id));
+        });
+        return enriched.filter(c => c && allowIds.has(c.id));
+      }
+      return [];
+    })();
+    const normalizedVal = Object.assign({}, val, { validCards: derivedValidCards });
+    if ((!val.ok || (isEvildea && derivedValidCards.length === 0)) && !opts.validOnly) {
+      renderExportPreflightBox(normalizedVal);
       toast(val.sizeError || 'Fix export issues or choose Export Valid Only');
       return;
     }
-    if (opts.validOnly) {
-      if (val.validCards.length === 0) {
-        renderExportPreflightBox(val);
+    if (opts.validOnly || (isEvildea && derivedValidCards.length < enriched.length)) {
+      if (derivedValidCards.length === 0) {
+        renderExportPreflightBox(normalizedVal);
         toast('No valid scenes to export');
         return;
       }
-      payload = { deckName: deckName, mode: mode, includeTts: includeTts, storyContext: storyContext, cards: val.validCards };
+      payload = buildPayload(derivedValidCards);
       payloadStr = JSON.stringify(payload);
       if (payloadStr.length > 33554432) {
         renderExportPreflightBox({ validCards: [], issues: [], sizeError: 'Export package exceeds the 32 MB limit. Export fewer scenes at a time.' });
@@ -3033,33 +4078,75 @@ function exportToAnki(opts) {
 
   const finalCards = payload.cards;
   if (window.AndroidBridge && window.AndroidBridge.exportApkg) {
-    const res = window.AndroidBridge.exportApkg(payloadStr);
+    let res = '';
+    try {
+      res = window.AndroidBridge.exportApkg(payloadStr);
+    } catch (err) {
+      toast('Export error: ' + (err && err.message ? err.message : 'Bridge error'));
+      return;
+    }
     if (typeof res === 'string' && res.startsWith('OK:')) {
       const exportTs = Date.now();
       const exportedIds = new Set(finalCards.map(c => c.id));
-      const newlyMarkedIds = [];
-      const prevExportedAt = {};
+      const prevItems = {};
+      const tsMap = {};
+      const touchedIds = [];
       allCards.forEach(c => {
         if (!c || !exportedIds.has(c.id)) return;
+        const emitted = isEvildea ? computeEmittedDecksForCard(c, selectedDecks, mode) : ['legacy'];
+        if (!emitted.length) return;
         const curSm = (window.DM2 && typeof window.DM2.getSceneMeta === 'function') ? window.DM2.getSceneMeta(c.id) : null;
-        prevExportedAt[c.id] = Number((curSm && curSm.lastExportedAt) || 0);
-        if (!c.exported) newlyMarkedIds.push(c.id);
-        c.exported = true;
+        const prevEd = normExpDecks(c.exportedDecks);
+        const prevTs = Number((curSm && curSm.lastExportedAt) || 0);
+        prevItems[c.id] = {
+          prevExported: !!c.exported,
+          prevLastExportedAt: prevTs,
+          prevExportedDecks: { reading: prevEd.reading, listening: prevEd.listening, speaking: prevEd.speaking }
+        };
+        const nextEd = { reading: prevEd.reading, listening: prevEd.listening, speaking: prevEd.speaking };
+        let legacyEmitted = false;
+        emitted.forEach(d => {
+          if (d === 'legacy') legacyEmitted = true;
+          else nextEd[d] = exportTs;
+        });
+        c.exportedDecks = nextEd;
+        const fullyExported = legacyEmitted || (
+          window.DM2 && typeof window.DM2.isCardFullyExportedForTargets === 'function'
+            ? window.DM2.isCardFullyExportedForTargets(c, selectedDecks)
+            : false
+        );
+        if (fullyExported) c.exported = true;
+        tsMap[c.id] = exportTs;
+        touchedIds.push(c.id);
       });
       if (!saveCards(allCards)) return;
-      if (window.DM2 && typeof window.DM2.setSceneMeta === 'function') {
-        finalCards.forEach(c => {
-          if (c && c.id) window.DM2.setSceneMeta(c.id, { lastExportedAt: exportTs });
+      let metaOk = true;
+      if (window.DM2 && typeof window.DM2.setScenesLastExportedAt === 'function') {
+        metaOk = window.DM2.setScenesLastExportedAt(tsMap) !== false;
+      } else if (window.DM2 && typeof window.DM2.setSceneMeta === 'function') {
+        touchedIds.forEach(id => {
+          if (window.DM2.setSceneMeta(id, { lastExportedAt: exportTs }) === false) metaOk = false;
         });
       }
-      if (newlyMarkedIds.length > 0) {
-        window._lastExportBatch = { ts: exportTs, newlyMarkedIds: newlyMarkedIds, prevExportedAt: prevExportedAt, totalCount: finalCards.length };
+      if (touchedIds.length > 0) {
+        saveLastExportBatch({
+          ts: exportTs,
+          decks: selectedDecks.slice(),
+          totalCount: touchedIds.length,
+          items: prevItems
+        });
       } else {
-        window._lastExportBatch = null;
+        saveLastExportBatch(null);
       }
       syncExportRevertBar();
       refreshUI();
-      toast('Package ready. Finish importing in AnkiDroid.');
+      if (!metaOk) {
+        toast('Package ready — warning: could not save export timestamp metadata.');
+      } else {
+        toast(warningCount > 0
+          ? ('Package ready (' + warningCount + ' warning(s) skipped) — import in AnkiDroid (use Revert if canceled).')
+          : 'Package ready — import in AnkiDroid (use Revert if canceled).');
+      }
     } else toast('Export error: ' + (res || 'unknown'));
   } else {
     toast('Anki export runs inside the Android APK');
@@ -3073,18 +4160,33 @@ function readExportOptionsInto(s) {
   const ttsEl = document.getElementById('ttsToggle');
   const syncLexEl = document.getElementById('syncLexiconAnkiToggle');
   const deckEl = document.getElementById('deckNameInput');
+  const rEl = document.getElementById('exportDeckReadingChk');
+  const lEl = document.getElementById('exportDeckListeningChk');
+  const spEl = document.getElementById('exportDeckSpeakingChk');
+  const legEl = document.getElementById('exportDeckLegacyChk');
   if (modeEl) s.exportMode = modeEl.value === 'dynamic' ? 'dynamic' : 'separate';
   if (newEl) s.exportNewOnly = !!newEl.checked;
   if (ctxEl) s.storyContext = !!ctxEl.checked;
   if (ttsEl) s.includeTts = !!ttsEl.checked;
   if (syncLexEl) s.syncLexiconAnki = !!syncLexEl.checked;
   if (deckEl && deckEl.value.trim()) s.deckName = deckEl.value.trim().slice(0, 120);
+  if (rEl || lEl || spEl || legEl) {
+    const cur = (s.exportDecks && typeof s.exportDecks === 'object') ? s.exportDecks : { reading: false, listening: false, speaking: false, legacy: true };
+    s.exportDecks = {
+      reading: rEl ? !!rEl.checked : cur.reading === true,
+      listening: lEl ? !!lEl.checked : cur.listening === true,
+      speaking: spEl ? !!spEl.checked : cur.speaking === true,
+      legacy: legEl ? !!legEl.checked : (cur.legacy !== false)
+    };
+  }
   return s;
 }
 
 function saveExportOptions() {
   const s = readExportOptionsInto(loadSettings());
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch (_) {}
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); }
+  catch (_) { if (typeof toast === 'function') toast('Could not save export preferences'); }
+  if (typeof syncExportDeckCounts === 'function') syncExportDeckCounts();
 }
 
 function applySettingsToForm(s) {
@@ -3097,6 +4199,11 @@ function applySettingsToForm(s) {
   const ctxEl = document.getElementById('storyContextToggle');
   const ttsEl = document.getElementById('ttsToggle');
   const syncLexEl = document.getElementById('syncLexiconAnkiToggle');
+  const rEl = document.getElementById('exportDeckReadingChk');
+  const lEl = document.getElementById('exportDeckListeningChk');
+  const spEl = document.getElementById('exportDeckSpeakingChk');
+  const legEl = document.getElementById('exportDeckLegacyChk');
+  const decks = (s && s.exportDecks && typeof s.exportDecks === 'object') ? s.exportDecks : { reading: false, listening: false, speaking: false, legacy: true };
   if (goalEl) goalEl.value = s.dailyGoal;
   if (timeEl) timeEl.value = String(s.remHour).padStart(2, '0') + ':' + String(s.remMinute).padStart(2, '0');
   if (remEl) remEl.checked = !!s.remEnabled;
@@ -3106,6 +4213,10 @@ function applySettingsToForm(s) {
   if (ctxEl) ctxEl.checked = s.storyContext === true;
   if (ttsEl) ttsEl.checked = s.includeTts !== false;
   if (syncLexEl) syncLexEl.checked = s.syncLexiconAnki !== false;
+  if (rEl) rEl.checked = decks.reading === true;
+  if (lEl) lEl.checked = decks.listening === true;
+  if (spEl) spEl.checked = decks.speaking === true;
+  if (legEl) legEl.checked = decks.legacy !== false;
   if (typeof syncTtsRateButtons === 'function') syncTtsRateButtons();
   if (typeof applyMinePrefsToForm === 'function') applyMinePrefsToForm();
 }
@@ -3133,13 +4244,14 @@ function applySharedTextToDraft(rawText) {
   const opts = arguments[1] || {};
   const lines = rawText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   if (!lines.length) return false;
+  const maxLines = (typeof MAX_SCENE_LINES === 'number' ? MAX_SCENE_LINES : 12);
   let li = 0;
   for (let i = 0; i < sentenceSlots.length && li < lines.length; i++) {
     if (sentenceSlots[i] && (typeof sentenceSlots[i].text !== 'string' || !sentenceSlots[i].text.trim())) {
       onSentenceInput(i, lines[li++]);
     }
   }
-  while (li < lines.length && sentenceSlots.length < 4) {
+  while (li < lines.length && sentenceSlots.length < maxLines) {
     const before = sentenceSlots.length;
     addSentenceSlot(lines[li]);
     if (sentenceSlots.length === before) break;
@@ -3148,7 +4260,7 @@ function applySharedTextToDraft(rawText) {
   if (li === 0) {
     const quietCap = !!opts.quietOnFull || !!window._muteNextSharedTextCapToast;
     if (!quietCap && typeof toast === 'function') {
-      toast(opts.keepQueued ? 'Max 4 lines per scene — shared text kept queued' : 'Max 4 lines per scene');
+      toast(opts.keepQueued ? ('Max ' + maxLines + ' lines per scene — shared text kept queued') : ('Max ' + maxLines + ' lines per scene'));
     }
     return false;
   }
@@ -3299,12 +4411,17 @@ window.toggleTheme = toggleTheme;
 (function init() {
   const s = loadSettings();
   applySettingsToForm(s);
-  ['exportModeSelect', 'exportNewOnlyToggle', 'storyContextToggle', 'ttsToggle', 'syncLexiconAnkiToggle'].forEach(elId => {
+  ['exportModeSelect', 'exportNewOnlyToggle', 'storyContextToggle', 'ttsToggle', 'syncLexiconAnkiToggle', 'exportDeckReadingChk', 'exportDeckListeningChk', 'exportDeckSpeakingChk', 'exportDeckLegacyChk'].forEach(elId => {
     const el = document.getElementById(elId);
     if (el) el.addEventListener('change', saveExportOptions);
   });
   const deckIn = document.getElementById('deckNameInput');
   if (deckIn) {
+    let deckTimer = null;
+    deckIn.addEventListener('input', () => {
+      clearTimeout(deckTimer);
+      deckTimer = setTimeout(saveExportOptions, 250);
+    });
     deckIn.addEventListener('change', saveExportOptions);
     deckIn.addEventListener('blur', saveExportOptions);
   }
@@ -3319,7 +4436,9 @@ window.toggleTheme = toggleTheme;
       if (det.open !== getMinePrefs().advOpen) saveMinePref('advOpen', det.open);
     });
   }
+  if (typeof bindQuickMineBatchOnce === 'function') bindQuickMineBatchOnce();
   addSentenceSlot('');
+  syncExportRevertBar();
   refreshUI();
   updateQuickMineDismissLabel();
 })();
@@ -3328,6 +4447,7 @@ window.toggleTheme = toggleTheme;
 <script defer src="ocr-helper.js"></script>
 <script src="dm-media.js"></script>
 <script src="v2-store.js"></script>
+<script src="dm-batch.js"></script>
 <script src="v2-words.js"></script>
 <script src="v2-shell.js"></script>
 <script src="shot-editor.js"></script>

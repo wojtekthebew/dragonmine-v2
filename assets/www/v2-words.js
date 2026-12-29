@@ -386,7 +386,7 @@
     if (!list.length) {
       box.innerHTML =
         '<div class="words-empty">' +
-          '<p class="mini">' + (all.length ? 'No matching words. Try another Hanzi, Pinyin, or meaning.' : 'Words appear automatically from your mined cloze targets.') + '</p>' +
+          '<p class="mini">' + (all.length ? 'No matching words. Try another Hanzi, Pinyin, or meaning.' : 'Words appear automatically from your mined targets.') + '</p>' +
         '</div>';
       return;
     }
@@ -845,7 +845,7 @@
   }
 
   function buildMetaLineHtml(w) {
-    var parts = ['Clozed ' + w.encounterCount + '×'];
+    var parts = ['Seen ' + w.encounterCount + '×'];
     if (w.ambientCount > 0) parts.push('Ambient ' + w.ambientCount + '×');
     parts.push(w.relatedScenes.length + ' ' + (w.relatedScenes.length === 1 ? 'scene' : 'scenes'));
     if (w.charCoverage && w.charCoverage.total > 0) {
