@@ -6,53 +6,27 @@ Prioritized build order and explicit non-goals, governed by [PRINCIPLES.md](PRIN
 
 ## Shipped Baseline (`main`)
 
-- Five-section navigation (`Home`, `Scenes`, `Words`, `Sentences`, `Collections`) with floating Quick Mine and preserved per-tab state.
-- Xuan Archival Paper (Light default) / Dark Ink editorial theme, bundled offline fonts, monochrome SVG icons (`assets/www/dm-icons.js`), zero UI emojis.
-- Offline Tesseract `chi_sim` WASM OCR (`Subtitle | Full`), Shot Editor (`crop`, `cover`, `blur`, `draw`, `Btm strip`), multi-screenshot Carousel + Notepad, draft auto-recovery, and `dm-media.js` content-addressed media store (`media:<sha256>`).
-- Shared schema v4 store (`assets/www/v2-store.js`), Character Breakdown Strip & Character Studio, segmented ambient encounters, O(N) duplicate triage, and reversible merge/unmerge (with optional scene cloze rewrites and conflict detection).
-- Native Pleco round-trip (`plecoapi://` + `Paste Gloss`), Android `ACTION_PROCESS_TEXT` (*"Mine in DragonMine"*), `0.75× / 1×` TTS playback, Quick Mine chip familiarity badges with 1-tap gloss autofill, Export Preflight cloze validation, and post-export *"Revert to New"* undo bar.
-- Single-deck Cloze and Dynamic `.apkg` export (`DECK_ID = 1734620001001L`).
+- Five-section navigation (`Home`, `Scenes`, `Words`, `Sentences`, `Collections`) with floating Quick Mine (4-way `Scene | Pack | Batch | Read` mode bar; no 6th bottom tab) and preserved per-tab state.
+- Xuan Archival Paper (Light default) / Dark Ink editorial theme, bundled offline fonts, monochrome SVG icons (`assets/www/dm-icons.js`), zero UI emojis, paired `:root[data-theme="dark"]` fallback for WebView `< 105`.
+- Offline Tesseract `chi_sim` WASM OCR (`Subtitle | Full`, 45s timeout + mid-`recognize` deadlock recovery), Shot Editor (`crop`, `cover`, `blur`, `draw`, `Btm strip`), multi-screenshot Carousel + Notepad, draft auto-recovery (quota-preserving + corrupt-JSON backup), and `dm-media.js` content-addressed media store (`media:<sha256>`, retaining corrupt-backup refs during GC).
+- Shared **schema v5** store (`assets/www/v2-store.js` with `readerPrefs`), Character Breakdown Strip & Character Studio, segmented ambient encounters (`len = 6` + `hasOwn`), O(N) duplicate triage, and reversible merge/unmerge (multi-line rollback safe + optional scene cloze rewrites and conflict detection).
+- Native Pleco round-trip (`plecoapi://` + `Paste Gloss` with async race guard), Android `ACTION_PROCESS_TEXT` (*"Mine in DragonMine"*), `0.75× / 1×` TTS playback, Quick Mine chip familiarity badges with 1-tap gloss autofill, Export Preflight cloze validation, and durable reload-safe post-export *"Revert to New"* undo bar.
+- **Milestone A (Shipped) — Evildea 3-Deck Export Engine + Batch Paste:**
+  - Legacy single-deck Cloze/Dynamic `.apkg` export (`DECK_ID = 1734620001001L`, `MODEL_CLOZE_ID`, `MODEL_DYN_ID`, `"com.nara.dragonmine/"` GUIDs, shared `dconf "1"`) preserved intact.
+  - Dedicated Evildea decks (`1. Chinese Reading` `1734620001002L`, `2. Chinese Listening` `1734620001003L`, `3. Chinese Speaking` `1734620001004L`), zero-`<script>` note models (`1734620002002L..1734620002004L`), dedicated `dconf` IDs (`1734620004002L..1734620004004L`), namespaced `/reading/`, `/listening/`, `/speaking/` GUIDs, fail-closed `isAllowedSpeakingSource` allowlist (rejects non-string, `'ai'`, `'synthetic'`, `'llm'`, ZWSP/full-width variants), balanced `stripClozeMarkup`, `includeTts: false` clearing Speaking `TTS`, and lazy media loading.
+  - LLM-resilient `assets/www/dm-batch.js` (`DMBatch`), 12-line cap (`MAX_SCENE_LINES = 12`), Reading Pack (`Pack`) + Batch Paste (`Batch`), `"Already studied — mark Ready"`, provenance preservation across Scene Detail edits (card `AI -> Native` never strips sentence-level `'ai'` tags), and `exportedDecks` tracking.
+- **Milestone B Phase 1 (Shipped) — Offline `i+1` Transcript & `.srt` Reader:**
+  - Pure offline frequency/segmentation baseline (`assets/www/dm-freq.js`, `DMFreq`: BMP-only `hsk1` 305, `hsk2` 747, `hsk3` 1,676, `SEG_PATCH` `getSegSet()` 1,728) healing `pinyin_dict.js`'s alphabetical truncation at `夜`.
+  - Pure parser & incremental `i+1` engine (`assets/www/dm-reader.js`, `DMReader`): `.srt`, `.vtt` (`WEBVTT`/`NOTE`/`STYLE`/tags), YouTube timestamps (`endMs = nextStartMs`), and `'article'` mode; surrogate-safe 250k/2,000-cue caps; HTML kept inert plain text; CP4 non-vocab token filter (`2026年`, `50块`, `三点半`, `第2集`, `哈利·波特`); CP3 already-mined suppression; `Int32Array` posting-list session (`<10ms` incremental `markTokenKnown`, zero `localStorage` reads); fail-closed `buildMinePayload`.
+  - Bookplate Reader UI inside Quick Mine (`#mineReaderPane`, `#readerTokenSheet` bottom sheet on phone / sticky `340px` split-pane on tablet & `800x360` landscape, `i+2+` collapsed by default, two-tier `readerPrefs.knownWords` / `ignoredTokens` isolation with `wordMeta` demotion override, Undo bar, `dragonmine_reader_session_v1` ephemeral persistence without setting `fabQuickMine.has-draft`, `MainActivity.resolveFileChooserIntentSpec` transcript picker, `MIGRATION_ERROR_SENTINEL`).
 
 ---
 
-## Milestone A — Evildea 3-Deck Export Engine + Batch Paste *(Next)*
+## Milestone B Phase 2 — Reader Ergonomics & Share Polish *(Next)*
 
-Unlocks clean skill separation (`1. Chinese Reading`, `2. Chinese Listening`, `3. Chinese Speaking`) without colliding with legacy exports.
-
-### 1. Multi-Deck Engine (`src/com/nara/dragonmine/v2/ApkgBuilder.java`)
-- **Backward compatibility:** Leave legacy `DECK_ID` (`1734620001001L`), `MODEL_CLOZE_ID` (`1734620002001L`), `MODEL_DYN_ID` (`1734620003001L`), shared `dconf "1"`, and `"com.nara.dragonmine/"` GUIDs completely untouched.
-- **Deterministic IDs, `dconf` & GUIDs:** Add dedicated deterministic Deck IDs, dedicated `dconf` groups (do not mutate shared `"1"`), and namespaced per-deck GUIDs (`/reading/`, `/listening/`, `/speaking/`) so one mined sentence can emit cards to multiple decks without colliding on import in AnkiDroid.
-- **3 bare-bones, zero-JS Note Models:**
-  - **`1. Chinese Reading`** *(Basic)*: Multi-sentence Chinese-only Front (up to 10–12 `<br>`-separated lines; zero pinyin, zero English); English `Meaning` Back; `perDay: 12`.
-  - **`2. Chinese Listening`** *(Basic)*: `Sentence` as non-empty `flds[0]` Sort Field; audio-only `{{tts zh_CN:Sentence}}` Front (zero Chinese text, zero images, zero hints); target-language Chinese `{{Sentence}}` **only** Back (strictly no pinyin, no English, no HMM/Pleco clutter); `autoplay: true`, `replayq: false` for fast ~4-second reps.
-  - **`3. Chinese Speaking`** *(Native Cloze)*: Real native sentences only; `{{cloze:Text}}` preserving `{{c1::word::hint}}` + optional masked `Image` on Front (zero Front audio); completed sentence + optional clean `BackImage` + sentence-only `{{tts zh_CN:TTS}}` on Back; `autoplay: true`, `replayq: true` for shadowing.
-
-### 2. Store, Provenance & Staging (`v2-store.js`, `v2-words.js`, `index.html`)
-- Track per-deck export state (`exportedDecks: { reading, listening, speaking }`) while keeping legacy `exported` intact.
-- Add optional additive fields: `sourceType` (`'native' | 'ai'`), `targetWord`, and `studied` (boolean). Block or warn when `'ai'`-tagged lines target `3. Chinese Speaking`.
-- Index Reading packs' explicit `targetWord` inside `getWordsIndex()` even when no `{{c1::...}}` cloze exists.
-
-### 3. Quick Mine Batch Paste (`index.html`, `shot-editor.js`)
-- Lift the 4-line cap across Quick Mine / OCR / Share / Shot Editor to **10–12 lines** and allow Reading/Listening entries to save without mandatory clozes or screenshots.
-- **Reading Pack mode:** Input `Target Word`, English `Meaning`, and ~6–12 lines to emit **1 Reading card + optional N Listening cards** in one shot.
-- **Speaking / Listening Batch mode:** Paste `Chinese sentence | target word | English hint` rows to emit **Speaking** (if `sourceType === 'native'`) and/or **Listening** cards.
-- **LLM-resilient parser:** Auto-strip leading numbering/bullets (`1. `, `1) `, `- `, `• `) and markdown bolding (`**...**`), accept both ASCII `|` and full-width `｜`, ignore blank lines, show a live summary preview before saving, and include an `"Already studied — mark Ready"` toggle.
-
-*Audio scope for Milestone A: AnkiDroid `{{tts zh_CN:...}}`. Native `.mp3` / `[sound:...]` packing lands in Milestone C.*
-
----
-
-## Milestone B — Offline `i+1` Transcript & `.srt` Reader *(Inside Quick Mine)*
-
-Operationalizes Principle #3 (Strict `i+1` Discipline) 100% offline without adding a 6th navigation tab.
-
-- **Lives inside Quick Mine:** A *Paste Text / Transcript* mode (no new bottom nav destination).
-- **Transcript & subtitle parsing:** Accepts pasted articles, YouTube transcripts, `.srt`, and `.vtt` files; strips timestamps cleanly and records provenance (`native` vs `ai`).
-- **Live offline `i+1` scanner:** Reuses existing Chinese segmentation + `getWordsIndex()` to highlight tokens quietly in Xuan/Celadon ink and bucket sentences by exact unknown count (`i+0`, **`i+1` sweet spot**, and `i+2+` collapsed/dimmed by default).
-- **Cold-start usability:**
-  - 1-tap **"Mark Known"** directly inside the reader (recalculates `i+1` live across the entire transcript).
-  - Optional offline frequency/HSK baseline toggle stored in `dragonmine_meta_v2` so new learners aren't flooded with false `i+5` labels on Day 1.
-- **Offline lookup & 1-tap mining:** Tap any unknown word for local DragonMine gloss + `字` breakdown + 1-tap Pleco round-trip / `Paste Gloss`. Tap `+ Mine` to pre-cloze the single unknown word and save directly into Scenes (`Local only` for dissection, or queued for Milestone A 3-Deck export).
+- **`EXTRA_STREAM` file sharing:** Handle `content://` UTF-8 `.srt`/`.vtt`/`.txt` URIs in `MainActivity.handleIntent()`.
+- **Shared `segmentChinese` opt-in:** Optionally feed `DMFreq.hasSegWord` into Quick Mine / `v2-store.js` segmentation to unify post-`夜` word boundaries across Scene slots and Reader.
+- **Boundary editing & batch queue:** In-sheet `← Extend / Split →` token boundary overrides saved to `wordMeta`, multi-select `i+1` queue handoff into `Pack`/`Batch`, in-transcript search & jump-to-next-`i+1`, and `ignoredTokens` count/reset UI in Settings.
 
 ---
 

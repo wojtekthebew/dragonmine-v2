@@ -15,7 +15,7 @@ const AAPT2 = path.join(SDK, 'build-tools', '35.0.0', 'aapt2');
 const D8 = path.join(SDK, 'cmdline-tools', 'latest', 'bin', 'd8');
 const ANDROID_JAR = path.join(SDK, 'platforms', 'android-34', 'android.jar');
 
-const JS_FILES = ['dm-icons.js', 'dm-media.js', 'dm-batch.js', 'v2-store.js', 'v2-words.js', 'v2-shell.js', 'shot-editor.js', 'ocr-helper.js', 'pinyin_dict.js'];
+const JS_FILES = ['dm-icons.js', 'dm-media.js', 'dm-batch.js', 'dm-freq.js', 'dm-reader.js', 'v2-store.js', 'v2-words.js', 'v2-shell.js', 'shot-editor.js', 'ocr-helper.js', 'pinyin_dict.js'];
 const JAVA_FILES = [
   'ApkgBuilder.java',
   'ApkgFileProvider.java',
@@ -105,6 +105,7 @@ test('Full Android build (aapt2 + javac + d8) succeeds cleanly', () => {
       'link',
       '-o', linkedApk,
       '-I', ANDROID_JAR,
+      '-A', path.join(ROOT, 'assets'),
       '--manifest', path.join(ROOT, 'AndroidManifest.xml'),
       '--java', genDir,
       flatZip,
@@ -142,16 +143,25 @@ test('Full Android build (aapt2 + javac + d8) succeeds cleanly', () => {
 
 test('Hygiene: no keystores, APKs, zips, or PNG screenshots inside repo (outside res/)', () => {
   const forbidden = /\.(jks|keystore|p12|pem|apk|aab|idsig|zip)$/i;
+  const imageRe = /\.(png|jpe?g|webp)$/i;
   const found = [];
+  const strayImages = [];
   (function walk(dir) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === '.git') continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (forbidden.test(entry.name)) found.push(path.relative(ROOT, full));
+      else {
+        const rel = path.relative(ROOT, full).replace(/\\/g, '/');
+        if (forbidden.test(entry.name)) found.push(rel);
+        if (imageRe.test(entry.name) && !rel.startsWith('res/') && rel !== 'assets/www/dragon_bg.jpg') {
+          strayImages.push(rel);
+        }
+      }
     }
   })(ROOT);
   assert.strictEqual(found.length, 0, 'forbidden artifacts found in repo: ' + found.join(', '));
+  assert.strictEqual(strayImages.length, 0, 'stray image files found in repo: ' + strayImages.join(', '));
 });
 
 test('AndroidManifest.xml, MainActivity, ApkgFileProvider, and ApkgBuilder invariants', () => {
@@ -239,7 +249,7 @@ test('index.html asset refs exist, no speakLine/blurBox bugs, static HTML IDs un
 });
 
 test('UI files contain zero cartoon emoji slop', () => {
-  const uiFiles = ['index.html', 'dm-theme.css', 'dm-icons.js', 'dm-media.js', 'dm-batch.js', 'v2-shell.js', 'v2-words.js', 'shot-editor.js'];
+  const uiFiles = ['index.html', 'dm-theme.css', 'dm-icons.js', 'dm-media.js', 'dm-batch.js', 'dm-freq.js', 'dm-reader.js', 'v2-shell.js', 'v2-words.js', 'shot-editor.js'];
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]|&#x1F[0-9A-Fa-f]+;/gu;
   const hits = [];
   for (const f of uiFiles) {
@@ -321,7 +331,7 @@ test('v2-store.js unit tests: migration v3, Pinyin search, duplicates, merge/unm
   const DM2 = sandbox.DM2;
 
   const migrated = DM2.migrateToV2();
-  assert.strictEqual(migrated.schemaVersion, 4, 'schemaVersion should upgrade from 2 to 4');
+  assert.strictEqual(migrated.schemaVersion, 5, 'schemaVersion should upgrade from 2 to 5');
   assert.strictEqual(typeof migrated.wordMeta, 'object');
   assert(Array.isArray(migrated.collections));
 
@@ -389,6 +399,7 @@ test('index.html parseBackupPayload validates v1 and v2 (including localOnly un-
   const m2 = html.match(/function cleanCardMarkup[\s\S]*?function importBackupJson/);
   assert(m && m2, 'could not locate backup validator functions in index.html');
   const sandbox = { escHtml: s => String(s || '') };
+  sandbox.window = sandbox;
   vm.runInNewContext(
     m[0].replace(/function freshId$/, '') + '\n' +
     m2[0].replace(/function importBackupJson$/, ''),
@@ -610,7 +621,7 @@ test('v2-store.js Collections CRUD & restoreMineDraft (media: refs + default con
   sandbox.window = sandbox;
   vm.runInNewContext(storeSrc, sandbox, { filename: 'v2-store.js' });
   const DM2 = sandbox.DM2;
-  assert.strictEqual(DM2.SCHEMA_VERSION, 4, 'SCHEMA_VERSION must be 4');
+  assert.strictEqual(DM2.SCHEMA_VERSION, 5, 'SCHEMA_VERSION must be 5');
 
   const c1 = DM2.createCollection('Chapter One');
   const c2 = DM2.createCollection('Chapter Two');
@@ -1361,6 +1372,7 @@ test('M2-i4 regressions: unified media scheme guard, strict base64, gc/migrate h
   const m2 = html.match(/function cleanCardMarkup[\s\S]*?function importBackupJson/);
   assert(m && m2, 'parseBackupPayload extraction boundaries must stay intact');
   const parseSb = { escHtml: s => String(s || '') };
+  parseSb.window = parseSb;
   vm.runInNewContext(
     m[0].replace(/function freshId$/, '') + '\n' +
     m2[0].replace(/function importBackupJson$/, ''),
@@ -2892,6 +2904,8 @@ test('M2-i8 regressions: addSentenceSlot/onNativeLaunch sharedText queue & flush
     // (b) Card-edit with QM hidden: sharedText queued, QM NOT popped, close() does NOT flush while QM hidden, openQuickMine() flushes
     const shellOpenSb = {
       global: sb.window,
+      S: () => sb.DM2 || null,
+      toastMsg: m => sb.toast && sb.toast(m),
       document: { getElementById: id => els[id] || null },
       syncBodyLock: () => {}
     };
@@ -3127,6 +3141,8 @@ test('M2-i9 regressions: unqueued async save slot reset, empty-slot reuse, 12-li
     if (opts.useRealOpenQuickMine) {
       const shellOpenSb = {
         global: sb.window,
+        S: () => sb.DM2 || null,
+        toastMsg: m => sb.toast && sb.toast(m),
         document: { getElementById: id => domEls[id] || null },
         syncBodyLock: () => {}
       };
@@ -3937,7 +3953,7 @@ test('M3 P1 #8: updateSlotTextPreservingClozes unit tests & all 3 callers wired'
   const parts = [
     html.match(/function isHanzi\(ch\) \{[\s\S]*?\n\}/),
     html.match(/function isAlnum\(ch\) \{[^\n]+\}/),
-    html.match(/function segmentChinese\(text\) \{[\s\S]*?\n\}/),
+    html.match(/function segmentChinese\(text(?:,\s*userPhrasesOpt)?\) \{[\s\S]*?\n\}/),
     html.match(/function segmentForSlot\(text, charMode\) \{[\s\S]*?\n\}/),
     html.match(/function ensureSlotGroups\(slot\) \{[\s\S]*?\n\}/),
     html.match(/function updateSlotTextPreservingClozes\(slot, newText\) \{[\s\S]*?\n\}/),
@@ -4088,6 +4104,8 @@ test('M3 P1 #9: ocr-helper.js preprocessForOcr, shot-editor clean OCR, updateIma
     URL,
     console,
     Math,
+    setTimeout,
+    clearTimeout,
     Image: MockImage,
     document: {
       createElement(tag) {
@@ -4614,9 +4632,16 @@ test('P1-i1 Native/APKG/Widget/Provider regressions (NAT-1, NAT-2/STR-2, NAT-7..
   const fmReturns = fmNoComments.match(/\breturn\b[^;]*;/g) || [];
   assert.strictEqual(fmReturns.length, 1, 'NAT-1: finishFileMigration must only return on initial !migrationPage guard, got: ' + JSON.stringify(fmReturns));
   assert(/if\s*\(\s*!migrationPage\s*\)\s*return\s*;/.test(fmNoComments), 'NAT-1: initial !migrationPage guard missing');
-  assert(/if\s*\(\s*json\s*==\s*null\s*\|\|\s*json\.length\(\)\s*>\s*MAX_MIGRATION_CHARS\s*\)/.test(fmNoComments), 'NAT-1: must guard null and > MAX_MIGRATION_CHARS');
-  const capBlockMatch = fmNoComments.match(/if\s*\(\s*json\s*==\s*null\s*\|\|\s*json\.length\(\)\s*>\s*MAX_MIGRATION_CHARS\s*\)\s*\{([^}]*)\}/);
-  assert(capBlockMatch && capBlockMatch[1].includes('errorToast') && !capBlockMatch[1].includes('fileMigrated_v116'), 'NAT-1: oversized/null branch must set errorToast and must not set fileMigrated_v116');
+  assert(/if\s*\(\s*json\s*==\s*null\s*\|\|\s*MIGRATION_ERROR_SENTINEL\.equals\(\s*json\s*\)\s*\)/.test(fmNoComments), 'NAT-1: must guard null and MIGRATION_ERROR_SENTINEL');
+  assert(/else\s+if\s*\(\s*json\.length\(\)\s*>\s*MAX_MIGRATION_CHARS\s*\)/.test(fmNoComments), 'NAT-1: must guard > MAX_MIGRATION_CHARS');
+  const sentinelBlockMatch = fmNoComments.match(/if\s*\(\s*json\s*==\s*null\s*\|\|\s*MIGRATION_ERROR_SENTINEL\.equals\(\s*json\s*\)\s*\)\s*\{([^}]*)\}/);
+  assert(sentinelBlockMatch && sentinelBlockMatch[1].includes('errorToast') && !sentinelBlockMatch[1].includes('fileMigrated_v116'), 'NAT-1: null/sentinel branch must set errorToast and must not set fileMigrated_v116');
+  const capBlockMatch = fmNoComments.match(/else\s+if\s*\(\s*json\.length\(\)\s*>\s*MAX_MIGRATION_CHARS\s*\)\s*\{([^}]*)\}/);
+  assert(capBlockMatch && capBlockMatch[1].includes('errorToast') && !capBlockMatch[1].includes('fileMigrated_v116'), 'NAT-1: oversized branch must set errorToast and must not set fileMigrated_v116');
+  assert(fmNoComments.includes('fos.getFD().sync()'), 'NAT-1: must fsync temp migration file before rename');
+  assert(mainJava.includes('MIGRATION_ERROR_SENTINEL = "__DM_MIGRATION_ERROR__"'), 'NAT-1: MainActivity must define MIGRATION_ERROR_SENTINEL');
+  const migHtml = fs.readFileSync(path.join(WWW, 'migrate.html'), 'utf8');
+  assert(migHtml.includes("finishFileMigration('__DM_MIGRATION_ERROR__')") && !/catch\s*\([^)]*\)\s*\{[^}]*finishFileMigration\('\{\}'\)/.test(migHtml), 'NAT-1: migrate.html catch block must send __DM_MIGRATION_ERROR__ instead of {}');
   const catchMatch = fmNoComments.match(/catch\s*\(\s*Exception\s+\w+\s*\)\s*\{([^}]*)\}/);
   assert(catchMatch && catchMatch[1].includes('errorToast') && !catchMatch[1].includes('fileReady = true'), 'NAT-1: write-error catch must set errorToast without marking fileReady');
   assert(/boolean\s+\w+\s*=\s*WidgetState\.prefs\([\s\S]*?\.putBoolean\(\s*"fileMigrated_v116"\s*,\s*true\s*\)[\s\S]*?\.commit\(\s*\)\s*;/.test(fmNoComments), 'NAT-1: fileMigrated_v116 must be persisted via checked .commit()');
@@ -4688,6 +4713,8 @@ test('P1-i1 ocr-helper.js regressions (NAT-3, NAT-4, NAT-5, NAT-6, NAT-22)', asy
     JSON,
     String,
     Array,
+    setTimeout,
+    clearTimeout,
     Image: mockImg,
     document: {
       createElement: () => ({
@@ -4948,8 +4975,8 @@ test('P1-i1 v2-store.js & dm-media.js regressions (STR-4, STR-7..STR-10, STR-13,
     s.setFailKey('dragonmine_draft_v2');
     assert.strictEqual(D.saveMineDraftNow(), false);
     assert.strictEqual(s.timers.size, 0, 'STR-17: timer must be cleared');
-    assert.strictEqual(s.ls.getItem('dragonmine_draft_v2'), null, 'STR-17: stale draft removed');
-    assert.strictEqual(D.lastDraftError, 'quota_cleared');
+    assert.strictEqual(s.ls.getItem('dragonmine_draft_v2'), JSON.stringify({ meaning: 'OLD' }), 'STR-17: prior valid draft must be preserved on quota error');
+    assert.strictEqual(D.lastDraftError, 'quota_preserved');
     s.setFailKey(null);
 
     s.mem.set('dragonmine_meta_v2', '{corrupt');
@@ -5141,6 +5168,7 @@ test('P1-i1 UI/Cloze/Backup/Carousel/Shot Editor regressions (STR-3..STR-6, STR-
   const p2 = html.match(/function cleanCardMarkup[\s\S]*?function importBackupJson/);
   assert(p1 && p2, 'backup validator extractors missing');
   const pSb = { escHtml: s => String(s || '') };
+  pSb.window = pSb;
   vm.runInNewContext(p1[0].replace(/function freshId$/, '') + '\n' + p2[0].replace(/function importBackupJson$/, ''), pSb);
   for (const badId of ['__proto__', 'constructor', 'prototype']) {
     assert.throws(() => pSb.parseBackupPayload({ version: 1, cards: [{ id: badId, createdAt: 1, sentences: [{ id: 's1', plain: '你好', ankiCloze: '{{c1::你好}}' }] }] }), `STR-4: must reject ${badId}`);
@@ -5180,7 +5208,7 @@ test('P1-i1 UI/Cloze/Backup/Carousel/Shot Editor regressions (STR-3..STR-6, STR-
     const sMatch = html.match(/function sanitizeSettings\(raw\) \{[\s\S]*?\n\}/);
     const mpMatch = html.match(/const DEFAULT_MINE_PREFS = \{[\s\S]*?\n\};\nfunction sanitizeMinePrefs\(raw\) \{[\s\S]*?\n\}/);
     const msMatch = html.match(/function mergeStatsSafe\(incoming, current, fallbackDate\) \{[\s\S]*?\n\}/);
-    const lcMatch = html.match(/let _corruptCardsWarned = false;\nfunction loadCards\(\) \{[\s\S]*?\n\}/);
+    const lcMatch = html.match(/let _corruptCardsWarned = false;(?:\nlet _cardsCorrupt = false;)?(?:\nlet _localCardsRev = 0;)?\nfunction loadCards\(\) \{[\s\S]*?\n\}/);
     assert(sMatch && mpMatch && msMatch && lcMatch, 'missing settings/stats/loadCards extractors');
     const mem = new Map();
     const toasts = [];
@@ -5898,7 +5926,7 @@ test('P1-i2 regressions: UI-4/NAT-16, UI-7, STR-14, UI-2/UI-3, STR-6/STR-8/STR-1
     };
     vm.runInNewContext(html.slice(ceStart, ceEnd), ceSb, { filename: 'index-clear-exp.js' });
     ceSb.clearExportedCards();
-    eq(pruneCalls, [{ scIds: ['kept_c'], sIds: ['kept_s1'] }], 'STR-8: clearExportedCards must pass validSceneIds and validSentenceIds');
+    eq(pruneCalls, [{ scIds: ['kept_c'], sIds: ['kept_c:kept_s1'] }], 'STR-8: clearExportedCards must pass validSceneIds and composite validSentenceIds');
 
     // 6c. deleteSdSentence / pruneDeletedSentenceFromCollections (v2-shell.js) & deleteCardLine (index.html) guard it.sceneId
     const pdsStart = shell.indexOf('function pruneDeletedSentenceFromCollections(');
@@ -6264,9 +6292,9 @@ test('Phase 1 v2-store.js: v3->v4 migration, memo cache, charMeta drift, ambient
   vm.runInNewContext(storeSrc, sandbox, { filename: 'v2-store.js' });
   const DM2 = sandbox.DM2;
 
-  // 1. v3 -> v4 migration seeds lastExportedAt on exported scene without losing v3 fields
+  // 1. v3 -> v5 migration seeds lastExportedAt on exported scene and initializes readerPrefs without losing prior fields
   const mig = DM2.migrateToV2();
-  assert.strictEqual(mig.schemaVersion, 4);
+  assert.strictEqual(mig.schemaVersion, 5);
   assert.strictEqual(mig.sceneMeta.sc_exp.lastExportedAt, nowBase + 10);
   assert.strictEqual(mig.wordMeta['着急'].notes, 'keep note');
   assert(mig.charMeta && typeof mig.charMeta === 'object');
@@ -6376,7 +6404,7 @@ test('Phase 1 v2-store.js: v3->v4 migration, memo cache, charMeta drift, ambient
   assert.strictEqual(JSON.parse(ls.getItem('dragonmine_cards_v1')).find(c => c.id === 'sc_exp').exported, false);
 
   const exportedMeta = DM2.exportMeta();
-  assert.strictEqual(exportedMeta.schemaVersion, 4);
+  assert.strictEqual(exportedMeta.schemaVersion, 5);
   assert.strictEqual(exportedMeta.charMeta['着'].keyword, 'catch/feel');
   ls.removeItem('dragonmine_meta_v2');
   DM2.notifyCardsChanged();
@@ -6883,7 +6911,8 @@ test('Milestone A: ApkgBuilder.java Evildea 3-deck static invariants', () => {
   const spIdx = apkgJava.indexOf('private static void emitSpeakingCard(');
   const spEnd = apkgJava.indexOf('private static void ', spIdx + 10);
   const spRegion = apkgJava.slice(spIdx, spEnd > spIdx ? spEnd : undefined);
-  assert(spRegion.includes('"ai".equalsIgnoreCase') && spRegion.includes('sourceType'), 'emitSpeakingCard must enforce AI guard');
+  assert(spRegion.includes('isAllowedSpeakingSource(rawCardSource)') && spRegion.includes('isAllowedSpeakingSource(rawSentSource)'), 'emitSpeakingCard must enforce fail-closed isAllowedSpeakingSource allowlist');
+  assert(apkgJava.includes('static boolean isAllowedSpeakingSource(Object raw)') && apkgJava.includes('"native".equals(norm)'), 'isAllowedSpeakingSource must only allow empty or native string');
 });
 
 test('Milestone A fix wave 2: P1-A..P1-F & P2 hardening regressions', () => {
@@ -7034,7 +7063,7 @@ test('Milestone A fix wave 2: P1-A..P1-F & P2 hardening regressions', () => {
     const colonHint = DMBatch.buildSpeakingCloze('他说a:吧', 'a:', ':hint');
     assert.strictEqual(colonHint.ok, true);
     assert(!colonHint.ankiCloze.includes(':::'), 'P2-Batch: must not emit :::hint');
-    assert.strictEqual(colonHint.ankiCloze, '他说{{c1::a::hint}}吧');
+    assert.strictEqual(colonHint.ankiCloze, '他说{{c1::a::hint}}:吧');
   }
 
   // P1-B, P1-D, P1-E, P1-F, P2-Preflight, P2-UX on extracted real index.html + DM2 functions
@@ -7242,10 +7271,10 @@ test('Milestone A fix wave 2: P1-A..P1-F & P2 hardening regressions', () => {
     assert(pfBox.innerHTML.indexOf('[BLOCK]') !== -1 && pfBox.innerHTML.indexOf('[BLOCK]') < pfBox.innerHTML.indexOf('[WARN]'), 'P2-Preflight: [BLOCK] must render before [WARN]');
     assert(pfBox.innerHTML.includes('data-preflight-fix="bad_sp"'), 'P2-Preflight: Fix button must stay intact');
 
-    // P2-UX: updateQuickMineDismissLabel shows Save Draft ONLY when hasMineDraft() is true
+    // P2-UX: updateQuickMineDismissLabel shows Save Draft when Scene OR Reading/Batch draft is dirty (bug-3 #2)
     hasSceneDraft = false;
     idxSb.updateQuickMineDismissLabel();
-    assert.strictEqual(dismissLbl.textContent, 'Close', 'P2-UX: in-memory Reading/Batch dirty state must read Close');
+    assert.strictEqual(dismissLbl.textContent, 'Save Draft', 'P2-UX: dirty Reading/Batch draft must read Save Draft now that it persists');
     hasSceneDraft = true;
     idxSb.updateQuickMineDismissLabel();
     assert.strictEqual(dismissLbl.textContent, 'Save Draft', 'P2-UX: persisted Scene draft must read Save Draft');
@@ -7340,12 +7369,20 @@ test('Milestone A fix wave 2: P1-A..P1-F & P2 hardening regressions', () => {
     assert(smToasts.some(t => /Speaking/i.test(t)), 'P2-Shell: must block Speaking when sentence has AI override');
     assert.deepStrictEqual(smCards[0].targetDecks, ['reading'], 'P2-Shell: card targetDecks must stay unchanged');
 
-    // Now test AI -> Native flip deletes padded uppercase ' AI ' sentence override
+    // Flipping AI -> Native with Speaking checked stays blocked when a sentence has AI tag
     smCards[0].sourceType = 'ai';
     smToasts.length = 0;
     smSb.saveSceneMetaDetail('sc_sent_ai');
+    assert(smToasts.some(t => /AI-tagged line/i.test(t)), 'P2-Shell: must block Speaking even when flipping card AI->Native if sentence is AI');
+    assert.strictEqual(smCards[0].sourceType, 'ai', 'P2-Shell: blocked flip must leave card sourceType unchanged');
+    assert.strictEqual(smCards[0].sentences[0].sourceType, ' AI ', 'P2-Shell: must preserve sentence-level AI tag');
+
+    // Flipping AI -> Native with Speaking unchecked flips card ONLY and preserves sentence AI tag
+    smEls.sdDeckSpeakingChk.checked = false;
+    smToasts.length = 0;
+    smSb.saveSceneMetaDetail('sc_sent_ai');
     assert.strictEqual(smCards[0].sourceType, 'native');
-    assert.strictEqual(smCards[0].sentences[0].sourceType, undefined, 'P2-Shell: flipping AI->Native must delete /\\s*ai\\s*/i sentence override');
+    assert.strictEqual(smCards[0].sentences[0].sourceType, ' AI ', 'P2-Shell: flipping AI->Native must keep sentence-level AI tag intact');
 
     // P2-UX: v2Refresh() calls syncExportDeckCounts()
     const vrMatch = shellSrc.match(/global\.v2Refresh = function\(\) \{[\s\S]*?\n  \};/);
@@ -7364,11 +7401,1096 @@ test('Milestone A fix wave 2: P1-A..P1-F & P2 hardening regressions', () => {
     assert.strictEqual(syncCalled, 1, 'P2-UX: v2Refresh() must call syncExportDeckCounts()');
   }
 
-  // P2-Java: static contract check for new ApkgBuilder.java hardening helpers
+  // P2-Java: static contract check for ApkgBuilder.java hardening helpers
   assert(apkgJava.includes('stripUnicodeWs(') && apkgJava.includes('\\u3000'), 'P2-Java: stripUnicodeWs must handle Unicode whitespace');
-  assert(apkgJava.includes('!(rawCardSource instanceof String)') && apkgJava.includes('!(rawSentSource instanceof String)'), 'P2-Java: emitSpeakingCard must fail closed on non-string sourceType');
+  assert(apkgJava.includes('if (!(raw instanceof String)) return false;') && apkgJava.includes('isAllowedSpeakingSource(rawCardSource)') && apkgJava.includes('isAllowedSpeakingSource(rawSentSource)'), 'P2-Java: emitSpeakingCard must fail closed on non-string/non-native sourceType via isAllowedSpeakingSource');
   assert(apkgJava.includes('return new LinkedHashSet<>();'), 'P2-Java: parseCardTargetDecks must fail closed on non-array targetDecks');
   assert(apkgJava.includes('.replace("\\r\\n", "\\n")') && apkgJava.includes('.replace("\\r", "\\n")'), 'P2-Java: escHtml must normalize CRLF/CR');
+});
+
+test('Milestone B / Pre-MVP: Real SQLite .apkg runtime test (ApkgBuilder.java with /tmp shims)', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dm2_apkg_rt_'));
+  try {
+    const shimsDir = path.join(tmpDir, 'shims');
+    const outDir = path.join(tmpDir, 'classes');
+    const workCtx = path.join(tmpDir, 'ctx');
+    const writeFile = (rel, body) => {
+      const full = path.join(shimsDir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, body, 'utf8');
+    };
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.mkdirSync(path.join(workCtx, 'files', 'exports'), { recursive: true });
+    fs.mkdirSync(path.join(workCtx, 'files', 'media'), { recursive: true });
+    fs.mkdirSync(path.join(workCtx, 'cache'), { recursive: true });
+
+    // Minimal python sqlite3 executor called once per SQLiteDatabase.close()
+    const pyExec = path.join(tmpDir, 'exec_sql.py');
+    fs.writeFileSync(pyExec, [
+      'import json, sqlite3, sys',
+      'db_path, log_path = sys.argv[1], sys.argv[2]',
+      'conn = sqlite3.connect(db_path)',
+      'cur = conn.cursor()',
+      'with open(log_path, "r", encoding="utf-8") as f:',
+      '    for line in f:',
+      '        item = json.loads(line)',
+      '        if item["args"] is None:',
+      '            cur.execute(item["sql"])',
+      '        else:',
+      '            cur.execute(item["sql"], item["args"])',
+      'conn.commit()',
+      'conn.close()',
+    ].join('\n'), 'utf8');
+
+    // Write minimal android.* and org.json.* shims
+    writeFile('android/content/Context.java', `
+package android.content;
+import java.io.File;
+public class Context {
+    private final File filesDir;
+    private final File cacheDir;
+    public Context(File filesDir, File cacheDir) {
+        this.filesDir = filesDir;
+        this.cacheDir = cacheDir;
+    }
+    public File getFilesDir() { return filesDir; }
+    public File getCacheDir() { return cacheDir; }
+}
+`);
+    writeFile('android/database/sqlite/SQLiteDatabase.java', `
+package android.database.sqlite;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+public class SQLiteDatabase {
+    public static final String PY_EXEC = ${JSON.stringify(pyExec)};
+    private final File dbFile;
+    private final List<String> stmts = new ArrayList<>();
+    private boolean open = true;
+    private SQLiteDatabase(File f) { this.dbFile = f; }
+    public static SQLiteDatabase openOrCreateDatabase(File f, Object factory) {
+        if (f.exists()) f.delete();
+        return new SQLiteDatabase(f);
+    }
+    public boolean isOpen() { return open; }
+    public void execSQL(String sql) {
+        if (!open) throw new IllegalStateException("closed");
+        stmts.add("{\\"sql\\":" + q(sql) + ",\\"args\\":null}");
+    }
+    public void execSQL(String sql, Object[] args) {
+        if (!open) throw new IllegalStateException("closed");
+        StringBuilder ab = new StringBuilder("[");
+        for (int i = 0; i < args.length; i++) {
+            if (i > 0) ab.append(',');
+            Object a = args[i];
+            if (a == null) ab.append("null");
+            else if (a instanceof Number || a instanceof Boolean) ab.append(a.toString());
+            else ab.append(q(String.valueOf(a)));
+        }
+        ab.append(']');
+        stmts.add("{\\"sql\\":" + q(sql) + ",\\"args\\":" + ab + "}");
+    }
+    public void close() {
+        if (!open) return;
+        open = false;
+        File logFile = new File(dbFile.getParentFile(), dbFile.getName() + ".sql.jsonl");
+        try {
+            try (BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(logFile), StandardCharsets.UTF_8))) {
+                for (String s : stmts) { bw.write(s); bw.newLine(); }
+            }
+            ProcessBuilder pb = new ProcessBuilder("python3", PY_EXEC, dbFile.getAbsolutePath(), logFile.getAbsolutePath());
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            ByteArrayOutputStream err = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = p.getInputStream().read(buf)) > 0) err.write(buf, 0, n);
+            int code = p.waitFor();
+            logFile.delete();
+            if (code != 0) {
+                throw new RuntimeException("SQLite error (" + code + "): " + new String(err.toByteArray(), StandardCharsets.UTF_8));
+            }
+        } catch (RuntimeException re) {
+            throw re;
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+    private static String q(String s) {
+        StringBuilder sb = new StringBuilder("\\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\\\') sb.append("\\\\\\\\");
+            else if (c == '\\"') sb.append("\\\\\\"");
+            else if (c == '\\b') sb.append("\\\\b");
+            else if (c == '\\f') sb.append("\\\\f");
+            else if (c == '\\n') sb.append("\\\\n");
+            else if (c == '\\r') sb.append("\\\\r");
+            else if (c == '\\t') sb.append("\\\\t");
+            else if (c < 0x20) sb.append(String.format("\\\\u%04x", (int) c));
+            else sb.append(c);
+        }
+        return sb.append('"').toString();
+    }
+}
+`);
+    writeFile('android/graphics/BitmapFactory.java', `
+package android.graphics;
+public class BitmapFactory {
+    public static class Options {
+        public boolean inJustDecodeBounds;
+        public int outWidth;
+        public int outHeight;
+        public String outMimeType;
+    }
+    public static Object decodeByteArray(byte[] data, int offset, int length, Options opts) {
+        if (opts != null && data != null && length >= 8) {
+            if ((data[0] & 0xFF) == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
+                opts.outWidth = 4; opts.outHeight = 4; opts.outMimeType = "image/png";
+            } else if ((data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xD8) {
+                opts.outWidth = 4; opts.outHeight = 4; opts.outMimeType = "image/jpeg";
+            }
+        }
+        return null;
+    }
+}
+`);
+    writeFile('android/util/Base64.java', `
+package android.util;
+public class Base64 {
+    public static final int DEFAULT = 0;
+    public static byte[] decode(String s, int flags) {
+        String cleaned = s.replaceAll("\\\\s+", "");
+        return java.util.Base64.getDecoder().decode(cleaned);
+    }
+}
+`);
+    writeFile('org/json/JSONException.java', `
+package org.json;
+public class JSONException extends RuntimeException {
+    public JSONException(String msg) { super(msg); }
+}
+`);
+    writeFile('org/json/JsonParser.java', `
+package org.json;
+import java.util.*;
+class JsonParser {
+    private final String s;
+    private int i = 0;
+    JsonParser(String s) { this.s = s == null ? "" : s; }
+    private void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
+    Object parseValue() {
+        ws();
+        if (i >= s.length()) throw new JSONException("Unexpected end of JSON");
+        char c = s.charAt(i);
+        if (c == '{') return parseObj();
+        if (c == '[') return parseArr();
+        if (c == '"') return parseStr();
+        if (c == 't' && s.startsWith("true", i)) { i += 4; return Boolean.TRUE; }
+        if (c == 'f' && s.startsWith("false", i)) { i += 5; return Boolean.FALSE; }
+        if (c == 'n' && s.startsWith("null", i)) { i += 4; return JSONObject.NULL; }
+        return parseNum();
+    }
+    JSONObject parseObj() {
+        JSONObject o = new JSONObject();
+        i++; ws();
+        if (i < s.length() && s.charAt(i) == '}') { i++; return o; }
+        while (true) {
+            ws();
+            if (i >= s.length() || s.charAt(i) != '"') throw new JSONException("Expected key string at " + i);
+            String k = parseStr();
+            ws();
+            if (i >= s.length() || s.charAt(i) != ':') throw new JSONException("Expected : at " + i);
+            i++;
+            o.put(k, parseValue());
+            ws();
+            if (i >= s.length()) throw new JSONException("Unterminated object");
+            char c = s.charAt(i++);
+            if (c == '}') return o;
+            if (c != ',') throw new JSONException("Expected , or } at " + (i - 1));
+        }
+    }
+    JSONArray parseArr() {
+        JSONArray a = new JSONArray();
+        i++; ws();
+        if (i < s.length() && s.charAt(i) == ']') { i++; return a; }
+        while (true) {
+            a.put(parseValue());
+            ws();
+            if (i >= s.length()) throw new JSONException("Unterminated array");
+            char c = s.charAt(i++);
+            if (c == ']') return a;
+            if (c != ',') throw new JSONException("Expected , or ] at " + (i - 1));
+        }
+    }
+    String parseStr() {
+        i++;
+        StringBuilder sb = new StringBuilder();
+        while (i < s.length()) {
+            char c = s.charAt(i++);
+            if (c == '"') return sb.toString();
+            if (c == '\\\\') {
+                if (i >= s.length()) throw new JSONException("Bad escape");
+                char e = s.charAt(i++);
+                if (e == '"' || e == '\\\\' || e == '/') sb.append(e);
+                else if (e == 'b') sb.append('\\b');
+                else if (e == 'f') sb.append('\\f');
+                else if (e == 'n') sb.append('\\n');
+                else if (e == 'r') sb.append('\\r');
+                else if (e == 't') sb.append('\\t');
+                else if (e == 'u') {
+                    String hex = s.substring(i, i + 4);
+                    sb.append((char) Integer.parseInt(hex, 16));
+                    i += 4;
+                } else throw new JSONException("Unknown escape: " + e);
+            } else {
+                sb.append(c);
+            }
+        }
+        throw new JSONException("Unterminated string");
+    }
+    Number parseNum() {
+        int start = i;
+        if (s.charAt(i) == '-') i++;
+        while (i < s.length() && Character.isDigit(s.charAt(i))) i++;
+        boolean isFloat = false;
+        if (i < s.length() && s.charAt(i) == '.') { isFloat = true; i++; while (i < s.length() && Character.isDigit(s.charAt(i))) i++; }
+        if (i < s.length() && (s.charAt(i) == 'e' || s.charAt(i) == 'E')) {
+            isFloat = true; i++;
+            if (i < s.length() && (s.charAt(i) == '+' || s.charAt(i) == '-')) i++;
+            while (i < s.length() && Character.isDigit(s.charAt(i))) i++;
+        }
+        String num = s.substring(start, i);
+        if (isFloat) return Double.valueOf(num);
+        long lv = Long.parseLong(num);
+        if (lv >= Integer.MIN_VALUE && lv <= Integer.MAX_VALUE) return Integer.valueOf((int) lv);
+        return Long.valueOf(lv);
+    }
+    static String quote(String s) {
+        StringBuilder sb = new StringBuilder("\\"");
+        for (int k = 0; k < s.length(); k++) {
+            char c = s.charAt(k);
+            if (c == '\\\\') sb.append("\\\\\\\\");
+            else if (c == '\\"') sb.append("\\\\\\"");
+            else if (c == '\\b') sb.append("\\\\b");
+            else if (c == '\\f') sb.append("\\\\f");
+            else if (c == '\\n') sb.append("\\\\n");
+            else if (c == '\\r') sb.append("\\\\r");
+            else if (c == '\\t') sb.append("\\\\t");
+            else if (c < 0x20) sb.append(String.format("\\\\u%04x", (int) c));
+            else sb.append(c);
+        }
+        return sb.append('"').toString();
+    }
+    static String stringify(Object v) {
+        if (v == null || v == JSONObject.NULL) return "null";
+        if (v instanceof Boolean || v instanceof Number) return v.toString();
+        if (v instanceof String) return quote((String) v);
+        if (v instanceof JSONObject) return v.toString();
+        if (v instanceof JSONArray) return v.toString();
+        return quote(String.valueOf(v));
+    }
+}
+`);
+    writeFile('org/json/JSONObject.java', `
+package org.json;
+import java.util.*;
+public class JSONObject {
+    public static final Object NULL = new Object() { public String toString() { return "null"; } };
+    private final LinkedHashMap<String, Object> map = new LinkedHashMap<>();
+    public JSONObject() {}
+    public JSONObject(String json) {
+        Object v = new JsonParser(json).parseValue();
+        if (!(v instanceof JSONObject)) throw new JSONException("Expected object");
+        this.map.putAll(((JSONObject) v).map);
+    }
+    public JSONObject put(String k, Object v) { map.put(k, v == null ? NULL : v); return this; }
+    public JSONObject put(String k, boolean v) { map.put(k, v); return this; }
+    public JSONObject put(String k, int v) { map.put(k, v); return this; }
+    public JSONObject put(String k, long v) { map.put(k, v); return this; }
+    public JSONObject put(String k, double v) { map.put(k, v); return this; }
+    public boolean has(String k) { return map.containsKey(k); }
+    public boolean isNull(String k) { return !map.containsKey(k) || map.get(k) == NULL; }
+    public Object opt(String k) { Object v = map.get(k); return v == null ? null : v; }
+    public Object get(String k) { if (!map.containsKey(k)) throw new JSONException("Missing key: " + k); return map.get(k); }
+    public String getString(String k) { Object v = get(k); if (!(v instanceof String)) throw new JSONException("Not string: " + k); return (String) v; }
+    public String optString(String k) { return optString(k, ""); }
+    public String optString(String k, String def) { Object v = map.get(k); if (v == null || v == NULL) return def; return String.valueOf(v); }
+    public boolean optBoolean(String k) { return optBoolean(k, false); }
+    public boolean optBoolean(String k, boolean def) { Object v = map.get(k); return (v instanceof Boolean) ? (Boolean) v : def; }
+    public JSONArray optJSONArray(String k) { Object v = map.get(k); return (v instanceof JSONArray) ? (JSONArray) v : null; }
+    public JSONArray getJSONArray(String k) { Object v = get(k); if (!(v instanceof JSONArray)) throw new JSONException("Not array: " + k); return (JSONArray) v; }
+    public JSONObject optJSONObject(String k) { Object v = map.get(k); return (v instanceof JSONObject) ? (JSONObject) v : null; }
+    public JSONObject getJSONObject(String k) { Object v = get(k); if (!(v instanceof JSONObject)) throw new JSONException("Not object: " + k); return (JSONObject) v; }
+    public int length() { return map.size(); }
+    public String toString() {
+        StringBuilder sb = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String, Object> e : map.entrySet()) {
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(JsonParser.quote(e.getKey())).append(':').append(JsonParser.stringify(e.getValue()));
+        }
+        return sb.append('}').toString();
+    }
+}
+`);
+    writeFile('org/json/JSONArray.java', `
+package org.json;
+import java.util.*;
+public class JSONArray {
+    private final List<Object> list = new ArrayList<>();
+    public JSONArray() {}
+    public JSONArray(String json) {
+        Object v = new JsonParser(json).parseValue();
+        if (!(v instanceof JSONArray)) throw new JSONException("Expected array");
+        this.list.addAll(((JSONArray) v).list);
+    }
+    public JSONArray put(Object v) { list.add(v == null ? JSONObject.NULL : v); return this; }
+    public JSONArray put(int v) { list.add(v); return this; }
+    public JSONArray put(long v) { list.add(v); return this; }
+    public int length() { return list.size(); }
+    public Object get(int idx) { return list.get(idx); }
+    public Object opt(int idx) { return (idx >= 0 && idx < list.size()) ? list.get(idx) : null; }
+    public boolean isNull(int idx) { return idx < 0 || idx >= list.size() || list.get(idx) == JSONObject.NULL; }
+    public String getString(int idx) { Object v = get(idx); if (!(v instanceof String)) throw new JSONException("Not string at " + idx); return (String) v; }
+    public String optString(int idx, String def) { Object v = opt(idx); return (v == null || v == JSONObject.NULL) ? def : String.valueOf(v); }
+    public JSONObject getJSONObject(int idx) { Object v = get(idx); if (!(v instanceof JSONObject)) throw new JSONException("Not object at " + idx); return (JSONObject) v; }
+    public JSONObject optJSONObject(int idx) { Object v = opt(idx); return (v instanceof JSONObject) ? (JSONObject) v : null; }
+    public String toString() {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(JsonParser.stringify(list.get(i)));
+        }
+        return sb.append(']').toString();
+    }
+}
+`);
+    // Driver in package com.nara.dragonmine.v2 so we can test package-private helpers too
+    writeFile('com/nara/dragonmine/v2/ApkgRuntimeTest.java', `
+package com.nara.dragonmine.v2;
+import android.content.Context;
+import java.io.File;
+import org.json.JSONObject;
+public class ApkgRuntimeTest {
+    private static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+    public static void main(String[] args) throws Exception {
+        File filesDir = new File(args[0]);
+        File cacheDir = new File(args[1]);
+        File outDir = new File(args[2]);
+        Context ctx = new Context(filesDir, cacheDir);
+
+        // 1. Fail-closed Speaking AI allowlist (bug-1 #1)
+        check(ApkgBuilder.isAllowedSpeakingSource(""), "empty should be allowed");
+        check(ApkgBuilder.isAllowedSpeakingSource("native"), "native should be allowed");
+        check(ApkgBuilder.isAllowedSpeakingSource(" Native "), "padded Native should be allowed");
+        check(!ApkgBuilder.isAllowedSpeakingSource("ai"), "ai rejected");
+        check(!ApkgBuilder.isAllowedSpeakingSource("synthetic"), "synthetic rejected");
+        check(!ApkgBuilder.isAllowedSpeakingSource("llm"), "llm rejected");
+        check(!ApkgBuilder.isAllowedSpeakingSource("a\\u200Bi"), "ZWSP ai rejected");
+        check(!ApkgBuilder.isAllowedSpeakingSource("\\uFF41\\uFF49"), "fullwidth ai rejected");
+        check(!ApkgBuilder.isAllowedSpeakingSource(Integer.valueOf(1)), "int rejected");
+        check(!ApkgBuilder.isAllowedSpeakingSource(Boolean.FALSE), "bool rejected");
+        check(!ApkgBuilder.isAllowedSpeakingSource(JSONObject.NULL), "JSONObject.NULL rejected");
+        check(!ApkgBuilder.isAllowedSpeakingSource(null), "null rejected");
+
+        // 2. Balanced stripClozeMarkup (bug-1 #3)
+        check("他说你好。".equals(ApkgBuilder.stripClozeMarkup("他说{{c1::你好::hi {1}}}。")), "hint braces");
+        check("外内。".equals(ApkgBuilder.stripClozeMarkup("{{c1::外{{c2::内}}}}。")), "nested cloze");
+        check("{{c0::a}} {{c01::b}} {{c1000::c}}".equals(ApkgBuilder.stripClozeMarkup("{{c0::a}} {{c01::b}} {{c1000::c}}")), "invalid ordinals untouched");
+        check("好".equals(ApkgBuilder.stripClozeMarkup("{{c999::好}}")), "c999 stripped");
+
+        // 3. Legacy cloze + null fields (bug-1 #2) + lazy media skipping empty cards (bug-1 #6)
+        File fLeg = ApkgBuilder.build(ctx, args[3]);
+        copy(fLeg, new File(outDir, "legacy.apkg"));
+
+        // 4. Legacy duplicate GUID must throw cleanly (bug-1 #5)
+        boolean dupThrew = false;
+        try { ApkgBuilder.build(ctx, args[4]); } catch (IllegalArgumentException e) { dupThrew = true; }
+        check(dupThrew, "duplicate GUID must throw IllegalArgumentException");
+
+        // 5. Evildea 3-deck combined with AI allowlist + includeTts:true
+        File fMulti = ApkgBuilder.build(ctx, args[5]);
+        copy(fMulti, new File(outDir, "multi_tts_on.apkg"));
+
+        // 6. Evildea Speaking includeTts:false (bug-1 #4)
+        File fNoTts = ApkgBuilder.build(ctx, args[6]);
+        copy(fNoTts, new File(outDir, "multi_tts_off.apkg"));
+
+        // 7. Legacy dynamic mode
+        File fDyn = ApkgBuilder.build(ctx, args[7]);
+        copy(fDyn, new File(outDir, "dynamic.apkg"));
+
+        System.out.println("APKG_RT_OK");
+    }
+    private static void copy(File src, File dst) throws Exception {
+        try (java.io.InputStream in = new java.io.FileInputStream(src);
+             java.io.OutputStream out = new java.io.FileOutputStream(dst)) {
+            byte[] b = new byte[8192]; int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+        }
+    }
+}
+`);
+
+    const shimSources = [];
+    (function walk(d) {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.name.endsWith('.java')) shimSources.push(p);
+      }
+    })(shimsDir);
+    execFileSync('javac', ['-encoding', 'UTF-8', '--release', '11', '-d', outDir, path.join(SRC, 'ApkgBuilder.java'), ...shimSources], { stdio: 'pipe' });
+
+    const outApkDir = path.join(tmpDir, 'apkgs');
+    fs.mkdirSync(outApkDir, { recursive: true });
+
+    const legPayload = JSON.stringify({
+      mode: 'separate',
+      contextMode: 'front',
+      includeTts: true,
+      cards: [
+        {
+          id: 'c_null',
+          image: 'media:nonexistent_should_be_skipped_because_no_sentences.png',
+          meaning: null,
+          hmm: null,
+          sentences: []
+        },
+        {
+          id: 'c_leg',
+          image: '',
+          meaning: 'Greeting',
+          hmm: null,
+          sentences: [{ id: 's1', plain: '你好世界', ankiCloze: '{{c1::你好}}世界', pinyin: null, pinyinHtml: null, hint: null }]
+        }
+      ]
+    });
+    const dupPayload = JSON.stringify({
+      mode: 'separate',
+      cards: [
+        { id: 'c_dup', meaning: 'D', sentences: [
+          { id: 's_same', plain: '甲', ankiCloze: '{{c1::甲}}' },
+          { id: 's_same', plain: '乙', ankiCloze: '{{c1::乙}}' }
+        ]}
+      ]
+    });
+    const multiCards = [
+      {
+        id: 'c_rp',
+        sourceType: 'ai',
+        meaning: 'anxious pack',
+        targetDecks: ['reading', 'listening', 'speaking'],
+        sentences: [{ id: 'rs1', plain: '我非常着急。', ankiCloze: '我非常{{c1::着急}}。', hint: 'anxious' }]
+      },
+      {
+        id: 'c_nat',
+        sourceType: 'native',
+        meaning: 'native card',
+        targetDecks: ['reading', 'listening', 'speaking'],
+        sentences: [
+          { id: 'ns1', plain: '他去银行了。', ankiCloze: '他去{{c1::银行}}了。', hint: 'bank', sourceType: 'native' },
+          { id: 'ns2', plain: '合成句子。', ankiCloze: '{{c1::合成}}句子。', sourceType: 'synthetic' },
+          { id: 'ns3', plain: '模型句子。', ankiCloze: '{{c1::模型}}句子。', sourceType: 'llm' },
+          { id: 'ns4', plain: '零宽句子。', ankiCloze: '{{c1::零宽}}句子。', sourceType: 'a\u200Bi' },
+          { id: 'ns5', plain: '全角句子。', ankiCloze: '{{c1::全角}}句子。', sourceType: '\uFF41\uFF49' }
+        ]
+      }
+    ];
+    const multiPayloadOn = JSON.stringify({
+      decks: ['reading', 'listening', 'speaking'],
+      includeTts: true,
+      cards: multiCards
+    });
+    const multiPayloadOff = JSON.stringify({
+      decks: ['reading', 'listening', 'speaking'],
+      includeTts: false,
+      cards: multiCards
+    });
+    const dynPayload = JSON.stringify({
+      mode: 'dynamic',
+      cards: [
+        { id: 'c_dyn', meaning: 'Dyn', sentences: [{ id: 'ds1', plain: '测试动态卡。', ankiCloze: '测试动态卡。' }] }
+      ]
+    });
+
+    const javaOut = execFileSync('java', [
+      '-cp', outDir,
+      'com.nara.dragonmine.v2.ApkgRuntimeTest',
+      path.join(workCtx, 'files'),
+      path.join(workCtx, 'cache'),
+      outApkDir,
+      legPayload, dupPayload, multiPayloadOn, multiPayloadOff, dynPayload
+    ], { encoding: 'utf8' });
+    assert(javaOut.includes('APKG_RT_OK'), 'Java ApkgRuntimeTest did not print APKG_RT_OK: ' + javaOut);
+
+    // Inspect emitted SQLite databases inside each real .apkg zip via Python zipfile + sqlite3
+    const inspectPy = [
+      'import json, sqlite3, sys, tempfile, zipfile, os',
+      'def dump(p):',
+      '    with tempfile.TemporaryDirectory() as td:',
+      '        with zipfile.ZipFile(p, "r") as z:',
+      '            names = sorted(z.namelist())',
+      '            z.extract("collection.anki2", td)',
+      '            media = json.loads(z.read("media").decode("utf-8"))',
+      '        conn = sqlite3.connect(os.path.join(td, "collection.anki2"))',
+      '        col = conn.execute("SELECT models, decks, dconf FROM col").fetchone()',
+      '        notes = conn.execute("SELECT guid, mid, tags, flds FROM notes ORDER BY id").fetchall()',
+      '        cards = conn.execute("SELECT did, ord FROM cards ORDER BY id").fetchall()',
+      '        conn.close()',
+      '        return {"names": names, "media": media, "models": json.loads(col[0]), "decks": json.loads(col[1]), "dconf": json.loads(col[2]), "notes": notes, "cards": cards}',
+      'out = {k: dump(os.path.join(sys.argv[1], k + ".apkg")) for k in ("legacy", "dynamic", "multi_tts_on", "multi_tts_off")}',
+      'print(json.dumps(out, ensure_ascii=False))'
+    ].join('\n');
+    const inspected = JSON.parse(execFileSync('python3', ['-c', inspectPy, outApkDir], { encoding: 'utf8' }));
+
+    // Legacy assertions
+    assert(inspected.legacy.decks['1734620001001'], 'legacy DECK_ID missing');
+    assert(inspected.legacy.models['1734620002001'], 'legacy MODEL_CLOZE_ID missing');
+    assert(inspected.legacy.models['1734620003001'], 'legacy MODEL_DYN_ID missing');
+    assert.strictEqual(inspected.legacy.notes.length, 1, 'cloze-less card skipped (and bad media not loaded)');
+    assert(!inspected.legacy.notes[0][3].includes('null'), 'null fields must not stringify to literal "null"');
+    assert(inspected.legacy.cards.every(c => c[0] === 1734620001001));
+    assert(inspected.dynamic.notes.length === 1 && inspected.dynamic.notes[0][1] === 1734620003001, 'dynamic card must use MODEL_DYN_ID');
+
+    // Evildea 3-deck assertions
+    const mOn = inspected.multi_tts_on;
+    assert(mOn.decks['1734620001002'] && mOn.decks['1734620001003'] && mOn.decks['1734620001004'], '3 Evildea deck IDs must exist');
+    assert(mOn.dconf['1'] && mOn.dconf['1734620004002'] && mOn.dconf['1734620004003'] && mOn.dconf['1734620004004'], 'dedicated dconf IDs must leave shared "1" intact');
+    assert.strictEqual(mOn.dconf['1'].autoplay, true);
+    assert.strictEqual(mOn.dconf['1'].replayq, true);
+    assert.strictEqual(mOn.dconf['1'].new.perDay, 20);
+    for (const mid of ['1734620002002', '1734620002003', '1734620002004']) {
+      assert(mOn.models[mid], 'missing Evildea model ' + mid);
+      assert(!/<script\b/i.test(JSON.stringify(mOn.models[mid])), 'Evildea model ' + mid + ' must have zero <script>');
+    }
+    const guids = mOn.notes.map(n => n[0]);
+    assert.strictEqual(new Set(guids).size, guids.length, 'all emitted GUIDs must be unique across Reading/Listening/Speaking');
+    const speakingNotesOn = mOn.notes.filter(n => n[1] === 1734620002004);
+    assert.strictEqual(speakingNotesOn.length, 1, 'Speaking must admit ONLY ns1 (rejecting ai/synthetic/llm/zwsp/fullwidth)');
+    assert(speakingNotesOn[0][3].includes('银行') && speakingNotesOn[0][3].split('\u001f')[1] === '他去银行了。', 'includeTts:true must populate Speaking TTS field');
+
+    const speakingNotesOff = inspected.multi_tts_off.notes.filter(n => n[1] === 1734620002004);
+    assert.strictEqual(speakingNotesOff.length, 1);
+    assert.strictEqual(speakingNotesOff[0][3].split('\u001f')[1], '', 'includeTts:false must leave Speaking TTS field empty (bug-1 #4)');
+    const listeningNotesOff = inspected.multi_tts_off.notes.filter(n => n[1] === 1734620002003);
+    assert(listeningNotesOff.length === 6 && listeningNotesOff[0][3].length > 0, 'Listening Sentence field must stay populated');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Milestone B / Pre-MVP: NativeRegTest pure Java checks (resolveFileChooserIntentSpec & MIGRATION_ERROR_SENTINEL)', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dm2_natreg_'));
+  try {
+    const genDir = path.join(tmpDir, 'gen');
+    const compiledDir = path.join(tmpDir, 'compiled');
+    const classesDir = path.join(tmpDir, 'classes');
+    for (const d of [genDir, compiledDir, classesDir]) fs.mkdirSync(d, { recursive: true });
+    const flatZip = path.join(compiledDir, 'res.zip');
+    execFileSync(AAPT2, ['compile', '--dir', path.join(ROOT, 'res'), '-o', flatZip], { stdio: 'pipe' });
+    execFileSync(AAPT2, ['link', '-o', path.join(tmpDir, 'linked.apk'), '-I', ANDROID_JAR, '--manifest', path.join(ROOT, 'AndroidManifest.xml'), '--java', genDir, flatZip], { stdio: 'pipe' });
+    const rJava = path.join(genDir, 'com', 'nara', 'dragonmine', 'v2', 'R.java');
+    const testJava = path.join(tmpDir, 'NativeRegTest.java');
+    fs.writeFileSync(testJava, `
+package com.nara.dragonmine.v2;
+import java.util.Arrays;
+public class NativeRegTest {
+    private static void eq(Object a, Object b, String msg) {
+        if (a == null ? b != null : !a.equals(b)) throw new AssertionError(msg + ": got=" + a + " exp=" + b);
+    }
+    public static void main(String[] args) {
+        eq(MainActivity.MIGRATION_ERROR_SENTINEL, "__DM_MIGRATION_ERROR__", "sentinel");
+        MainActivity.FileChooserIntentSpec s;
+        for (String[] inp : new String[][] { {".srt"}, {".vtt"}, {".txt"}, {"text/plain"}, {".SRT,.VTT"} }) {
+            s = MainActivity.resolveFileChooserIntentSpec(inp);
+            eq(s.mimeType, "*/*", "transcript mime " + Arrays.toString(inp));
+            eq(s.title, "Pick Transcript / Subtitle", "transcript title " + Arrays.toString(inp));
+        }
+        s = MainActivity.resolveFileChooserIntentSpec(new String[] { ".json" });
+        eq(s.mimeType, "*/*", "json mime"); eq(s.title, "Pick Backup JSON", "json title");
+        s = MainActivity.resolveFileChooserIntentSpec(new String[] { "image/*" });
+        eq(s.mimeType, "image/*", "image mime"); eq(s.title, "Pick Screenshot", "image title");
+        s = MainActivity.resolveFileChooserIntentSpec(new String[] { "audio/*" });
+        eq(s.mimeType, "audio/*", "audio mime"); eq(s.title, "Pick Audio Clip", "audio title");
+        s = MainActivity.resolveFileChooserIntentSpec(new String[] { ".mp3" });
+        eq(s.mimeType, "*/*", "mp3 mime"); eq(s.title, "Pick Audio Clip", "mp3 title");
+        s = MainActivity.resolveFileChooserIntentSpec(new String[] { "image/*", ".srt" });
+        eq(s.mimeType, "*/*", "mixed mime"); eq(s.title, "Pick File", "mixed title");
+        s = MainActivity.resolveFileChooserIntentSpec(null);
+        eq(s.mimeType, "image/*", "null mime"); eq(s.title, "Pick Screenshot", "null title");
+        s = MainActivity.resolveFileChooserIntentSpec(new String[] {});
+        eq(s.mimeType, "image/*", "empty mime"); eq(s.title, "Pick Screenshot", "empty title");
+        s = MainActivity.resolveFileChooserIntentSpec(new String[] { "  .TXT , text/plain  " });
+        eq(s.mimeType, "*/*", "comma/upper mime"); eq(s.title, "Pick Transcript / Subtitle", "comma/upper title");
+        System.out.println("NATREG_OK");
+    }
+}
+`, 'utf8');
+    execFileSync('javac', ['-encoding', 'UTF-8', '--release', '11', '-cp', ANDROID_JAR, '-d', classesDir, rJava, ...JAVA_FILES.map(f => path.join(SRC, f)), testJava], { stdio: 'pipe' });
+    const out = execFileSync('java', ['-cp', `${classesDir}${path.delimiter}${ANDROID_JAR}`, 'com.nara.dragonmine.v2.NativeRegTest'], { encoding: 'utf8' });
+    assert(out.includes('NATREG_OK'), 'NativeRegTest failed: ' + out);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Milestone B: dm-freq.js BMP purity, cumulative subsets & post-夜 segSet', () => {
+  const freqSrc = fs.readFileSync(path.join(WWW, 'dm-freq.js'), 'utf8');
+  const sb = { Set, Array, Object, String };
+  sb.window = sb;
+  vm.runInNewContext(freqSrc, sb, { filename: 'dm-freq.js' });
+  const F = sb.DMFreq;
+  assert.deepStrictEqual(Array.from(F.getTiers()), ['off', 'hsk1', 'hsk2', 'hsk3']);
+  assert.strictEqual(F.getTierSet('off').size, 0);
+  const h1 = F.getTierSet('hsk1');
+  const h2 = F.getTierSet('hsk2');
+  const h3 = F.getTierSet('hsk3');
+  assert(h1.size > 200 && h2.size > h1.size && h3.size > h2.size, 'tier counts must grow strictly');
+  for (const w of h1) assert(h2.has(w), 'hsk1 must be subset of hsk2: ' + w);
+  for (const w of h2) assert(h3.has(w), 'hsk2 must be subset of hsk3: ' + w);
+  const bmpOnly = /^[\u4E00-\u9FFF]+$/;
+  for (const w of h3) assert(bmpOnly.test(w), 'non-BMP char in DMFreq tier: ' + w);
+  const seg = F.getSegSet();
+  for (const w of seg) assert(w.length >= 2 && bmpOnly.test(w), 'segSet entry must be 2+ BMP chars: ' + w);
+  for (const postYe of ['不知道', '什么时候', '开始', '学习', '虽然', '但是', '还是', '银行', '朋友', '时间', '着急']) {
+    assert(F.hasSegWord(postYe), 'segSet must cover post-夜 everyday word: ' + postYe);
+  }
+});
+
+test('Milestone B: dm-reader.js parsing, post-夜 seg, CP4 filter, CP3 mined, 600-cue perf & AI guard', () => {
+  const batchSrc = fs.readFileSync(path.join(WWW, 'dm-batch.js'), 'utf8');
+  const freqSrc = fs.readFileSync(path.join(WWW, 'dm-freq.js'), 'utf8');
+  const dictSrc = fs.readFileSync(path.join(WWW, 'pinyin_dict.js'), 'utf8');
+  const readerSrc = fs.readFileSync(path.join(WWW, 'dm-reader.js'), 'utf8');
+  let lsReads = 0;
+  const sb = {
+    Set, Map, Int32Array, Array, Object, String, Number, Math, RegExp, Date, Error,
+    localStorage: { getItem: () => { lsReads++; return null; } }
+  };
+  sb.window = sb;
+  vm.runInNewContext(dictSrc, sb, { filename: 'pinyin_dict.js' });
+  vm.runInNewContext(batchSrc, sb, { filename: 'dm-batch.js' });
+  vm.runInNewContext(freqSrc, sb, { filename: 'dm-freq.js' });
+  vm.runInNewContext(readerSrc, sb, { filename: 'dm-reader.js' });
+  const R = sb.DMReader;
+  const F = sb.DMFreq;
+  const B = sb.DMBatch;
+
+  // .srt with HTML XSS payload stays inert plain text
+  const srt = [
+    '1',
+    '00:00:01,200 --> 00:00:03,500',
+    '<i>{\\an8}我不知道我们什么时候开始学习中文。</i>',
+    '',
+    '2',
+    '00:00:04,000 --> 00:00:06,100',
+    '虽然外面下雨，<img src=x onerror="window._xss=1">但是他还是去了银行。'
+  ].join('\n');
+  const pSrt = R.parseTranscript(srt, { format: 'auto' });
+  assert.strictEqual(pSrt.format, 'srt');
+  assert.strictEqual(pSrt.cues.length, 2);
+  assert.strictEqual(pSrt.cues[0].startMs, 1200);
+  assert.strictEqual(pSrt.cues[0].endMs, 3500);
+  assert(!pSrt.cues[0].text.includes('<i>') && !pSrt.cues[0].text.includes('{\\an8}'));
+  assert(!/<script/i.test(pSrt.cues[1].text), 'parseTranscript must never emit <script> HTML');
+
+  // .vtt WEBVTT / NOTE / STYLE / tags
+  const vtt = [
+    'WEBVTT',
+    '',
+    'NOTE comment block',
+    '',
+    'STYLE',
+    '::cue { color: white; }',
+    '',
+    '00:01.000 --> 00:02.500 align:start',
+    '<v Speaker><b>你好</b><c.yellow>朋友</c>'
+  ].join('\n');
+  const pVtt = R.parseTranscript(vtt, { format: 'auto' });
+  assert.strictEqual(pVtt.format, 'vtt');
+  assert.strictEqual(pVtt.cues.length, 1);
+  assert.strictEqual(pVtt.cues[0].text, '你好朋友');
+
+  // YouTube timestamps endMs = nextStartMs
+  const yt = '0:05 你好朋友\n0:12 我们开始吧\n1:00:00 结束了';
+  const pYt = R.parseTranscript(yt, { format: 'auto' });
+  assert.strictEqual(pYt.format, 'yt');
+  assert.strictEqual(pYt.cues.length, 3);
+  assert.strictEqual(pYt.cues[0].startMs, 5000);
+  assert.strictEqual(pYt.cues[0].endMs, 12000);
+  assert.strictEqual(pYt.cues[1].endMs, 3600000);
+
+  // Article preserves 1：30开会, decimals, quotes
+  const art = '1. 1：30开会，价格3.5元，“你好”！';
+  const pArt = R.parseTranscript(art, { format: 'article' });
+  assert.strictEqual(pArt.cues.length, 1);
+  assert(pArt.cues[0].text.includes('1：30开会') && pArt.cues[0].text.includes('3.5元') && pArt.cues[0].text.includes('“你好”'));
+
+  // Surrogate-safe cap
+  const over = '中'.repeat(R.MAX_INPUT_CHARS) + '\uD83D\uDE00';
+  const pCap = R.parseTranscript(over, { format: 'article' });
+  assert.strictEqual(pCap.truncated, true);
+  assert(!/[\uD800-\uDBFF]$/.test(pCap.cues[0] ? pCap.cues[0].text : ''), 'must not split trailing high surrogate');
+
+  // Post-夜 segmentation + len=6 + Ext-A isHanziChar
+  assert.strictEqual(R.isHanziChar('\u3400'), true);
+  const seg1 = Array.from(R.tokenizeForReader('我不知道我们什么时候开始学习中文。', null, F, sb.PINYIN_PHRASES).filter(t => t.isHz), t => t.text);
+  assert.deepStrictEqual(seg1, ['我', '不知道', '我们', '什么时候', '开始', '学习', '中文']);
+  const seg2 = Array.from(R.tokenizeForReader('虽然外面下雨，但是他还是去了银行。', null, F, sb.PINYIN_PHRASES).filter(t => t.isHz), t => t.text);
+  assert.deepStrictEqual(seg2, ['虽然', '外面', '下雨', '但是', '他', '还是', '去', '了', '银行']);
+  const lex6 = new Map([['一二三四五六', 'yī èr sān sì wǔ liù']]);
+  const seg6 = Array.from(R.tokenizeForReader('一二三四五六好', lex6, F, sb.PINYIN_PHRASES).filter(t => t.isHz), t => t.text);
+  assert.strictEqual(seg6[0], '一二三四五六');
+
+  // CP4 non-vocab filter
+  for (const nv of ['2026年', '12月', '29日', '50块', '三点半', '第2集', '哈利·波特', '百分之十']) {
+    assert.strictEqual(R.isNonVocabToken(nv), true, 'CP4 expected non-vocab: ' + nv);
+  }
+  for (const rv of ['一定', '一起', '东西', '一点', '十分', '万一', '千万', '一般', '一直', '一样', '一下']) {
+    assert.strictEqual(R.isNonVocabToken(rv), false, 'CP4 must keep real word: ' + rv);
+  }
+  const translitToks = R.tokenizeForReader('哈利·波特在笑', null, F, sb.PINYIN_PHRASES);
+  assert(translitToks.some(t => t.text === '哈利·波特' && t.isNonVocab), 'transliteration must stay merged & non-vocab');
+
+  // CP3 already-mined + fail-closed AI guard in buildMinePayload
+  const existingKeys = B.buildExistingSet(['你好世界！']);
+  const ses = R.createSession([
+    { id: 'c1', text: '你好世界！', startMs: 0, endMs: 1000, sourceType: 'native' },
+    { id: 'c2', text: '人工智能测试。', startMs: 1000, endMs: 2000, sourceType: 'synthetic' }
+  ], new Set(['你好']), { existingKeys, freqApi: F, pinyinPhrases: sb.PINYIN_PHRASES });
+  assert.strictEqual(ses.isAlreadyMined(0), true);
+  assert.strictEqual(ses.getCounts().alreadyMined, 1);
+  const aiPay = ses.buildMinePayload(1, '测试', { hint: 'test', sourceType: 'native' });
+  assert.strictEqual(aiPay.sourceType, 'ai', 'non-native cue must force ai');
+  assert.strictEqual(aiPay.canSpeak, false);
+  assert.strictEqual(aiPay.aiBlockedSpeaking, true);
+
+  // 600-cue perf + zero localStorage reads
+  const cues600 = Array.from({ length: 600 }, (_, i) => ({
+    id: 'q' + i,
+    text: (i % 6 === 0) ? '虽然外面下雨，但是他还是去了银行。' : '我不知道我们什么时候开始学习中文。',
+    startMs: i * 1000,
+    endMs: (i + 1) * 1000,
+    sourceType: 'native'
+  }));
+  lsReads = 0;
+  const s600 = R.createSession(cues600, new Set(['我', '我们', '他', '了', '去']), { freqApi: F, pinyinPhrases: sb.PINYIN_PHRASES });
+  const t0 = Date.now();
+  const rMk = s600.markTokenKnown('虽然');
+  const elapsed = Date.now() - t0;
+  assert.strictEqual(lsReads, 0, 'dm-reader must perform ZERO localStorage.getItem calls');
+  assert.strictEqual(rMk.deltaCues.length, 100);
+  assert(elapsed < 10, `markTokenKnown(100 cues) must be <10ms, took ${elapsed}ms`);
+});
+
+test('Milestone B / Pre-MVP: v2-store v5, reader isolation, perf <=10 reads, unmerge, importMeta, drafts & corrupt backups', () => {
+  const storeSrc = fs.readFileSync(path.join(WWW, 'v2-store.js'), 'utf8');
+  const freqSrc = fs.readFileSync(path.join(WWW, 'dm-freq.js'), 'utf8');
+  const mediaSrc = fs.readFileSync(path.join(WWW, 'dm-media.js'), 'utf8');
+  const dictSrc = fs.readFileSync(path.join(WWW, 'pinyin_dict.js'), 'utf8');
+
+  function mkEnv(seedCards, seedMeta) {
+    const mem = new Map();
+    if (seedCards) mem.set('dragonmine_cards_v1', JSON.stringify(seedCards));
+    if (seedMeta) mem.set('dragonmine_meta_v2', JSON.stringify(seedMeta));
+    let getCount = 0;
+    let failKey = null;
+    const ls = {
+      getItem: k => { getCount++; return mem.has(k) ? mem.get(k) : null; },
+      setItem: (k, v) => { if (failKey === k) { const e = new Error('Quota'); e.name = 'QuotaExceededError'; throw e; } mem.set(k, String(v)); },
+      removeItem: k => mem.delete(k)
+    };
+    const sb = {
+      localStorage: ls,
+      console, Date, Math, Set, Map, Array, Object, String, Number, JSON, RegExp, Error, Promise,
+      setTimeout: fn => { fn(); return 1; },
+      clearTimeout: () => {},
+      loadCards: () => JSON.parse(ls.getItem('dragonmine_cards_v1') || '[]'),
+      saveCards: c => { ls.setItem('dragonmine_cards_v1', JSON.stringify(c)); return true; },
+      autoPinyin: t => t,
+      colorPinyinHtml: p => String(p || ''),
+      escHtml: s => String(s || ''),
+      toast: () => {},
+      freshId: () => 'id_' + Math.random().toString(36).slice(2, 8)
+    };
+    sb.window = sb;
+    vm.runInNewContext(dictSrc, sb, { filename: 'pinyin_dict.js' });
+    vm.runInNewContext(freqSrc, sb, { filename: 'dm-freq.js' });
+    vm.runInNewContext(storeSrc, sb, { filename: 'v2-store.js' });
+    return { sb, DM2: sb.DM2, DMFreq: sb.DMFreq, mem, ls, resetReads: () => { getCount = 0; }, getReads: () => getCount, setFailKey: k => { failKey = k; } };
+  }
+
+  // 1. v4 -> v5 migration & readerPrefs export/import merge
+  const e1 = mkEnv([{ id: 'c1', meaning: 'Hi', exported: false, sentences: [{ id: 's1', plain: '你好', ankiCloze: '{{c1::你好}}' }] }], {
+    schemaVersion: 4,
+    sceneMeta: {},
+    wordMeta: { '你好': { status: 'familiar', meaning: 'hello' } },
+    charMeta: {}, hmmCast: {}, dismissedDupPairs: [], collections: []
+  });
+  const m5 = e1.DM2.migrateToV2();
+  assert.strictEqual(m5.schemaVersion, 5);
+  assert.strictEqual(m5.wordMeta['你好'].meaning, 'hello');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(e1.DM2.getReaderPrefs())), { baselineTier: 'off', knownWords: [], ignoredTokens: [] });
+  e1.DM2.setReaderPrefs({ baselineTier: 'hsk2', knownWords: ['银行'], ignoredTokens: ['哈哈'] });
+  const exp = e1.DM2.exportMeta();
+  assert.strictEqual(exp.schemaVersion, 5);
+  const e1b = mkEnv();
+  e1b.DM2.setReaderPrefs({ baselineTier: 'off', knownWords: ['朋友'] });
+  assert.strictEqual(e1b.DM2.importMeta(exp), true);
+  assert(e1b.DM2.getReaderPrefs().knownWords.includes('朋友') && e1b.DM2.getReaderPrefs().knownWords.includes('银行'));
+  assert(e1b.DM2.getReaderPrefs().ignoredTokens.includes('哈哈'));
+
+  // 2. Two-tier isolation & wordMeta demotion override
+  const wordsBefore = e1.DM2.getWordsIndex().length;
+  const dupsBefore = e1.DM2.detectWordDuplicates().length;
+  const snapK = e1.DM2.markReaderTokenKnown('学习');
+  assert.strictEqual(snapK.mode, 'readerPrefs');
+  assert.strictEqual(e1.DM2.getWordsIndex().length, wordsBefore, 'readerPrefs known word must NOT pollute #tab-words');
+  assert.strictEqual(e1.DM2.detectWordDuplicates().length, dupsBefore);
+  assert(e1.DM2.getReaderKnownSet(e1.DMFreq).has('学习'));
+  // Demoting in wordMeta overrides readerPrefs.knownWords
+  e1.DM2.setWordMeta('学习', { status: 'learning' });
+  assert(!e1.DM2.getReaderKnownSet(e1.DMFreq).has('学习'), 'wordMeta learning must override readerPrefs knownWords');
+  assert(!e1.DM2.getReaderPrefs().knownWords.includes('学习'));
+
+  // 3. 300 scenes x 6 lines getWordsIndex() localStorage.getItem() <= 10 (bug-2 #7) + len=6 (bug-2 #8)
+  const bigCards = Array.from({ length: 300 }, (_, i) => ({
+    id: 'sc_' + i,
+    meaning: 'Scene ' + i,
+    exported: false,
+    sentences: Array.from({ length: 6 }, (_, j) => ({
+      id: 's_' + j,
+      plain: '不好意思啦我今天去了银行。',
+      ankiCloze: '{{c1::不好意思啦}}我今天去了银行。'
+    }))
+  }));
+  const eBig = mkEnv(bigCards);
+  eBig.DM2.setWordMeta('不好意思啦', { meaning: 'excuse me' });
+  eBig.resetReads();
+  const wiBig = eBig.DM2.getWordsIndex();
+  assert(eBig.getReads() <= 10, `getWordsIndex() must do <=10 getItem calls on 300x6 scenes, did ${eBig.getReads()}`);
+  assert(wiBig.some(w => w.headword === '不好意思啦'), '5-char phrase must match via len=6 segmentation');
+
+  // 4. unmergeWord multi-line round-trip (bug-2 #5)
+  const eUm = mkEnv([{
+    id: 'sc_um', meaning: 'Um', exported: false,
+    sentences: [
+      { id: 'u1', plain: '我着及。', ankiCloze: '我{{c1::着及}}。' },
+      { id: 'u2', plain: '你着及吗？', ankiCloze: '你{{c1::着及}}吗？' }
+    ]
+  }]);
+  eUm.DM2.mergeWords('着急', '着及', { rewriteScenes: true });
+  const uRes = eUm.DM2.unmergeWord('着急', '着及');
+  assert.strictEqual(uRes.restoredCount, 2, 'both lines must restore cleanly without self-conflict');
+  assert.strictEqual(uRes.conflictCount, 0);
+
+  // 5. importMeta alias-vs-standalone collision guard (bug-2 #10)
+  const eCol = mkEnv();
+  eCol.DM2.setWordMeta('着及', { meaning: 'LOCAL_MEANING' });
+  eCol.DM2.importMeta({
+    schemaVersion: 5,
+    wordMeta: { '着急': { meaning: 'INC_MEANING', aliases: ['着及'] } }
+  });
+  assert.strictEqual(eCol.DM2.resolveHeadword('着及'), '着及', 'incoming alias must not shadow local standalone key');
+  assert.strictEqual(eCol.DM2.getWordMeta('着及').meaning, 'LOCAL_MEANING');
+
+  // 6. isCardFullyExportedForTargets legacy & untargeted-AI (bug-2 #2, bug-3 #6)
+  assert.strictEqual(e1.DM2.isCardFullyExportedForTargets({
+    exported: false, exportedDecks: { reading: 100, listening: 100, speaking: 100 }
+  }), false, 'untargeted card queued for legacy must return false');
+  assert.strictEqual(e1.DM2.isCardFullyExportedForTargets({
+    sourceType: 'ai', exported: false, exportedDecks: { reading: 100, listening: 100, speaking: 0 },
+    sentences: [{ id: 's1', plain: '测试', ankiCloze: '{{c1::测试}}' }]
+  }, ['reading', 'listening', 'speaking']), true, 'untargeted AI card exported to R+L must return true (skipping speaking)');
+
+  // 7. collectMineDraft/restoreMineDraft provenance + Reading/Batch + corrupt draft backup (bug-3 #1, #2, #5)
+  const fakeEls = {
+    mineSourceSelect: { value: 'ai' },
+    mineStudiedChk: { checked: false },
+    mineDeckReadingChk: { checked: true },
+    mineDeckListeningChk: { checked: false },
+    mineDeckSpeakingChk: { checked: false },
+    mineDeckLegacyChk: { checked: false },
+    rpTargetIn: { value: '银行' },
+    rpMeaningIn: { value: 'bank' },
+    rpLinesIn: { value: '我去银行。' },
+    rpEmitListeningChk: { checked: true },
+    rpStudiedChk: { checked: false },
+    bpRowsIn: { value: '他吃饭 | 吃饭 | eat' },
+    bpDeckListeningChk: { checked: true },
+    bpDeckSpeakingChk: { checked: true },
+    bpStudiedChk: { checked: true },
+    meaningInput: { value: '' },
+    hmmInput: { value: '' },
+    sceneContextSelect: { value: 'default' },
+    mineLocalOnlyChk: { checked: false },
+    sceneFrontHintChk: { checked: false }
+  };
+  const eDr = mkEnv();
+  eDr.sb.document = { getElementById: id => fakeEls[id] || null };
+  eDr.sb._getMineMode = () => 'batch';
+  eDr.sb._getRpSource = () => 'ai';
+  eDr.sb._getBpSource = () => 'ai';
+  eDr.sb.getMineDraft = () => ({ currentImageData: '', currentBackImageData: '', sentenceSlots: [] });
+  assert.strictEqual(eDr.DM2.saveMineDraftNow(), true);
+  const dr = JSON.parse(eDr.mem.get('dragonmine_draft_v2'));
+  assert.strictEqual(dr.sourceType, 'ai');
+  assert.strictEqual(dr.studied, false);
+  assert.strictEqual(dr.mineMode, 'batch');
+  assert.strictEqual(dr.bpSource, 'ai');
+  assert.strictEqual(eDr.DM2.hasMineDraft(), true);
+  assert.strictEqual(eDr.DM2.restoreMineDraft(), true);
+  assert.strictEqual(fakeEls.bpDeckSpeakingChk.checked, false, 'restoreMineDraft must force bpDeckSpeakingChk=false when bpSource=ai');
+  eDr.mem.set('dragonmine_draft_v2', '{bad-draft');
+  assert.strictEqual(eDr.DM2.restoreMineDraft(), false);
+  assert.strictEqual(eDr.mem.get(eDr.DM2.DRAFT_CORRUPT_BACKUP_KEY), '{bad-draft');
+  assert.strictEqual(eDr.DM2.consumeCorruptDraftWarning(), true);
+  assert.strictEqual(eDr.DM2.consumeCorruptDraftWarning(), false);
+
+  // 8. dm-media.js corrupt-backup ref retention (bug-2 #1)
+  const hCards = 'a'.repeat(64) + '.png';
+  const hDraft = 'b'.repeat(64) + '.jpg';
+  const mMem = new Map([
+    ['dragonmine_cards_v1_corrupt_backup', '{"image":"media:' + hCards + '"}'],
+    ['dragonmine_draft_v2_corrupt_backup', '{"image":"media:' + hDraft + '"}']
+  ]);
+  const deleted = [];
+  const mSb = {
+    console, Map, Set, Promise, Date, Number, String, Array, JSON, Math, RegExp, Error,
+    localStorage: { getItem: k => mMem.has(k) ? mMem.get(k) : null },
+    AndroidBridge: {
+      saveMedia: () => '{}',
+      pruneUnusedMedia: json => { deleted.push(JSON.parse(json)); return 0; }
+    }
+  };
+  mSb.window = mSb;
+  vm.runInNewContext(mediaSrc, mSb, { filename: 'dm-media.js' });
+  return mSb.DM_MEDIA.gc(new Set()).then(() => {
+    const keepList = deleted[0] || [];
+    assert(keepList.includes('media:' + hCards) && keepList.includes('media:' + hDraft), 'DM_MEDIA.gc must keep corrupt-backup refs, got: ' + JSON.stringify(keepList));
+  });
+});
+
+test('Milestone B / Pre-MVP: ocr-helper mid-recognize error, dm-batch bug-1 #8..#13, index/shell/words fixes', async () => {
+  const ocrSrc = fs.readFileSync(path.join(WWW, 'ocr-helper.js'), 'utf8');
+  const batchSrc = fs.readFileSync(path.join(WWW, 'dm-batch.js'), 'utf8');
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(WWW, 'v2-shell.js'), 'utf8');
+  const wordsSrc = fs.readFileSync(path.join(WWW, 'v2-words.js'), 'utf8');
+
+  // 1. ocr-helper.js mid-recognize worker error settles jobQueue (bug-3 #4)
+  {
+    let wIdx = 0;
+    const sb = {
+      URL, Promise, Error, Math, JSON, String, Array, setTimeout, clearTimeout,
+      location: { href: 'https://appassets.local/www/index.html' },
+      Image: function() {
+        this.naturalWidth = 400; this.naturalHeight = 200;
+        Object.defineProperty(this, 'src', { set: () => setImmediate(() => this.onload && this.onload()) });
+      },
+      document: { createElement: () => ({ width: 0, height: 0, getContext: () => ({ drawImage: () => {} }), toDataURL: () => 'data:image/png;base64,AA==' }) },
+      Tesseract: {
+        createWorker: (_l, _o, opts) => {
+          const cur = ++wIdx;
+          return Promise.resolve({
+            recognize: () => {
+              if (cur === 1) {
+                setImmediate(() => opts.errorHandler(new Error('mid-recognize crash')));
+                return new Promise(() => {}); // hangs forever unless activeJobReject runs
+              }
+              return Promise.resolve({ data: { text: '恢复成功。' } });
+            },
+            terminate: () => {}
+          });
+        }
+      }
+    };
+    sb.window = sb;
+    vm.runInNewContext(ocrSrc, sb, { filename: 'ocr-helper.js' });
+    await assert.rejects(() => sb.window.runDragonOcr('data:image/png;base64,AA==', null, { subtitleOnly: true, hanziOnly: true }), /mid-recognize crash/);
+    const recovered = await sb.window.runDragonOcr('data:image/png;base64,AA==', null, { subtitleOnly: true, hanziOnly: true });
+    assert(recovered.includes('恢复成功'), 'jobQueue must recover after mid-recognize crash');
+  }
+
+  // 2. dm-batch.js bug-1 #8..#13 + CP3 exports
+  {
+    const sb = { Set, Map, Array, Object, String, RegExp, Math };
+    sb.window = sb;
+    vm.runInNewContext(batchSrc, sb, { filename: 'dm-batch.js' });
+    const B = sb.DMBatch;
+    assert.strictEqual(typeof B.stripZwsp, 'function');
+    assert.strictEqual(typeof B.hasHanzi, 'function');
+    assert.strictEqual(typeof B.normalizeSentenceKey, 'function');
+    assert.strictEqual(typeof B.buildExistingSet, 'function');
+    // #8 fail-closed sourceType normalization in parseBatchRows
+    for (const s of ['synthetic', 'llm', 'a\u200Bi', '\uFF41\uFF49']) {
+      const r = B.parseBatchRows('你好 | 你好 | hi', { sourceType: s });
+      assert.strictEqual(r.rows[0].aiBlockedSpeaking, true, 'must flag ' + JSON.stringify(s) + ' as aiBlockedSpeaking');
+      assert.strictEqual(r.aiBlockedCount, 1, 'must increment aiBlockedCount for ' + JSON.stringify(s));
+      assert.strictEqual(r.rows[0].canSpeak, false);
+    }
+    // #9 adjacent colon preserved
+    assert.strictEqual(B.buildSpeakingCloze('他说:你好', ':你好', 'hi').ankiCloze, '他说:{{c1::你好::hi}}');
+    // #10 case-sensitive existing cloze + match 2 outside braces
+    const m2 = B.buildSpeakingCloze('{{出发}}然后出发', '出发', 'go');
+    assert.strictEqual(m2.ok, true);
+    assert(m2.ankiCloze.includes('{{出发}}然后{{c1::出发::go}}'), 'must skip braced match and cloze outside');
+    // #11 preserves 1：30开会
+    assert.strictEqual(B.cleanLinePrefix('1：30开会'), '1：30开会');
+    assert.strictEqual(B.cleanLinePrefix('(1) 你好'), '你好');
+    assert.strictEqual(B.cleanLinePrefix('（1）你好'), '你好');
+    // #12 bare prefix blank
+    assert.strictEqual(B.parseReadingPack('1.\n-\n—\n你好').lines.length, 1);
+    // #13 ***bold italic*** and __proto__ preservation
+    assert.strictEqual(B.stripMarkdownInline('***你好*** __proto__'), '你好 __proto__');
+  }
+
+  // 3. index.html cleanCardMarkup balanced spans (bug-4 #10), parseBackupPayload array/whitespace-cloze (bug-2 #9), dkLblMap prototype safety (bug-4 #13), runMineOcr concurrent OCR #2 guard (bug-3 #9)
+  {
+    const m = html.match(/function ensureSentenceIds[\s\S]*?function freshId/);
+    const m2 = html.match(/function cleanCardMarkup[\s\S]*?function importBackupJson/);
+    const sb = { escHtml: s => String(s || '').replace(/</g, '&lt;').replace(/>/g, '&gt;') };
+    sb.window = sb;
+    vm.runInNewContext(m[0].replace(/function freshId$/, '') + '\n' + m2[0].replace(/function importBackupJson$/, ''), sb);
+    assert.strictEqual(sb.cleanCardMarkup('<span class="t1">a'), '<span class="t1">a</span>', 'unclosed span must be closed');
+    assert.strictEqual(sb.cleanCardMarkup('a</span><script>x</script>'), 'a&lt;/span&gt;&lt;script&gt;x&lt;/script&gt;', 'stray close & script must be escaped');
+    assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [], meta: [] }), /Invalid meta/);
+    assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [], stats: [] }), /Invalid stats/);
+    assert.throws(() => sb.parseBackupPayload({ version: 2, cards: [], settings: [] }), /Invalid settings/);
+    assert.throws(() => sb.parseBackupPayload({ version: 1, cards: [{ id: 'c1', createdAt: 1, sentences: [{ id: 's1', plain: '你好', ankiCloze: '{{c1:: ::hi}}' }] }] }), 'whitespace-only cloze must throw');
+
+    assert(html.includes('Object.create(null)') && shellSrc.includes('const dkLblMap = Object.create(null);'), 'deck label maps must be null-prototype');
+    // Positive bug-3 #9 check: OCR #1 finishing while OCR #2 is active on Image B must NOT unlock button
+    const ocrFn = html.match(/async function runMineOcr\(\)[\s\S]*?\n\}/)[0];
+    let res1, res2;
+    const btn = { disabled: false, innerHTML: '<span>OCR</span>', textContent: '' };
+    const oSb = {
+      _savingScene: false, _imagePickGen: 1, _unlockOcrBtnAfterSave: null,
+      currentBackImageData: '', currentImageData: 'imgA', sentenceSlots: [{ text: '' }],
+      mediaUrl: x => x, document: { getElementById: id => id === 'ocrShotBtn' ? btn : null },
+      window: { runDragonOcr: src => new Promise(r => { if (src === 'imgA') res1 = r; else res2 = r; }) },
+      onSentenceInput: () => {}, addSentenceSlot: () => {}, renderSentences: () => {}, toast: () => {}, String, Math
+    };
+    vm.runInNewContext(ocrFn, oSb);
+    const p1 = oSb.runMineOcr();
+    oSb._imagePickGen = 2; oSb.currentImageData = 'imgB'; btn.disabled = false;
+    const p2 = oSb.runMineOcr();
+    res1('旧'); await p1;
+    assert.strictEqual(btn.disabled, true, 'bug-3 #9: stale OCR #1 must NOT unlock button during active OCR #2');
+    res2('新'); await p2;
+    assert.strictEqual(btn.disabled, false, 'active OCR #2 must unlock button');
+  }
+
+  // 4. v2-shell.js empty-meaning #sdTitleIn preservation (bug-4 #2) & v2-words.js async readText() race guard (bug-4 #6)
+  {
+    assert(shellSrc.includes('value="\' + escA(sc.meaning || \'\') + \'" placeholder="\' + escA(sc._title'), '#sdTitleIn must use sc.meaning as value and sc._title as placeholder');
+    assert(shellSrc.includes('decksChanged') && shellSrc.includes('contentChanged'), 'saveSceneMetaDetail must separate decksChanged from contentChanged');
+    assert(wordsSrc.includes('var pasteReqSeq = 0;') && wordsSrc.includes('snap.seq !== pasteReqSeq || activeWord !== snap.word || !wordEditing'), 'v2-words must guard async clipboard paste against word switch/close/edit exit');
+  }
 });
 
 Promise.all(asyncPending).then(() => {

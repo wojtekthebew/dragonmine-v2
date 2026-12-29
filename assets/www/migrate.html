@@ -10,7 +10,7 @@ try {
   }
 } catch (e) {
   if (window.AndroidBridge && window.AndroidBridge.finishFileMigration) {
-    window.AndroidBridge.finishFileMigration('{}');
+    window.AndroidBridge.finishFileMigration('__DM_MIGRATION_ERROR__');
   }
 }
 </script></body></html>

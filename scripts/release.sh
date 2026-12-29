@@ -30,7 +30,7 @@ git -C "$REPO_ROOT" archive --format=zip --output="$OUT_ZIP" "$TAG"
 
 echo "==> Verifying zip integrity & exclusions..."
 unzip -t "$OUT_ZIP" | tail -n 2
-if unzip -l "$OUT_ZIP" | grep -E '\.jks$|\.keystore$|\.apk$'; then
+if unzip -Z1 "$OUT_ZIP" | grep -iE '\.(jks|keystore|p12|pem|apk|aab|idsig|zip)$'; then
   echo "ERROR: Forbidden file found in $OUT_ZIP!" >&2
   exit 1
 fi

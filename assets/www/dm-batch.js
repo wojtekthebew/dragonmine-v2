@@ -6,13 +6,27 @@
   var MAX_BATCH_ROWS = 100;
 
   var HANZI_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
-  var NUM_PREFIX_RE = /^\s*(?:\d{1,3}\s*\.(?!\d)\s*|\d{1,3}\s*\)\s*|\d{1,3}\s*[、．]\s*|\d{1,3}\s*(?::\s+|：\s*)|[\u2460-\u2473]\s*)/;
-  var BULLET_PREFIX_RE = /^\s*(?:[-*•·‣◦+]|\[\s*[xX]?\s*\])\s+/;
+  var UNICODE_WS_RE = /[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/g;
+  var FULLWIDTH_ASCII_ALPHA_RE = /[\uFF21-\uFF3A\uFF41-\uFF5A]/g;
+  // Require whitespace or non-digit after full-width colon so times like 1：30开会 / 12：30开会 stay intact.
+  var NUM_PREFIX_RE = /^\s*(?:\d{1,3}\s*\.(?!\d)\s*|\d{1,3}\s*\)\s*|(?:\(\s*\d{1,3}\s*\)|（\s*\d{1,3}\s*）)\s*|\d{1,3}\s*[、．]\s*|\d{1,3}\s*(?::\s+|：(?:\s+|(?!\d)))|[\u2460-\u2473]\s*)/;
+  var BULLET_PREFIX_RE = /^\s*(?:[-*•·‣◦+—–]|\[\s*[xX]?\s*\])\s+/;
+  var BARE_PREFIX_RE = /^(?:[-*•·‣◦+—–]|\[\s*[xX]?\s*\]|\d{1,3}\s*\.(?!\d)|\d{1,3}\s*\)|(?:\(\s*\d{1,3}\s*\)|（\s*\d{1,3}\s*）)|\d{1,3}\s*[、．]|\d{1,3}\s*[:：]|[\u2460-\u2473])\s*$/;
   var SEPARATOR_ROW_RE = /^[\s|:\uFF5C-]+$/;
+  var BOLD_ITALIC_STAR_RE = /\*\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*\*/g;
   var BOLD_STAR_RE = /\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*/g;
   var BOLD_UNDER_RE = /(^|[^A-Za-z0-9_])__([^\s_](?:[\s\S]*?[^\s_])?)__(?=$|[^A-Za-z0-9_])/g;
   var INLINE_CODE_RE = /`([^`\r\n]+)`/g;
-  var EXISTING_CLOZE_RE = /\{\{c[0-9]{1,3}::/i;
+  var EXISTING_CLOZE_RE = /\{\{c[0-9]{1,3}::/;
+  var DUNDER_JS_KEYS = Object.create(null);
+  DUNDER_JS_KEYS['__proto__'] = true;
+  DUNDER_JS_KEYS['__defineGetter__'] = true;
+  DUNDER_JS_KEYS['__defineSetter__'] = true;
+  DUNDER_JS_KEYS['__lookupGetter__'] = true;
+  DUNDER_JS_KEYS['__lookupSetter__'] = true;
+  DUNDER_JS_KEYS['__constructor__'] = true;
+  DUNDER_JS_KEYS['__init__'] = true;
+  DUNDER_JS_KEYS['__main__'] = true;
 
   function toStr(val) {
     return val == null ? '' : String(val);
@@ -20,6 +34,16 @@
 
   function stripZwsp(s) {
     return toStr(s).replace(/\u200B/g, '');
+  }
+
+  function normalizeSourceType(raw, defaultValue) {
+    if (raw == null) return defaultValue;
+    var s = stripZwsp(raw).replace(UNICODE_WS_RE, '');
+    if (!s) return defaultValue;
+    s = s.replace(FULLWIDTH_ASCII_ALPHA_RE, function(ch) {
+      return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0);
+    }).toLowerCase();
+    return s === 'native' ? 'native' : 'ai';
   }
 
   function hasHanzi(s) {
@@ -66,8 +90,8 @@
   function cleanLinePrefix(raw) {
     var s = stripZwsp(raw).trim();
     if (!s) return '';
-    // Up to 2 passes so nested prefixes like "- 1. 句子" or "• ① 句子" clean cleanly.
-    for (var pass = 0; pass < 2; pass++) {
+    // Up to 4 passes so deeply nested prefixes like "- 1. ① 句子" clean cleanly.
+    for (var pass = 0; pass < 4; pass++) {
       var next = stripOnePrefix(s).trim();
       if (next === s) break;
       s = next;
@@ -78,12 +102,17 @@
   function stripMarkdownInline(raw) {
     var s = toStr(raw);
     if (!s) return '';
-    // Two passes handle nested wrappers such as **`你好`**.
+    // Two passes handle nested wrappers such as **`你好`** and ***`你好`***.
     for (var pass = 0; pass < 2; pass++) {
       var prev = s;
       s = s.replace(INLINE_CODE_RE, '$1');
+      s = s.replace(BOLD_ITALIC_STAR_RE, '$1');
       s = s.replace(BOLD_STAR_RE, '$1');
-      s = s.replace(BOLD_UNDER_RE, '$1$2');
+      s = s.replace(BOLD_UNDER_RE, function(full, lead, inner) {
+        var candidate = '__' + inner + '__';
+        if (DUNDER_JS_KEYS[candidate]) return full;
+        return lead + inner;
+      });
       if (s === prev) break;
     }
     return s;
@@ -119,22 +148,16 @@
     return s.trim();
   }
 
-  function isSpanWrappedInDoubleBraces(sent, startIdx, endIdx) {
+  function isSpanInOrAfterUnclosedDoubleBraces(sent, startIdx) {
     var before = sent.slice(0, startIdx);
-    var after = sent.slice(endIdx);
     var openBefore = before.lastIndexOf('{{');
     var closeBefore = before.lastIndexOf('}}');
-    if (openBefore <= closeBefore) return false;
-    var closeAfter = after.indexOf('}}');
-    if (closeAfter === -1) return false;
-    var openAfter = after.indexOf('{{');
-    return openAfter === -1 || closeAfter < openAfter;
+    return openBefore > closeBefore;
   }
 
   function buildSpeakingCloze(sentence, targetWord, hint) {
     var sent = stripZwsp(sentence).replace(/\u001f/g, ' ').trim();
     var rawTarget = stripZwsp(targetWord).replace(/\u001f/g, ' ').trim();
-    var safeTarget = sanitizeClozePart(rawTarget).replace(/^:+|:+$/g, '').trim();
     var safeHint = sanitizeClozePart(hint).replace(/^:+/, '').trim();
 
     if (!sent) {
@@ -148,17 +171,56 @@
         warning: 'Sentence already contains cloze or brace markup — skipped for Speaking'
       };
     }
-    if (!rawTarget || !safeTarget) {
+    if (!rawTarget) {
       return { ok: false, ankiCloze: '', matchedCount: 0, warning: 'Target word is empty — skipped for Speaking' };
     }
 
+    // Preserve adjacent leading/trailing cloze metacharacters outside the cloze span
+    // instead of silently deleting them from the sentence text.
+    var coreStartOff = 0;
+    while (coreStartOff < rawTarget.length) {
+      var lc = rawTarget.charAt(coreStartOff);
+      if (lc === ':' || lc === '{' || lc === '}') coreStartOff++;
+      else break;
+    }
+    var coreEndOff = rawTarget.length;
+    while (coreEndOff > coreStartOff) {
+      var rc = rawTarget.charAt(coreEndOff - 1);
+      if (rc === ':' || rc === '{' || rc === '}') coreEndOff--;
+      else break;
+    }
+    var coreTarget = rawTarget.slice(coreStartOff, coreEndOff).trim();
+    if (!coreTarget) {
+      return { ok: false, ankiCloze: '', matchedCount: 0, warning: 'Target word is empty — skipped for Speaking' };
+    }
+    // Re-align core offsets if trimming internal spaces around edge metacharacters moved them.
+    var trimmedCoreRel = rawTarget.indexOf(coreTarget, coreStartOff);
+    if (trimmedCoreRel !== -1) {
+      coreStartOff = trimmedCoreRel;
+      coreEndOff = trimmedCoreRel + coreTarget.length;
+    }
+    var safeTarget = sanitizeClozePart(coreTarget);
+    if (safeTarget !== coreTarget) {
+      return {
+        ok: false,
+        ankiCloze: '',
+        matchedCount: 0,
+        warning: 'Target word contains unsupported brace or double-colon markup — skipped for Speaking'
+      };
+    }
+
     var matchedCount = 0;
+    var chosenIdx = -1;
     var firstIdx = -1;
     var pos = 0;
     while (pos <= sent.length) {
       var idx = sent.indexOf(rawTarget, pos);
       if (idx === -1) break;
       if (firstIdx === -1) firstIdx = idx;
+      var spanStart = idx + coreStartOff;
+      if (chosenIdx === -1 && !isSpanInOrAfterUnclosedDoubleBraces(sent, spanStart)) {
+        chosenIdx = idx;
+      }
       matchedCount++;
       pos = idx + rawTarget.length;
     }
@@ -171,7 +233,7 @@
         warning: 'Target word not found — skipped for Speaking'
       };
     }
-    if (isSpanWrappedInDoubleBraces(sent, firstIdx, firstIdx + rawTarget.length)) {
+    if (chosenIdx === -1) {
       return {
         ok: false,
         ankiCloze: '',
@@ -180,11 +242,13 @@
       };
     }
 
+    var clozeStart = chosenIdx + coreStartOff;
+    var clozeEnd = chosenIdx + coreEndOff;
     var inner = safeHint ? (safeTarget + '::' + safeHint) : safeTarget;
     var cloze = '{{c1::' + inner + '}}';
-    var ankiCloze = sent.slice(0, firstIdx) + cloze + sent.slice(firstIdx + rawTarget.length);
+    var ankiCloze = sent.slice(0, clozeStart) + cloze + sent.slice(clozeEnd);
     var warning = matchedCount > 1
-      ? ('Target word appears ' + matchedCount + ' times — clozed first occurrence')
+      ? ('Target word appears ' + matchedCount + ' times — clozed first occurrence' + (chosenIdx !== firstIdx ? ' outside braces' : ''))
       : '';
 
     return {
@@ -205,8 +269,8 @@
 
   function isBlankOrEmptyPrefix(trimmed) {
     if (!trimmed) return true;
-    // Catch standalone bullets/checkboxes like "-" or "[ ]" with no content following.
-    if (/^(?:[-*•·‣◦+]|\[\s*[xX]?\s*\])$/.test(trimmed)) return true;
+    // Catch standalone bullets, checkboxes, numbering prefixes, and dashes with no content following.
+    if (BARE_PREFIX_RE.test(trimmed)) return true;
     return false;
   }
 
@@ -219,7 +283,7 @@
   function parseReadingPack(rawText, opts) {
     opts = opts || {};
     var maxLines = normalizeCap(opts.maxLines, MAX_READING_LINES);
-    var sourceType = opts.sourceType === 'native' ? 'native' : 'ai';
+    var sourceType = normalizeSourceType(opts.sourceType, 'ai');
     var emitListening = opts.emitListening !== false;
     var studied = opts.studied !== false;
     var existingSet = buildExistingSet(opts.existingPlains);
@@ -246,7 +310,7 @@
         continue;
       }
       var cleaned = cleanReadingLine(trimmed);
-      if (!cleaned || isSeparatorRow(cleaned)) {
+      if (!cleaned || isBlankOrEmptyPrefix(cleaned) || isSeparatorRow(cleaned)) {
         skippedBlanks++;
         continue;
       }
@@ -309,7 +373,8 @@
   function parseBatchRows(rawText, opts) {
     opts = opts || {};
     var maxRows = normalizeCap(opts.maxRows, MAX_BATCH_ROWS);
-    var sourceType = (typeof opts.sourceType === 'string' && opts.sourceType.trim().toLowerCase() === 'ai') ? 'ai' : 'native';
+    // Fail-closed allowlist: empty/omitted defaults to 'native'; any non-empty value !== 'native' becomes 'ai'.
+    var sourceType = normalizeSourceType(opts.sourceType, 'native');
     var targetListening = opts.targetListening !== false;
     var targetSpeaking = opts.targetSpeaking !== false;
     var studied = opts.studied !== false;
@@ -365,7 +430,7 @@
 
       var parts = work.split('|');
       var sentence = cleanReadingLine(parts[0]);
-      if (!sentence) {
+      if (!sentence || isBlankOrEmptyPrefix(sentence)) {
         skippedBlanks++;
         continue;
       }
@@ -491,6 +556,10 @@
   var DMBatch = {
     MAX_READING_LINES: MAX_READING_LINES,
     MAX_BATCH_ROWS: MAX_BATCH_ROWS,
+    stripZwsp: stripZwsp,
+    hasHanzi: hasHanzi,
+    normalizeSentenceKey: normalizeSentenceKey,
+    buildExistingSet: buildExistingSet,
     cleanLinePrefix: cleanLinePrefix,
     stripMarkdownInline: stripMarkdownInline,
     sanitizeClozePart: sanitizeClozePart,

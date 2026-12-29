@@ -12,7 +12,10 @@
   const IDB_VERSION = 1;
   const IDB_STORE = 'blobs';
   const CARDS_KEY = 'dragonmine_cards_v1';
+  const CARDS_CORRUPT_BACKUP_KEY = 'dragonmine_cards_v1_corrupt_backup';
   const DRAFT_KEY = 'dragonmine_draft_v2';
+  const DRAFT_CORRUPT_BACKUP_KEY = 'dragonmine_draft_v2_corrupt_backup';
+  const MEDIA_REF_SCAN_RE = /media:([0-9a-f]{64}\.(?:jpg|png|webp|gif))/g;
   const GC_GRACE_MS = 60000;
   const MAX_DATA_URL_LEN = 11000000;
   const MAX_BYTES = 10000000;
@@ -277,6 +280,25 @@
     return _urlCache.get(ref) || '';
   }
 
+  function collectCorruptBackupRefs(targetSet) {
+    var refs = targetSet || new Set();
+    var ls = (typeof localStorage !== 'undefined' && localStorage) ? localStorage : getHost().localStorage;
+    if (!ls || typeof ls.getItem !== 'function') return refs;
+    var keys = [CARDS_CORRUPT_BACKUP_KEY, DRAFT_CORRUPT_BACKUP_KEY];
+    for (var i = 0; i < keys.length; i++) {
+      try {
+        var raw = ls.getItem(keys[i]);
+        if (typeof raw !== 'string' || !raw) continue;
+        MEDIA_REF_SCAN_RE.lastIndex = 0;
+        var m;
+        while ((m = MEDIA_REF_SCAN_RE.exec(raw)) !== null) {
+          refs.add('media:' + m[1]);
+        }
+      } catch (e) {}
+    }
+    return refs;
+  }
+
   function collectRefsFromStorage() {
     const refs = new Set();
     const ls = (typeof localStorage !== 'undefined' && localStorage) ? localStorage : getHost().localStorage;
@@ -305,6 +327,7 @@
         }
       }
     } catch (_) {}
+    collectCorruptBackupRefs(refs);
     return refs;
   }
 
@@ -471,6 +494,10 @@
     } catch (_) {
       return 0;
     }
+    var backupRefs = collectCorruptBackupRefs();
+    backupRefs.forEach(function(bRef) {
+      collect(bRef);
+    });
     if (hasNative()) {
       const h = getHost();
       if (!h.AndroidBridge || typeof h.AndroidBridge.pruneUnusedMedia !== 'function') return 0;

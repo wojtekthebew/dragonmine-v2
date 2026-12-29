@@ -41,20 +41,50 @@
     return ico(layout === 'list' ? 'grid' : 'list', 15) + '<span>' + (layout === 'list' ? 'Grid' : 'Feed') + '</span>';
   }
 
+  function safeHtml(html) {
+    return typeof global.safeCardHtml === 'function' ? global.safeCardHtml(html) : escH(html);
+  }
+
   // Normalize legacy inline #e2c685 highlights into theme-aware .cloze-mark spans
   function normalizeRevealHtml(html, fallbackPlain) {
     const raw = String(html || '');
     if (!raw) return escH(fallbackPlain || '');
-    return raw.replace(/<span\s+style="color:\s*#e2c685;\s*text-decoration:\s*underline">/gi, '<span class="cloze-mark">');
+    const normalized = raw.replace(/<span\s+style="color:\s*#e2c685;\s*text-decoration:\s*underline">/gi, '<span class="cloze-mark">');
+    return safeHtml(normalized);
   }
 
   function zeroedExportedDecks() {
     return { reading: 0, listening: 0, speaking: 0 };
   }
 
+  function normalizeSourceTypeVal(raw, defaultValue) {
+    if (global.DMBatch && typeof global.DMBatch.normalizeSourceType === 'function') {
+      return global.DMBatch.normalizeSourceType(raw, defaultValue);
+    }
+    if (raw == null) return defaultValue;
+    const s = String(raw).replace(/\u200B/g, '').replace(/[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/g, '');
+    if (!s) return defaultValue;
+    const folded = s.replace(/[\uFF21-\uFF3A\uFF41-\uFF5A]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).toLowerCase();
+    return folded === 'native' ? 'native' : 'ai';
+  }
+
+  function sentSourceType(s) {
+    if (!s || s.sourceType == null) return 'native';
+    return normalizeSourceTypeVal(s.sourceType, 'native');
+  }
+
   function effectiveSourceType(sc, s) {
-    if (S() && typeof S().getEffectiveSourceType === 'function') return S().getEffectiveSourceType(sc, s);
-    const isAi = v => typeof v === 'string' && v.trim().toLowerCase() === 'ai';
+    if (S() && typeof S().getEffectiveSourceType === 'function' && S().getEffectiveSourceType(sc, s) === 'ai') return 'ai';
+    const isAi = v => {
+      if (v == null) return false;
+      if (global.DMBatch && typeof global.DMBatch.normalizeSourceType === 'function') {
+        return global.DMBatch.normalizeSourceType(v, 'native') === 'ai';
+      }
+      const str = String(v).replace(/\u200B/g, '').replace(/[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/g, '');
+      if (!str) return false;
+      const folded = str.replace(/[\uFF21-\uFF3A\uFF41-\uFF5A]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).toLowerCase();
+      return folded !== 'native';
+    };
     return ((sc && isAi(sc.sourceType)) || (s && isAi(s.sourceType))) ? 'ai' : 'native';
   }
 
@@ -203,7 +233,7 @@
   }
 
   function syncBodyLock() {
-    const anyOpen = ['quickMineOverlay', 'exportSettingsOverlay', 'sceneDetailOverlay', 'wordDetailOverlay', 'searchStubOverlay'].some(id => {
+    const anyOpen = ['quickMineOverlay', 'exportSettingsOverlay', 'sceneDetailOverlay', 'wordDetailOverlay', 'searchStubOverlay', 'shotDialog', 'readerTokenSheet'].some(id => {
       const el = document.getElementById(id);
       return el && !el.hidden;
     });
@@ -296,6 +326,14 @@
   function openQuickMine() {
     const ov = document.getElementById('quickMineOverlay');
     if (ov) {
+      if (S() && typeof S().consumeCorruptDraftWarning === 'function' && S().consumeCorruptDraftWarning()) {
+        toastMsg('Saved draft was damaged and backed up to dragonmine_draft_v2_corrupt_backup');
+      } else if (S() && typeof S().consumeDraftError === 'function') {
+        const openDraftErr = S().consumeDraftError();
+        if (openDraftErr === 'quota_text_only') toastMsg('Draft text saved (image omitted: storage full)');
+        else if (openDraftErr === 'quota_preserved') toastMsg('Storage full — previous draft kept');
+        else if (openDraftErr) toastMsg('Could not save draft');
+      }
       if (typeof global.resetMineSavedState === 'function') global.resetMineSavedState();
       if (typeof global.applyMinePrefsToForm === 'function') {
         const hasDraft = !!(S() && typeof S().hasMineDraft === 'function' && S().hasMineDraft());
@@ -311,16 +349,34 @@
     const ov = document.getElementById('quickMineOverlay');
     if (ov && !ov.hidden) {
       if (global._savingScene) return true;
+      if (typeof global._closeReaderInspectorIfOpen === 'function') global._closeReaderInspectorIfOpen();
+      if (typeof document !== 'undefined' && document.body && document.body.classList) {
+        document.body.classList.remove('reader-sheet-open');
+      }
       if (typeof global._closeShotIfOpen === 'function') global._closeShotIfOpen();
       const wasSaved = typeof global.isMineSavedStateOpen === 'function' && !!global.isMineSavedStateOpen();
-      const wasDirty = !wasSaved && !!(S() && typeof S().hasMineDraft === 'function' && S().hasMineDraft());
+      const hasDraft = !!(S() && typeof S().hasMineDraft === 'function' && S().hasMineDraft());
+      const hasRbDirty = !!(typeof global._hasReadingOrBatchDirty === 'function' && global._hasReadingOrBatchDirty());
+      const wasDirty = !wasSaved && (hasDraft || hasRbDirty);
       if (typeof global.resetMineSavedState === 'function') global.resetMineSavedState();
       if (S() && S().saveMineDraftNow) S().saveMineDraftNow();
+      const corruptDraft = !!(S() && typeof S().consumeCorruptDraftWarning === 'function' && S().consumeCorruptDraftWarning());
+      const draftErr = (S() && typeof S().consumeDraftError === 'function') ? S().consumeDraftError() : '';
       ov.hidden = true;
       syncBodyLock();
       syncDraftDot();
       if (activeTab === 'home') renderHome();
-      if (wasDirty && typeof toastMsg === 'function') toastMsg('Draft saved');
+      if (corruptDraft) {
+        toastMsg('Saved draft was damaged and backed up to dragonmine_draft_v2_corrupt_backup');
+      } else if (draftErr === 'quota_text_only') {
+        toastMsg('Draft text saved (image omitted: storage full)');
+      } else if (draftErr === 'quota_preserved') {
+        toastMsg('Storage full — previous draft kept');
+      } else if (draftErr) {
+        toastMsg('Could not save draft');
+      } else if (wasDirty && typeof toastMsg === 'function') {
+        toastMsg('Draft saved');
+      }
       return true;
     }
     return false;
@@ -365,6 +421,7 @@
     if (global._closeShotIfOpen && global._closeShotIfOpen()) return true;
     if (closeGlobalSearch()) return true;
     if (closeExportSettings()) return true;
+    if (global._closeReaderInspectorIfOpen && global._closeReaderInspectorIfOpen()) return true;
     if (closeQuickMine()) return true;
 
     const sd = document.getElementById('sceneDetailOverlay');
@@ -501,7 +558,7 @@
                   '</button>' +
                   '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(heroSent.plain) + '" aria-label="Speak sentence">' + ico('volume', 17) + '</button>' +
                 '</div>' +
-                (heroSent.pinyinHtml ? '<div class="home-hero-py">' + heroSent.pinyinHtml + '</div>' : '') +
+                (heroSent.pinyinHtml ? '<div class="home-hero-py">' + safeHtml(heroSent.pinyinHtml) + '</div>' : '') +
                 ((heroSent.hint || hero.meaning) ? '<div class="home-hero-gloss">' + escH(heroSent.hint || hero.meaning) + '</div>' : '')
               : '') +
             '<div class="home-hero-foot">' +
@@ -539,7 +596,7 @@
                   '<span class="hw-zi" lang="zh-Hans">' + escH(w.headword) + '</span>' +
                   '<span class="hw-count">' + w.encounterCount + '×</span>' +
                 '</span>' +
-                (w.pinyinHtml ? '<span class="hw-py">' + w.pinyinHtml + '</span>' : '') +
+                (w.pinyinHtml ? '<span class="hw-py">' + safeHtml(w.pinyinHtml) + '</span>' : '') +
                 (w.meaning ? '<span class="hw-mean">' + escH(w.meaning) + '</span>' : '') +
               '</button>'
             ).join('') + '</div>'
@@ -559,7 +616,7 @@
               '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">' +
                 '<button type="button" class="row-btn-plain" style="flex:1;min-width:0" data-open-scene="' + escA(s.sceneId) + '">' +
                   '<span class="dialogue-zh" style="display:block;font-size:1.0625rem" lang="zh-Hans">' + escH(s.plain) + '</span>' +
-                  (s.pinyinHtml ? '<span class="dialogue-py" style="display:block">' + s.pinyinHtml + '</span>' : '') +
+                  (s.pinyinHtml ? '<span class="dialogue-py" style="display:block">' + safeHtml(s.pinyinHtml) + '</span>' : '') +
                   '<span class="mini" style="display:block;margin-top:3px">' + escH(s.sceneTitle) + '</span>' +
                 '</button>' +
                 '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
@@ -825,7 +882,17 @@
     const srcEl = document.getElementById('sdSourceSel');
     const prevSource = effectiveSourceType(scView);
     const hasAiSent = Array.isArray(scView.sentences) && scView.sentences.some(s => s && effectiveSourceType(null, s) === 'ai');
-    const sourceType = srcEl ? (String(srcEl.value || '').trim().toLowerCase() === 'ai' ? 'ai' : 'native') : prevSource;
+    const normSrc = v => {
+      if (global.DMBatch && typeof global.DMBatch.normalizeSourceType === 'function') {
+        return global.DMBatch.normalizeSourceType(v, 'native');
+      }
+      if (v == null) return 'native';
+      const str = String(v).replace(/\u200B/g, '').replace(/[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/g, '');
+      if (!str) return 'native';
+      const folded = str.replace(/[\uFF21-\uFF3A\uFF41-\uFF5A]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).toLowerCase();
+      return folded === 'native' ? 'native' : 'ai';
+    };
+    const sourceType = srcEl ? normSrc(srcEl.value) : prevSource;
     const studiedEl = document.getElementById('sdStudiedChk');
     const studied = studiedEl ? !!studiedEl.checked : cardIsStudied(scView);
     const dkIds = [['reading', 'sdDeckReadingChk'], ['listening', 'sdDeckListeningChk'], ['speaking', 'sdDeckSpeakingChk'], ['legacy', 'sdDeckLegacyChk']];
@@ -834,12 +901,12 @@
       ? dkIds.filter(([, id]) => { const el = document.getElementById(id); return !!(el && el.checked); }).map(([k]) => k)
       : (Array.isArray(scView.targetDecks) ? scView.targetDecks.slice() : []);
 
-    const blockingAiSent = hasAiSent && !(prevSource === 'ai' && sourceType === 'native');
+    const blockingAiSent = hasAiSent;
     if ((sourceType === 'ai' || blockingAiSent) && nextTargetDecks.includes('speaking')) {
       syncSdAiSpeakWarn();
       toastMsg(sourceType === 'ai'
         ? 'AI variations cannot target 3. Chinese Speaking. Uncheck Speaking or switch Source to Native.'
-        : 'AI-tagged line(s) in this scene cannot target 3. Chinese Speaking. Uncheck Speaking first.');
+        : 'AI-tagged line(s) in this scene cannot target 3. Chinese Speaking. Toggle those line(s) to Native or uncheck Speaking first.');
       return;
     }
 
@@ -858,21 +925,13 @@
       const prevCtx = ['off', 'front', 'back'].includes(c.contextMode) ? c.contextMode : 'default';
       const prevDecksKey = Array.isArray(c.targetDecks) ? c.targetDecks.slice().sort().join(',') : '';
       const nextDecksKey = nextTargetDecks.slice().sort().join(',');
-      const contentChanged = (title !== prevMeaning) || (hmm !== prevHmm) || (frontHint !== prevFh) || (ctxMode !== prevCtx) || (sourceType !== prevSource) || (nextDecksKey !== prevDecksKey);
+      const decksChanged = nextDecksKey !== prevDecksKey;
+      const contentChanged = (title !== prevMeaning) || (hmm !== prevHmm) || (frontHint !== prevFh) || (ctxMode !== prevCtx) || (sourceType !== prevSource);
       c.meaning = title;
       c.hmm = hmm;
       c.sceneFrontHint = frontHint;
       c.studied = studied;
-      if (sourceType === 'ai') {
-        c.sourceType = 'ai';
-      } else {
-        c.sourceType = 'native';
-        if (prevSource === 'ai' && Array.isArray(c.sentences)) {
-          c.sentences.forEach(s => {
-            if (s && typeof s.sourceType === 'string' && /^\s*ai\s*$/i.test(s.sourceType)) delete s.sourceType;
-          });
-        }
-      }
+      c.sourceType = sourceType === 'ai' ? 'ai' : 'native';
       if (hasDeckInputs) {
         if (nextTargetDecks.length) c.targetDecks = nextTargetDecks;
         else delete c.targetDecks;
@@ -890,6 +949,8 @@
         });
         c.exported = false;
         c.exportedDecks = zeroedExportedDecks();
+      } else if (decksChanged && S() && typeof S().isCardFullyExportedForTargets === 'function') {
+        c.exported = !!S().isCardFullyExportedForTargets(c);
       }
       if (!global.saveCards(cards)) return;
     }
@@ -1064,9 +1125,17 @@
       const sIdx = card.sentences.findIndex(s => s.id === sdEditTarget.sentenceId);
       if (sIdx < 0) return;
       const prevSent = card.sentences[sIdx];
-      const prevSourceType = (prevSent && typeof prevSent.sourceType === 'string' && prevSent.sourceType.trim())
-        ? (prevSent.sourceType.trim().toLowerCase() === 'ai' ? 'ai' : prevSent.sourceType.trim())
-        : '';
+      const hasPrevSrc = prevSent && prevSent.sourceType !== undefined && prevSent.sourceType !== null;
+      const normSrc = v => {
+        if (global.DMBatch && typeof global.DMBatch.normalizeSourceType === 'function') {
+          return global.DMBatch.normalizeSourceType(v, 'native');
+        }
+        const str = String(v).replace(/\u200B/g, '').replace(/[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/g, '');
+        if (!str) return 'native';
+        const folded = str.replace(/[\uFF21-\uFF3A\uFF41-\uFF5A]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).toLowerCase();
+        return folded === 'native' ? 'native' : 'ai';
+      };
+      const prevSourceType = hasPrevSrc ? normSrc(prevSent.sourceType) : '';
       recs.forEach((r, i) => {
         r.id = i === 0 ? prevSent.id : global.freshId();
         if (prevSourceType) r.sourceType = prevSourceType;
@@ -1083,6 +1152,47 @@
     if (typeof global.refreshUI === 'function') global.refreshUI();
     renderSceneDetail();
     toastMsg(msg);
+  }
+
+  function setSdSentenceSource(sceneId, sentenceId, rawSrc) {
+    if (!sceneId || !sentenceId) return;
+    const nextSrc = normalizeSourceTypeVal(rawSrc, 'native');
+    const cards = global.loadCards();
+    const card = cards.find(x => x && x.id === sceneId);
+    if (!card || !Array.isArray(card.sentences)) return;
+    const sent = card.sentences.find((s, idx) => s && ((s.id || (card.id + '_s' + idx)) === sentenceId));
+    if (!sent) return;
+    if (sentSourceType(sent) === nextSrc && sent.sourceType === nextSrc) return;
+    sent.sourceType = nextSrc;
+    card.exported = false;
+    card.exportedDecks = zeroedExportedDecks();
+    if (!global.saveCards(cards)) return;
+    S().recordActivity('Marked line as ' + (nextSrc === 'ai' ? 'AI' : 'Native'));
+    const ov = document.getElementById('sceneDetailOverlay');
+    if (ov) {
+      const rows = Array.from(ov.querySelectorAll('[data-sd-sent-row]'));
+      const row = rows.find(el => el.getAttribute('data-sd-sent-row') === sentenceId);
+      if (row) {
+        Array.from(row.querySelectorAll('[data-sd-sent-src]')).forEach(btn => {
+          const isMatch = btn.getAttribute('data-sd-sent-src') === nextSrc;
+          btn.classList.toggle('active', isMatch);
+          btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+        });
+        const badge = row.querySelector('[data-sd-sent-ai-badge]');
+        if (badge) badge.hidden = (nextSrc !== 'ai');
+      }
+    }
+    syncSdAiSpeakWarn();
+    syncDraftDot();
+    renderActiveTab();
+    if (typeof global.syncExportDeckCounts === 'function') global.syncExportDeckCounts();
+    const spEl = document.getElementById('sdDeckSpeakingChk');
+    const spActive = (spEl && spEl.checked) || (Array.isArray(card.targetDecks) && card.targetDecks.includes('speaking'));
+    if (nextSrc === 'ai' && spActive) {
+      toastMsg('Line marked AI — Speaking export is blocked until changed or unchecked');
+    } else {
+      toastMsg(nextSrc === 'ai' ? 'Line marked AI' : 'Line marked Native');
+    }
   }
 
   function pruneDeletedSentenceFromCollections(sceneId, sentenceId) {
@@ -1200,8 +1310,12 @@
     if (sdSource === 'ai') metaParts.push('AI variation');
     if (!sc._localOnly && !sc._archived && !sdStudied) metaParts.push('To Study');
     if (sdTargetDecks.length) {
-      const dkLblMap = { reading: 'Reading', listening: 'Listening', speaking: 'Speaking', legacy: 'Legacy' };
-      metaParts.push('Decks: ' + sdTargetDecks.map(d => dkLblMap[d] || d).join(' / '));
+      const dkLblMap = Object.create(null);
+      dkLblMap.reading = 'Reading';
+      dkLblMap.listening = 'Listening';
+      dkLblMap.speaking = 'Speaking';
+      dkLblMap.legacy = 'Legacy';
+      metaParts.push('Decks: ' + sdTargetDecks.map(d => Object.prototype.hasOwnProperty.call(dkLblMap, d) ? dkLblMap[d] : d).join(' / '));
     }
 
     const sdDeckMarks = sceneDeckMarksHtml(sc);
@@ -1244,16 +1358,16 @@
         (sc.sentences || []).map((s, idx) => {
           const lineSentWords = S().extractSentenceWords(s);
           const tWords = lineSentWords.length ? lineSentWords : (idx === 0 ? effSentTargetWords(sc, s) : []);
-          const lineIsAi = effectiveSourceType(sc, s) === 'ai' && typeof s.sourceType === 'string' && /^\s*ai\s*$/i.test(s.sourceType);
+          const lineIsAi = !!(s && s.sourceType != null && sentSourceType(s) === 'ai');
           return '<div class="dialogue-row">' +
             '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
               '<div style="flex:1;min-width:0">' +
                 '<div class="dialogue-zh" lang="zh-Hans">' +
                   (sdHideTargets
-                    ? (s.maskedHtml || escH(s.plain))
+                    ? (s.maskedHtml ? safeHtml(s.maskedHtml) : escH(s.plain))
                     : normalizeRevealHtml(s.revealHtml, s.plain)) +
                 '</div>' +
-                (!sdHideTargets && s.pinyinHtml ? '<div class="dialogue-py">' + s.pinyinHtml + '</div>' : '') +
+                (!sdHideTargets && s.pinyinHtml ? '<div class="dialogue-py">' + safeHtml(s.pinyinHtml) + '</div>' : '') +
                 (s.hint ? '<div class="dialogue-hint">' + escH(s.hint) + '</div>' : '') +
               '</div>' +
               '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
@@ -1282,7 +1396,7 @@
               return '<button type="button" class="sent-row row-btn-plain sd-word-row" data-open-word="' + escA(hw) + '">' +
                 '<span style="min-width:0;flex:1">' +
                   '<span lang="zh-Hans" style="font-family:var(--font-hanzi-serif);font-size:1.1875rem;font-weight:700;color:var(--text)">' + escH(hw) + '</span>' +
-                  ((wObj && wObj.pinyinHtml) ? ' <span style="font-size:0.8125rem;margin-left:6px">' + wObj.pinyinHtml + '</span>' : '') +
+                  ((wObj && wObj.pinyinHtml) ? ' <span style="font-size:0.8125rem;margin-left:6px">' + safeHtml(wObj.pinyinHtml) + '</span>' : '') +
                   ((wObj && wObj.meaning) ? '<span class="mini" style="display:block;margin-top:2px">' + escH(wObj.meaning) + '</span>' : '') +
                 '</span>' +
                 (wObj ? '<span class="mini" style="font-variant-numeric:tabular-nums;flex-shrink:0">' + wObj.encounterCount + '×</span>' : '') +
@@ -1296,7 +1410,11 @@
         '<pre class="disclosure-body" lang="zh-Hans" style="white-space:pre-wrap;font-family:var(--font-hanzi);margin:0 0 12px">' + escH(ocrText || 'No text recorded') + '</pre>' +
       '</details>';
 
-    const sdShowAiSpeakWarn = sdSource === 'ai' && sdTargetDecks.includes('speaking');
+    const sdHasAiSent = Array.isArray(sc.sentences) && sc.sentences.some(s => s && sentSourceType(s) === 'ai');
+    const sdShowAiSpeakWarn = (sdSource === 'ai' || sdHasAiSent) && sdTargetDecks.includes('speaking');
+    const sdAiSpeakWarnText = sdSource === 'ai'
+      ? 'AI variations cannot target 3. Chinese Speaking. Uncheck Speaking or switch Source to Native.'
+      : 'AI-tagged line(s) in this scene cannot target 3. Chinese Speaking. Toggle those line(s) to Native or uncheck Speaking.';
     const editHtml =
       '<div class="edit-panel">' +
         '<div class="edit-panel-head">' +
@@ -1306,7 +1424,7 @@
 
         '<div style="margin-bottom:14px">' +
           '<label for="sdTitleIn" class="mini" style="display:block;margin-bottom:4px;font-weight:600">Title / Meaning</label>' +
-          '<input id="sdTitleIn" type="text" value="' + escA(sc.meaning || sc._title) + '" placeholder="Scene title / meaning..." style="margin-bottom:10px">' +
+          '<input id="sdTitleIn" type="text" value="' + escA(sc.meaning || '') + '" placeholder="' + escA(sc._title || 'Scene title / meaning...') + '" style="margin-bottom:10px">' +
           '<label for="sdHmmIn" class="mini" style="display:block;margin-bottom:4px;font-weight:600">Memory Cue (Actor / Prop / Set)</label>' +
           '<input id="sdHmmIn" type="text" value="' + escA(sc.hmm || '') + '" placeholder="Optional memory cue..." style="margin-bottom:10px">' +
           '<label for="sdNotesIn" class="mini" style="display:block;margin-bottom:4px;font-weight:600">Personal Notes</label>' +
@@ -1333,7 +1451,7 @@
               '<label class="mine-adv-check"><input id="sdDeckSpeakingChk" type="checkbox"' + (sdTargetDecks.includes('speaking') ? ' checked' : '') + '><span>Speaking</span></label>' +
               '<label class="mine-adv-check"><input id="sdDeckLegacyChk" type="checkbox"' + (sdTargetDecks.includes('legacy') ? ' checked' : '') + '><span>Legacy</span></label>' +
             '</div>' +
-            '<div id="sdAiSpeakWarn" class="batch-warn-banner" role="alert"' + (sdShowAiSpeakWarn ? '' : ' hidden') + '>AI variations cannot target 3. Chinese Speaking. Uncheck Speaking or switch Source to Native.</div>' +
+            '<div id="sdAiSpeakWarn" class="batch-warn-banner" role="alert"' + (sdShowAiSpeakWarn ? '' : ' hidden') + '>' + escH(sdAiSpeakWarnText) + '</div>' +
           '</div>' +
           '<label class="toggle-row" style="padding:6px 0"><span>Already studied (ready for export)</span><input id="sdStudiedChk" type="checkbox" style="width:18px;height:18px"' + (sdStudied ? ' checked' : '') + '></label>' +
           '<label class="toggle-row" style="padding:6px 0"><span>Local only (skip Anki export)</span><input id="sdLocalChk" type="checkbox" style="width:18px;height:18px"' + (sc._localOnly ? ' checked' : '') + '></label>' +
@@ -1358,10 +1476,18 @@
               return renderSdInlineEditorHtml(false);
             }
             const tWords = effSentTargetWords(sc, s);
-            return '<div class="sent-row" style="cursor:default">' +
-              '<div lang="zh-Hans" style="font-family:var(--font-hanzi);font-size:1rem;font-weight:600;color:var(--text)">' + escH(s.plain) + '</div>' +
+            const sIsAi = sentSourceType(s) === 'ai';
+            return '<div class="sent-row" style="cursor:default" data-sd-sent-row="' + escA(sid) + '">' +
+              '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">' +
+                '<div lang="zh-Hans" style="flex:1;min-width:0;overflow-wrap:anywhere;font-family:var(--font-hanzi);font-size:1rem;font-weight:600;color:var(--text)">' + escH(s.plain) + '</div>' +
+                '<span class="sc-micro sc-micro--ai" data-sd-sent-ai-badge="' + escA(sid) + '"' + (sIsAi ? '' : ' hidden') + '>AI</span>' +
+              '</div>' +
               '<div class="mini" style="margin-top:2px">' + (tWords.length ? 'Target: ' + escH(tWords.join(', ')) : (sdNeedsCloze ? 'No cloze yet' : 'Reading / Listening line')) + (s.hint ? ' · ' + escH(s.hint) : '') + '</div>' +
-              '<div class="row-gap" style="margin-top:6px">' +
+              '<div class="row-gap" style="margin-top:6px;flex-wrap:wrap;align-items:center">' +
+                '<div class="seg-inline" role="group" aria-label="Line provenance">' +
+                  '<button type="button" class="' + (!sIsAi ? 'active' : '') + '" aria-pressed="' + (!sIsAi ? 'true' : 'false') + '" data-sd-sent-src-id="' + escA(sid) + '" data-sd-sent-src="native">Native</button>' +
+                  '<button type="button" class="' + (sIsAi ? 'active' : '') + '" aria-pressed="' + (sIsAi ? 'true' : 'false') + '" data-sd-sent-src-id="' + escA(sid) + '" data-sd-sent-src="ai">AI</button>' +
+                '</div>' +
                 '<button type="button" class="btn btn-ghost btn-xs" data-sd-edit="' + escA(sid) + '">Edit line</button>' +
                 ((sc.sentences || []).length > 1 ? '<button type="button" class="btn btn-danger btn-xs btn-split-danger" data-sd-del="' + escA(sid) + '">Delete</button>' : '') +
               '</div>' +
@@ -1418,7 +1544,24 @@
     if (!warn) return;
     const srcEl = document.getElementById('sdSourceSel');
     const spEl = document.getElementById('sdDeckSpeakingChk');
-    warn.hidden = !(srcEl && srcEl.value === 'ai' && spEl && spEl.checked);
+    const spChecked = !!(spEl && spEl.checked);
+    const cardIsAi = !!(srcEl && normalizeSourceTypeVal(srcEl.value, 'native') === 'ai');
+    let hasAiSent = false;
+    if (activeSceneId && S() && typeof S().getScenes === 'function') {
+      const scView = S().getScenes().find(x => x && x.id === activeSceneId);
+      if (scView && Array.isArray(scView.sentences)) {
+        hasAiSent = scView.sentences.some(s => s && sentSourceType(s) === 'ai');
+      }
+    }
+    if (spChecked && cardIsAi) {
+      warn.textContent = 'AI variations cannot target 3. Chinese Speaking. Uncheck Speaking or switch Source to Native.';
+      warn.hidden = false;
+    } else if (spChecked && hasAiSent) {
+      warn.textContent = 'AI-tagged line(s) in this scene cannot target 3. Chinese Speaking. Toggle those line(s) to Native or uncheck Speaking.';
+      warn.hidden = false;
+    } else {
+      warn.hidden = true;
+    }
   }
 
   // Delegated listeners for Scene Detail actions
@@ -1433,6 +1576,11 @@
     });
     ov.addEventListener('click', e => {
       if (!activeSceneId) return;
+      const sentSrcBtn = e.target.closest('[data-sd-sent-src]');
+      if (sentSrcBtn) {
+        setSdSentenceSource(activeSceneId, sentSrcBtn.getAttribute('data-sd-sent-src-id') || '', sentSrcBtn.getAttribute('data-sd-sent-src') || 'native');
+        return;
+      }
       const readyBtn = e.target.closest('[data-sd-mark-ready]');
       if (readyBtn) { markSceneReady(readyBtn.getAttribute('data-sd-mark-ready')); return; }
       if (e.target.closest('#sdEditToggleBtn')) { toggleSdEditMode(); return; }
@@ -1539,7 +1687,7 @@
         '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
           '<div style="flex:1;min-width:0">' +
             '<button type="button" class="dialogue-zh row-btn-plain" lang="zh-Hans" data-open-scene="' + escA(s.sceneId) + '">' + escH(s.plain) + '</button>' +
-            (s.pinyinHtml ? '<div class="dialogue-py">' + s.pinyinHtml + '</div>' : '') +
+            (s.pinyinHtml ? '<div class="dialogue-py">' + safeHtml(s.pinyinHtml) + '</div>' : '') +
             (s.hint ? '<div class="dialogue-hint">' + escH(s.hint) + '</div>' : '') +
           '</div>' +
           '<button type="button" class="btn btn-ghost btn-icon btn-sm" style="flex-shrink:0;margin:-4px -6px 0 0" data-speak="' + escA(s.plain) + '" aria-label="Speak sentence">' + ico('volume', 16) + '</button>' +
@@ -1677,7 +1825,7 @@
             '<button type="button" class="col-item-open" data-open-word="' + escA(hw) + '">' +
               '<span class="col-item-head">' +
                 '<span class="col-item-zh" lang="zh-Hans">' + escH(hw) + '</span>' +
-                (w && w.pinyinHtml ? '<span class="col-item-py">' + w.pinyinHtml + '</span>' : (w && w.pinyin ? '<span class="mini col-item-py">' + escH(w.pinyin) + '</span>' : '')) +
+                (w && w.pinyinHtml ? '<span class="col-item-py">' + safeHtml(w.pinyinHtml) + '</span>' : (w && w.pinyin ? '<span class="mini col-item-py">' + escH(w.pinyin) + '</span>' : '')) +
               '</span>' +
               (w && w.meaning ? '<span class="col-item-sub">' + escH(w.meaning) + '</span>' : '<span class="mini col-item-sub">Word</span>') +
             '</button>' +
@@ -2168,6 +2316,11 @@
       if (openCharEl) {
         e.stopPropagation();
         closeGlobalSearch();
+        const qm = document.getElementById('quickMineOverlay');
+        if (qm && !qm.hidden) {
+          closeQuickMine();
+          if (!qm.hidden) return;
+        }
         if (W() && typeof W().openCharDetail === 'function') W().openCharDetail(openCharEl.getAttribute('data-open-char'));
         return;
       }
@@ -2175,6 +2328,11 @@
       if (openWordEl) {
         e.stopPropagation();
         closeGlobalSearch();
+        const qm = document.getElementById('quickMineOverlay');
+        if (qm && !qm.hidden) {
+          closeQuickMine();
+          if (!qm.hidden) return;
+        }
         if (W() && W().openWordDetail) W().openWordDetail(openWordEl.getAttribute('data-open-word'));
         return;
       }
@@ -2208,6 +2366,7 @@
     tabState,
     pushCurrentView,
     syncBodyLock,
+    closeQuickMine,
     back,
     getActiveTab: () => activeTab
   };

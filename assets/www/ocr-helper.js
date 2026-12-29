@@ -3,6 +3,8 @@
   var activeWorker = null;
   var activeOnStatus = null;
   var rejectActiveInit = null;
+  var activeJobReject = null;
+  var JOB_TIMEOUT_MS = 45000;
   var workerGeneration = 0;
   var jobQueue = Promise.resolve();
 
@@ -23,15 +25,24 @@
     if (err.type) return "Worker " + err.type;
     try { return JSON.stringify(err); } catch (_) { return String(err); }
   }
-  function resetWorker(expectedGen) {
+  function resetWorker(expectedGen, err) {
     if (typeof expectedGen === "number" && expectedGen !== workerGeneration) return;
     workerGeneration++;
     var w = activeWorker;
+    var initReject = rejectActiveInit;
+    var jobReject = activeJobReject;
     activeWorker = null;
     workerPromise = null;
     rejectActiveInit = null;
+    activeJobReject = null;
     if (w && typeof w.terminate === "function") {
       try { w.terminate(); } catch (_) {}
+    }
+    if (initReject) {
+      try { initReject(err || new Error("OCR worker reset")); } catch (e) {}
+    }
+    if (jobReject) {
+      try { jobReject(err || new Error("OCR worker reset")); } catch (e2) {}
     }
   }
   async function preprocessForOcr(imageSource, subtitleOnly) {
@@ -107,7 +118,7 @@
             if (rejectActiveInit) {
               rejectActiveInit(err);
             } else {
-              resetWorker(gen);
+              resetWorker(gen, err);
             }
           }
         });
@@ -143,11 +154,48 @@
         var worker = await getWorker();
         genBefore = workerGeneration;
         var src = await preprocessForOcr(imageSource, opts && opts.subtitleOnly);
-        var res = await worker.recognize(src);
+        var res = await new Promise(function(resolve, reject) {
+          var settled = false;
+          var timer = null;
+          function cleanup() {
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (activeJobReject === failJob) {
+              activeJobReject = null;
+            }
+          }
+          function failJob(err) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err instanceof Error ? err : new Error(fmtErr(err)));
+          }
+          activeJobReject = failJob;
+          timer = setTimeout(function() {
+            failJob(new Error("OCR timed out after 45s"));
+          }, JOB_TIMEOUT_MS);
+          var recognizePromise;
+          try {
+            recognizePromise = worker.recognize(src);
+          } catch (syncErr) {
+            failJob(syncErr);
+            return;
+          }
+          Promise.resolve(recognizePromise).then(function(r) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(r);
+          }, function(err) {
+            failJob(err);
+          });
+        });
         return cleanChineseOcr(res && res.data ? res.data.text : "", opts && opts.hanziOnly);
       } catch (err) {
         if (genBefore === -1 || genBefore === workerGeneration) {
-          resetWorker(genBefore === -1 ? workerGeneration : genBefore);
+          resetWorker(genBefore === -1 ? workerGeneration : genBefore, err);
         }
         throw new Error(fmtErr(err));
       } finally {

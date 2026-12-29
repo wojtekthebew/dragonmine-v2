@@ -54,6 +54,7 @@ public class MainActivity extends Activity {
     private static final String MIGRATE_URL = "file:///android_asset/www/migrate.html";
     private static final String PENDING_MIGRATION_FILE = "pending_migration.json";
     private static final String LEGACY_PENDING_MIGRATION_KEY = "pendingMigrationJson";
+    static final String MIGRATION_ERROR_SENTINEL = "__DM_MIGRATION_ERROR__";
     private static final int MAX_MIGRATION_CHARS = 33554432;
     private static final long MAX_MIGRATION_FILE_BYTES = 100_663_296L;
     private static final int MAX_BACKUP_BYTES = 33554432;
@@ -187,12 +188,15 @@ public class MainActivity extends Activity {
                     Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
                     String[] accepts = fileChooserParams == null ? new String[0] : fileChooserParams.getAcceptTypes();
-                    boolean isJson = accepts != null && (Arrays.asList(accepts).contains("application/json") || Arrays.asList(accepts).contains(".json"));
-                    intent.setType(isJson ? "*/*" : "image/*");
+                    FileChooserIntentSpec spec = resolveFileChooserIntentSpec(accepts);
+                    intent.setType(spec.mimeType);
+                    if (spec.extraMimeTypes != null && spec.extraMimeTypes.length > 0) {
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, spec.extraMimeTypes);
+                    }
                     if (fileChooserParams != null && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
                         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                     }
-                    startActivityForResult(Intent.createChooser(intent, isJson ? "Pick Backup JSON" : "Pick Screenshot"), FILE_CHOOSER_REQ);
+                    startActivityForResult(Intent.createChooser(intent, spec.title), FILE_CHOOSER_REQ);
                     return true;
                 } catch (Exception e) {
                     filePathCallback = null;
@@ -263,6 +267,66 @@ public class MainActivity extends Activity {
         if (path.endsWith(".woff2")) return "font/woff2";
         if (path.endsWith(".json")) return "application/json";
         return "application/octet-stream";
+    }
+
+    static final class FileChooserIntentSpec {
+        final String mimeType;
+        final String title;
+        final String[] extraMimeTypes;
+
+        FileChooserIntentSpec(String mimeType, String title, String[] extraMimeTypes) {
+            this.mimeType = mimeType;
+            this.title = title;
+            this.extraMimeTypes = extraMimeTypes;
+        }
+    }
+
+    static FileChooserIntentSpec resolveFileChooserIntentSpec(String[] accepts) {
+        boolean hasJson = false;
+        boolean hasText = false;
+        boolean hasAudio = false;
+        boolean hasAudioExt = false;
+        boolean hasImage = false;
+        if (accepts != null) {
+            for (String raw : accepts) {
+                if (raw == null) continue;
+                for (String part : raw.split(",")) {
+                    String tok = part.trim().toLowerCase(Locale.ROOT);
+                    if (tok.isEmpty()) continue;
+                    if ("application/json".equals(tok) || ".json".equals(tok)) {
+                        hasJson = true;
+                    } else if (".srt".equals(tok) || ".vtt".equals(tok) || ".txt".equals(tok)
+                        || "text/*".equals(tok) || "text/plain".equals(tok)
+                        || "text/vtt".equals(tok) || "application/x-subrip".equals(tok)) {
+                        hasText = true;
+                    } else if (tok.startsWith("audio/")) {
+                        hasAudio = true;
+                    } else if (".mp3".equals(tok) || ".m4a".equals(tok) || ".wav".equals(tok) || ".ogg".equals(tok)) {
+                        hasAudio = true;
+                        hasAudioExt = true;
+                    } else if (tok.startsWith("image/") || ".jpg".equals(tok) || ".jpeg".equals(tok)
+                        || ".png".equals(tok) || ".webp".equals(tok) || ".gif".equals(tok)) {
+                        hasImage = true;
+                    }
+                }
+            }
+        }
+        if (hasJson) {
+            return new FileChooserIntentSpec("*/*", "Pick Backup JSON", null);
+        }
+        if (hasText && !hasImage && !hasAudio) {
+            return new FileChooserIntentSpec("*/*", "Pick Transcript / Subtitle", null);
+        }
+        if (hasAudio && !hasImage && !hasText) {
+            return new FileChooserIntentSpec(hasAudioExt ? "*/*" : "audio/*", "Pick Audio Clip", null);
+        }
+        if (hasImage && !hasText && !hasAudio) {
+            return new FileChooserIntentSpec("image/*", "Pick Screenshot", null);
+        }
+        if (hasText || hasAudio || hasImage) {
+            return new FileChooserIntentSpec("*/*", "Pick File", null);
+        }
+        return new FileChooserIntentSpec("image/*", "Pick Screenshot", null);
     }
 
     @Override
@@ -482,7 +546,9 @@ public class MainActivity extends Activity {
             synchronized (migrationLock) {
                 if (!migrationPage) return;
                 String errorToast = null;
-                if (json == null || json.length() > MAX_MIGRATION_CHARS) {
+                if (json == null || MIGRATION_ERROR_SENTINEL.equals(json)) {
+                    errorToast = "Legacy migration could not read staged data; retrying on next launch";
+                } else if (json.length() > MAX_MIGRATION_CHARS) {
                     errorToast = "Legacy data exceeds 32 MB migration cap; export a backup from v1.16 if needed";
                 } else {
                     File migFile = new File(getFilesDir(), PENDING_MIGRATION_FILE);
@@ -494,13 +560,19 @@ public class MainActivity extends Activity {
                             fileReady = true;
                         } else {
                             tmp = File.createTempFile("dm_mig_", ".tmp", getFilesDir());
-                            try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(tmp), 16384)) {
+                            try (FileOutputStream fos = new FileOutputStream(tmp);
+                                 BufferedOutputStream bos = new BufferedOutputStream(fos, 16384)) {
                                 writeUtf8Chunked(json, 0, json.length(), bos);
                                 bos.flush();
+                                fos.getFD().sync();
                             }
-                            if (migFile.exists()) migFile.delete();
                             if (!tmp.renameTo(migFile)) {
-                                throw new IOException("Cannot finalize migration file");
+                                if (migFile.exists()) {
+                                    migFile.delete();
+                                }
+                                if (!tmp.renameTo(migFile)) {
+                                    throw new IOException("Cannot finalize migration file");
+                                }
                             }
                             fileReady = true;
                         }

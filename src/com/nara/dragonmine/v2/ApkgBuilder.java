@@ -16,6 +16,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -50,13 +51,43 @@ public class ApkgBuilder {
     private static final String SEP = "\u001f";
     private static final Pattern SAFE_TAG = Pattern.compile("<span class=\"(?:blank|t[0-4](?: py-cloze)?|py-cloze(?: t[0-4])?)\">|<span style=\"color:#e2c685;text-decoration:underline\">|</span>|<br\\s*/?>");
     private static final Pattern CLOZE_PATTERN = Pattern.compile("\\{\\{c([1-9][0-9]{0,2})::([^:}][^}]*)\\}\\}");
-    private static final Pattern CLOZE_INNER_PATTERN = Pattern.compile("\\{\\{c[0-9]{1,3}::([^{}]*)\\}\\}");
     private static final Pattern EDGE_PUNCT_PATTERN = Pattern.compile("^[\\p{P}\\s]+|[\\p{P}\\s]+$");
     private static final Pattern EDGE_UNICODE_WS_PATTERN = Pattern.compile("^[\\s\\u00A0\\u200B\\u3000\\uFEFF]+|[\\s\\u00A0\\u200B\\u3000\\uFEFF]+$");
 
     private static String stripUnicodeWs(String s) {
         if (s == null || s.isEmpty()) return "";
         return EDGE_UNICODE_WS_PATTERN.matcher(s).replaceAll("");
+    }
+
+    static String normalizeSourceType(String s) {
+        if (s == null || s.isEmpty()) return "";
+        String norm = Normalizer.normalize(s, Normalizer.Form.NFKC);
+        StringBuilder sb = new StringBuilder(norm.length());
+        for (int i = 0; i < norm.length(); ) {
+            int cp = norm.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isWhitespace(cp)
+                || Character.isSpaceChar(cp)
+                || Character.getType(cp) == Character.FORMAT
+                || Character.isISOControl(cp)) {
+                continue;
+            }
+            sb.appendCodePoint(cp);
+        }
+        return sb.toString().toLowerCase(Locale.ROOT);
+    }
+
+    static boolean isAllowedSpeakingSource(Object raw) {
+        if (!(raw instanceof String)) return false;
+        String norm = normalizeSourceType((String) raw);
+        return norm.isEmpty() || "native".equals(norm);
+    }
+
+    private static String optStr(JSONObject o, String k, String def) {
+        if (o == null || !o.has(k) || o.isNull(k)) {
+            return def;
+        }
+        return o.optString(k, def);
     }
     private static final Object MEDIA_LOCK = new Object();
     private static final Pattern MEDIA_REF_PATTERN = Pattern.compile("^media:([0-9a-f]{64}\\.(jpg|png|webp|gif))$");
@@ -73,8 +104,8 @@ public class ApkgBuilder {
             throw new IllegalArgumentException("Export too large");
         }
         JSONObject payload = new JSONObject(payloadJson);
-        String deckName = payload.optString("deckName", "DragonMine Chinese");
-        String mode = payload.optString("mode", "separate");
+        String deckName = optStr(payload, "deckName", "DragonMine Chinese");
+        String mode = optStr(payload, "mode", "separate");
         boolean includeTts = payload.optBoolean("includeTts", true);
         boolean storyContext = payload.optBoolean("storyContext", false);
         LinkedHashSet<String> reqDecks = parseRequestedDecks(payload);
@@ -136,7 +167,7 @@ public class ApkgBuilder {
                         emitListeningCard(state, cardId, sentences);
                     }
                     if (toSpeaking) {
-                        emitSpeakingCard(state, card, cardId, sentences, media);
+                        emitSpeakingCard(state, card, cardId, sentences, media, includeTts);
                     }
                     if (toLegacy) {
                         emitLegacyCardMulti(state, card, cardId, sentences, mode, includeTts, storyContext, media);
@@ -297,33 +328,66 @@ public class ApkgBuilder {
         if (s == null || s.isEmpty()) return "";
         String cur = s.replace(SEP, " ").replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ');
         for (int pass = 0; pass < 10; pass++) {
-            Matcher m = CLOZE_INNER_PATTERN.matcher(cur);
-            if (!m.find()) break;
-            StringBuffer sb = new StringBuffer();
-            do {
-                String body = m.group(1);
-                int sep = body.indexOf("::");
-                String ans = (sep >= 0 ? body.substring(0, sep) : body).trim();
-                m.appendReplacement(sb, Matcher.quoteReplacement(ans));
-            } while (m.find());
-            m.appendTail(sb);
-            cur = sb.toString();
-        }
-        if (cur.indexOf("{{c") >= 0) {
-            Matcher m = CLOZE_PATTERN.matcher(cur);
-            if (m.find()) {
-                StringBuffer sb = new StringBuffer();
-                do {
-                    String body = m.group(2);
-                    int sep = body.indexOf("::");
-                    String ans = (sep >= 0 ? body.substring(0, sep) : body).trim();
-                    m.appendReplacement(sb, Matcher.quoteReplacement(ans));
-                } while (m.find());
-                m.appendTail(sb);
-                cur = sb.toString();
-            }
+            if (cur.indexOf("{{c") < 0) break;
+            String next = stripClozePass(cur);
+            if (next.equals(cur)) break;
+            cur = next;
         }
         return cur.trim();
+    }
+
+    private static String stripClozePass(String s) {
+        int len = s.length();
+        StringBuilder out = new StringBuilder(len);
+        int i = 0;
+        while (i < len) {
+            if (i + 5 < len && s.charAt(i) == '{' && s.charAt(i + 1) == '{' && s.charAt(i + 2) == 'c') {
+                char d0 = s.charAt(i + 3);
+                if (d0 >= '1' && d0 <= '9') {
+                    int p = i + 4;
+                    while (p < len && p < i + 6 && s.charAt(p) >= '0' && s.charAt(p) <= '9') {
+                        p++;
+                    }
+                    if (p + 1 < len && s.charAt(p) == ':' && s.charAt(p + 1) == ':') {
+                        int bodyStart = p + 2;
+                        int closeIdx = -1;
+                        int sepIdx = -1;
+                        int braceDepth = 0;
+                        int j = bodyStart;
+                        while (j < len) {
+                            char ch = s.charAt(j);
+                            if (ch == '{') {
+                                braceDepth++;
+                                j++;
+                            } else if (ch == '}') {
+                                if (braceDepth == 0 && j + 1 < len && s.charAt(j + 1) == '}') {
+                                    closeIdx = j;
+                                    break;
+                                }
+                                if (braceDepth > 0) {
+                                    braceDepth--;
+                                }
+                                j++;
+                            } else if (ch == ':' && braceDepth == 0 && sepIdx < 0 && j + 1 < len && s.charAt(j + 1) == ':') {
+                                sepIdx = j;
+                                j += 2;
+                            } else {
+                                j++;
+                            }
+                        }
+                        if (closeIdx >= 0) {
+                            int ansEnd = sepIdx >= 0 ? sepIdx : closeIdx;
+                            out.append(s.substring(bodyStart, ansEnd).trim());
+                            i = closeIdx + 2;
+                            continue;
+                        }
+                    }
+                }
+            }
+            out.append(s.charAt(i));
+            i++;
+        }
+        return out.toString();
     }
 
     private static void emitReadingCard(ExportState state, JSONObject card, String cardId, JSONArray sentences) throws Exception {
@@ -403,15 +467,16 @@ public class ApkgBuilder {
         }
     }
 
-    private static void emitSpeakingCard(ExportState state, JSONObject card, String cardId, JSONArray sentences, CardMediaHolder media) throws Exception {
-        Object rawCardSource = (card != null && card.has("sourceType") && !card.isNull("sourceType")) ? card.opt("sourceType") : "native";
-        if (!(rawCardSource instanceof String) || "ai".equalsIgnoreCase(stripUnicodeWs((String) rawCardSource))) {
+    private static void emitSpeakingCard(ExportState state, JSONObject card, String cardId, JSONArray sentences, CardMediaHolder media, boolean includeTts) throws Exception {
+        if (card == null) return;
+        Object rawCardSource = (card.has("sourceType") && !card.isNull("sourceType")) ? card.opt("sourceType") : "native";
+        if (!isAllowedSpeakingSource(rawCardSource)) {
             return;
         }
         for (int s = 0; s < sentences.length(); s++) {
             JSONObject sent = sentences.getJSONObject(s);
             Object rawSentSource = (sent.has("sourceType") && !sent.isNull("sourceType")) ? sent.opt("sourceType") : "";
-            if (!(rawSentSource instanceof String) || "ai".equalsIgnoreCase(stripUnicodeWs((String) rawSentSource))) {
+            if (!isAllowedSpeakingSource(rawSentSource)) {
                 continue;
             }
             String rawAnkiCloze = sent.isNull("ankiCloze") ? "" : sent.optString("ankiCloze", "");
@@ -436,7 +501,7 @@ public class ApkgBuilder {
 
             long nid = state.nowMs + state.noteSeq++;
             String flds = clozeText + SEP
-                + escHtml(ttsPlain) + SEP
+                + (includeTts ? escHtml(ttsPlain) : "") + SEP
                 + media.imgTag + SEP
                 + media.backImgTag;
             insertNote(state.db, nid, noteGuid, MODEL_SPEAKING_ID, state.nowSec, " dragonmine speaking ", flds, ttsPlain);
@@ -450,10 +515,9 @@ public class ApkgBuilder {
     private static void emitLegacyCard(ExportState state, JSONObject card, String mode, boolean includeTts, boolean storyContext, boolean skipMissingCloze) throws Exception {
         String cardId = card.getString("id");
         CardMediaHolder media = new CardMediaHolder(card);
-        media.ensureLoaded(state);
         JSONArray sentences = card.optJSONArray("sentences");
         if (sentences == null || sentences.length() == 0) return;
-        emitLegacyCore(state, card, cardId, sentences, mode, includeTts, storyContext, media, skipMissingCloze, false);
+        emitLegacyCore(state, card, cardId, sentences, mode, includeTts, storyContext, media, skipMissingCloze, true);
     }
 
     private static void emitLegacyCardMulti(ExportState state, JSONObject card, String cardId, JSONArray sentences, String mode, boolean includeTts, boolean storyContext, CardMediaHolder media) throws Exception {
@@ -461,8 +525,8 @@ public class ApkgBuilder {
     }
 
     private static void emitLegacyCore(ExportState state, JSONObject card, String cardId, JSONArray sentences, String mode, boolean includeTts, boolean storyContext, CardMediaHolder media, boolean skipMissingCloze, boolean checkDupGuid) throws Exception {
-        String meaning = escHtml(card.optString("meaning", ""));
-        String hmm = escHtml(card.optString("hmm", ""));
+        String meaning = escHtml(optStr(card, "meaning", ""));
+        String hmm = escHtml(optStr(card, "hmm", ""));
 
         if ("dynamic".equals(mode)) {
             JSONObject firstPlainSent = null;
@@ -472,7 +536,7 @@ public class ApkgBuilder {
                 String candPlain = cand.isNull("plain") ? "" : stripUnicodeWs(cand.optString("plain", ""));
                 if (!candPlain.isEmpty()) {
                     firstPlainSent = cand;
-                    firstPlain = cand.optString("plain", "");
+                    firstPlain = optStr(cand, "plain", "");
                     break;
                 }
             }
@@ -501,14 +565,14 @@ public class ApkgBuilder {
         } else {
             for (int s = 0; s < sentences.length(); s++) {
                 JSONObject sent = sentences.getJSONObject(s);
-                String rawAnkiCloze = sent.optString("ankiCloze", "");
+                String rawAnkiCloze = optStr(sent, "ankiCloze", "");
                 String clozeText = escHtml(rawAnkiCloze);
                 TreeSet<Integer> ords = clozeOrdinals(clozeText);
                 if (skipMissingCloze && ords.isEmpty()) {
                     continue;
                 }
-                String plain = sent.optString("plain", "").trim();
-                String targetWord = sent.optString("targetWord", "").trim();
+                String plain = optStr(sent, "plain", "").trim();
+                String targetWord = optStr(sent, "targetWord", "").trim();
                 String rawCtx = card.isNull("contextMode") ? "" : card.optString("contextMode", "").trim();
                 String contextMode = ("off".equals(rawCtx) || "front".equals(rawCtx) || "back".equals(rawCtx))
                     ? rawCtx
@@ -518,7 +582,7 @@ public class ApkgBuilder {
                 if (!"off".equals(contextMode) && sentences.length() > 1) {
                     LinkedHashSet<String> others = new LinkedHashSet<>();
                     for (int k = 0; k < sentences.length(); k++) {
-                        String other = sentences.getJSONObject(k).optString("plain", "").trim();
+                        String other = optStr(sentences.getJSONObject(k), "plain", "").trim();
                         if (!other.isEmpty() && !other.equals(plain)) {
                             others.add(other);
                         }
@@ -564,10 +628,10 @@ public class ApkgBuilder {
                 }
                 media.ensureLoaded(state);
 
-                String pinyinHtml = safeMarkup(sent.optString("pinyinHtml", escHtml(sent.optString("pinyin", ""))));
+                String pinyinHtml = safeMarkup(optStr(sent, "pinyinHtml", escHtml(optStr(sent, "pinyin", ""))));
                 String ttsStr = includeTts ? escHtml(plain) : "";
                 String wordTts = includeTts ? targetWord : "";
-                String lineHint = sent.optString("hint", "").trim();
+                String lineHint = optStr(sent, "hint", "").trim();
                 String effMeaning = lineHint.isEmpty() ? meaning : escHtml(lineHint);
                 String flds = clozeText + SEP
                     + media.imgTag + SEP
@@ -1023,10 +1087,10 @@ public class ApkgBuilder {
             JSONObject src = arr.getJSONObject(i);
             JSONObject dst = new JSONObject();
             for (String k : new String[]{"maskedHtml", "revealHtml", "pinyinHtml"}) {
-                dst.put(k, safeMarkup(src.optString(k, "")));
+                dst.put(k, safeMarkup(optStr(src, k, "")));
             }
             for (String k : new String[]{"hint", "targetWord"}) {
-                dst.put(k, src.optString(k, ""));
+                dst.put(k, optStr(src, k, ""));
             }
             out.put(dst);
         }

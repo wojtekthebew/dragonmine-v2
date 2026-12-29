@@ -177,6 +177,7 @@ def run_suite(port, viewport):
         page.on('pageerror', lambda e: errors.append(f'PAGEERROR: {e}'))
         page.on('console', lambda m: errors.append(f'CONSOLE.{m.type}: {m.text}') if m.type == 'error' else None)
         page.on('request', check_request)
+        page.on('requestfailed', lambda req: errors.append(f'REQUESTFAILED: {req.url} ({req.failure})') if req.url.startswith(local_origin) else None)
         page.on('dialog', on_dialog)
 
         def collect_sec_errors():
@@ -1395,18 +1396,25 @@ def run_suite(port, viewport):
         page.wait_for_timeout(60)
         page.click('#quickMineDismissBtn')
 
-        # 17. Verify zero CSS rules mix data-theme="dark" and :has( in the same selector list
+        # 17. Verify zero CSS rules mix data-theme="dark" and :has( in the same selector list (recursing @media/@supports)
         mixed_rules = page.evaluate("""() => {
             const bad = [];
-            for (const sheet of document.styleSheets) {
-                let rules;
-                try { rules = sheet.cssRules; } catch (_) { continue; }
+            function walk(rules) {
+                if (!rules) return;
                 for (const r of rules) {
                     const sel = r.selectorText || '';
                     if (sel && sel.includes('data-theme="dark"') && sel.includes(':has(')) {
                         bad.push(sel);
                     }
+                    if (r.cssRules && r.cssRules.length) {
+                        walk(r.cssRules);
+                    }
                 }
+            }
+            for (const sheet of document.styleSheets) {
+                let rules;
+                try { rules = sheet.cssRules; } catch (_) { continue; }
+                walk(rules);
             }
             return bad;
         }""")
@@ -1421,6 +1429,7 @@ def run_suite(port, viewport):
         page2.on('pageerror', lambda e: errors.append(f'PAGEERROR(no-has): {e}'))
         page2.on('console', lambda m: errors.append(f'CONSOLE.{m.type}(no-has): {m.text}') if m.type == 'error' else None)
         page2.on('request', check_request)
+        page2.on('requestfailed', lambda req: errors.append(f'REQUESTFAILED(no-has): {req.url} ({req.failure})') if req.url.startswith(local_origin) else None)
         page2.add_init_script("""
           window._dmSecErrors = [];
           document.addEventListener('securitypolicyviolation', (e) => {
@@ -1483,6 +1492,39 @@ def run_suite(port, viewport):
             'color': 'rgb(250, 247, 241)',
             'border': 'rgb(180, 51, 38)',
         }, f'Dark Ink .wd-chop--new failed under no-:has: {wd_chop_dark}'
+        page2.evaluate("window._handleAndroidBack()")
+        page2.wait_for_timeout(80)
+
+        # Expanded no-:has() coverage: 4-way .mine-mode-seg, Reading, Batch (#bpAiSpeakWarn), Reader pane, #exportRevertBar
+        page2.click('#fabQuickMine')
+        page2.wait_for_timeout(100)
+        seg_no_has = page2.evaluate("""() => {
+            const btns = Array.from(document.querySelectorAll('.mine-mode-seg button'));
+            const tops = new Set(btns.map(b => Math.round(b.getBoundingClientRect().top)));
+            return { count: btns.length, rows: tops.size, activeBg: getComputedStyle(btns[0]).backgroundColor };
+        }""")
+        assert seg_no_has['count'] == 4 and seg_no_has['rows'] == 1, f'no-:has 4-way .mine-mode-seg must stay 1 row: {seg_no_has}'
+        assert_no_overflow(page2, f'no_has_qm_scene@{label}', 'quickMineOverlay')
+        page2.click('#mineModeReadingBtn')
+        page2.wait_for_timeout(80)
+        assert_no_overflow(page2, f'no_has_reading@{label}', 'quickMineOverlay')
+        page2.click('#mineModeBatchBtn')
+        page2.wait_for_timeout(80)
+        page2.click('#bpSourceAiBtn')
+        page2.wait_for_timeout(80)
+        assert page2.eval_on_selector('#bpAiSpeakWarn', 'el => !el.hidden'), 'no-:has #bpAiSpeakWarn must show on AI'
+        assert_no_overflow(page2, f'no_has_batch_ai@{label}', 'quickMineOverlay')
+        page2.click('#mineModeReaderBtn')
+        page2.wait_for_timeout(80)
+        assert page2.eval_on_selector('#mineReaderPane', 'el => !el.hidden'), 'no-:has #mineReaderPane must show'
+        rdr_dark_ta = page2.evaluate("getComputedStyle(document.getElementById('rdrRawIn')).backgroundColor")
+        assert rdr_dark_ta != 'rgb(252, 249, 242)', f'no-:has Dark Ink textarea stayed light: {rdr_dark_ta}'
+        assert_no_overflow(page2, f'no_has_reader_dark@{label}', 'quickMineOverlay')
+        page2.evaluate("window._handleAndroidBack()")
+        page2.wait_for_timeout(80)
+        page2.evaluate("localStorage.setItem('dragonmine_last_export_v1', JSON.stringify({ ts: Date.now(), decks: ['reading'], items: [{ id: 'dm_sc1', prevExported: false, prevExportedDecks: { reading: 0, listening: 0, speaking: 0 } }] })); openExportSettings();")
+        page2.wait_for_timeout(80)
+        assert_no_overflow(page2, f'no_has_export_revert@{label}', 'exportSettingsOverlay')
 
         errors.extend(page2.evaluate("() => Array.isArray(window._dmSecErrors) ? window._dmSecErrors.slice() : []"))
         ctx2.close()
@@ -1492,6 +1534,7 @@ def run_suite(port, viewport):
         page3 = ctx3.new_page()
         page3.on('console', lambda m: errors.append(f'console.{m.type}: {m.text}') if m.type == 'error' else None)
         page3.on('pageerror', lambda e: errors.append(f'pageerror: {e}'))
+        page3.on('requestfailed', lambda req: errors.append(f'REQUESTFAILED(p3): {req.url} ({req.failure})') if req.url.startswith(local_origin) else None)
         page3.on('dialog', lambda d: d.accept())
         page3.add_init_script("""(() => {
             window._dmSecErrors = [];
@@ -1685,6 +1728,10 @@ def run_suite(port, viewport):
         page3.click('#exportValidOnlyBtn')
         page3.wait_for_timeout(100)
         assert page3.evaluate("window._mockApkgPayloads.length") == 1, 'Export Valid Only must export valid cards'
+        p3_pay = page3.evaluate("window._mockApkgPayloads[0]")
+        assert not p3_pay.get('decks'), f'Legacy page3 payload must omit/empty decks: {p3_pay.get("decks")}'
+        p3_ids = [c['id'] for c in p3_pay['cards']]
+        assert 'dm_bad' not in p3_ids and 'dm_sc1' in p3_ids, f'Unexpected legacy payload card IDs: {p3_ids}'
         assert page3.eval_on_selector('#exportRevertBar', 'el => !el.hidden'), 'Revert bar must appear after export'
         # dm_sc2 was already exported=true (not in newlyMarkedIds); dm_sc1 and dm_amb were newly marked
         assert page3.evaluate("loadCards().find(c => c.id === 'dm_sc1').exported") is True
@@ -1701,6 +1748,7 @@ def run_suite(port, viewport):
         page4 = ctx4.new_page()
         page4.on('console', lambda m: errors.append(f'console.{m.type}: {m.text}') if m.type == 'error' else None)
         page4.on('pageerror', lambda e: errors.append(f'pageerror: {e}'))
+        page4.on('requestfailed', lambda req: errors.append(f'REQUESTFAILED(p4): {req.url} ({req.failure})') if req.url.startswith(local_origin) else None)
         page4.on('dialog', lambda d: d.accept())
         page4.add_init_script("""(() => {
             window._dmSecErrors = [];
@@ -1709,12 +1757,13 @@ def run_suite(port, viewport):
             });
             window._mockApkgPayloads = [];
             window._mockApkgReturn = 'OK:DragonMine_test.apkg';
+            window._mockClipRead = '';
             window.AndroidBridge = {
                 speakWithRate: () => {},
                 speak: () => {},
                 stopSpeaking: () => {},
                 copyText: () => true,
-                readClipboardText: () => '',
+                readClipboardText: () => window._mockClipRead || '',
                 openPleco: () => {},
                 exportApkg: (p) => {
                     window._mockApkgPayloads.push(JSON.parse(p));
@@ -1732,14 +1781,28 @@ def run_suite(port, viewport):
         # Still exactly 5 bottom nav buttons (no 6th tab)
         assert page4.locator('.nav button').count() == 5, f'Expected exactly 5 bottom nav tabs at {label}'
 
-        # Quick Mine 3-way mode switcher + 12-line Scene draft persistence across reload
+        # Quick Mine 4-way mode switcher (Scene | Pack | Batch | Read) on 1 row + 1.25x font scale + 12-line Scene draft persistence across reload
         page4.click('#fabQuickMine')
         page4.wait_for_timeout(100)
-        for btn_id in ('#mineModeSceneBtn', '#mineModeReadingBtn', '#mineModeBatchBtn'):
+        for btn_id in ('#mineModeSceneBtn', '#mineModeReadingBtn', '#mineModeBatchBtn', '#mineModeReaderBtn'):
             assert page4.locator(btn_id).is_visible(), f'Missing mode switcher button {btn_id} at {label}'
+        seg_layout = page4.evaluate("""() => {
+            const btns = Array.from(document.querySelectorAll('.mine-mode-seg button'));
+            return { labels: btns.map(b => b.textContent.trim()), rows: new Set(btns.map(b => Math.round(b.getBoundingClientRect().top))).size };
+        }""")
+        assert seg_layout['labels'] == ['Scene', 'Pack', 'Batch', 'Read'] and seg_layout['rows'] == 1, f'4-way .mine-mode-seg must stay 1 row at {label}: {seg_layout}'
+        if viewport['width'] == 360:
+            page4.evaluate("document.documentElement.style.fontSize = '125%'")
+            page4.wait_for_timeout(60)
+            seg_125 = page4.evaluate("new Set(Array.from(document.querySelectorAll('.mine-mode-seg button')).map(b => Math.round(b.getBoundingClientRect().top))).size")
+            assert seg_125 == 1, f'4-way .mine-mode-seg wrapped at 360px 1.25x font scale: rows={seg_125}'
+            assert_no_overflow(page4, f'ma_qm_125pct@{label}', 'quickMineOverlay')
+            page4.evaluate("document.documentElement.style.fontSize = ''")
+            page4.wait_for_timeout(40)
         assert page4.eval_on_selector('#mineFormWrap', 'el => !el.hidden'), 'Default Quick Mine mode must be Scene'
         assert page4.eval_on_selector('#mineReadingPane', 'el => el.hidden'), 'Reading pane must start hidden'
         assert page4.eval_on_selector('#mineBatchPane', 'el => el.hidden'), 'Batch pane must start hidden'
+        assert page4.eval_on_selector('#mineReaderPane', 'el => el.hidden'), 'Reader pane must start hidden'
         assert_no_overflow(page4, f'ma_qm_scene@{label}', 'quickMineOverlay')
 
         # Enter 12 lines in Scene mode and verify draft survives reload
@@ -1960,6 +2023,12 @@ def run_suite(port, viewport):
         assert rp_after_ok['exported'] is False, 'Partial Reading-only export must keep exported === false so Clear exported will not delete it'
         assert page4.eval_on_selector('#exportRevertBar', 'el => !el.hidden'), 'Revert bar must appear after OK export'
 
+        # Exact JSON assertions on _mockApkgPayloads: Reading-only (capture before reload resets window._mockApkgPayloads)
+        r_pay = page4.evaluate("window._mockApkgPayloads[window._mockApkgPayloads.length - 1]")
+        assert r_pay, 'Reading-only export payload missing'
+        assert r_pay['decks'] == ['reading'], f'Reading-only payload decks mismatch: {r_pay["decks"]}'
+        assert rp_id in [c['id'] for c in r_pay['cards']] and 'dm_ma_ai_sp' not in [c['id'] for c in r_pay['cards']], f'Reading-only payload cards mismatch: {[c["id"] for c in r_pay["cards"]]}'
+
         page4.reload()
         page4.wait_for_load_state('networkidle')
         page4.evaluate("openExportSettings()")
@@ -1970,6 +2039,220 @@ def run_suite(port, viewport):
         rp_after_rev = page4.evaluate("(id) => loadCards().find(c => c.id === id)", rp_id)
         assert rp_after_rev['exportedDecks']['reading'] == 0 and rp_after_rev['exported'] is False, 'Revert must restore exact prior exportedDecks.reading === 0'
         assert page4.eval_on_selector('#exportRevertBar', 'el => el.hidden'), 'Revert bar must hide after clicking Revert'
+
+        # Exact JSON assertions on _mockApkgPayloads: Batch L+S, Mixed, AI-blocked
+
+        # Batch L+S payload (dm_ma_ai_sp explicitly targets speaking -> triggers intentional ai_speaking preflight block)
+        page4.evaluate("window._mockApkgPayloads = []")
+        page4.uncheck('#exportDeckReadingChk')
+        page4.check('#exportDeckListeningChk')
+        page4.check('#exportDeckSpeakingChk')
+        page4.uncheck('#exportDeckLegacyChk')
+        page4.click('#exportSettingsOverlay button:has-text("Export .apkg to AnkiDroid")')
+        page4.wait_for_timeout(120)
+        assert page4.eval_on_selector('#exportPreflightBox', 'el => !el.hidden'), 'Preflight must block L+S export while AI-only speaking card is present'
+        assert page4.locator('#exportPreflightBox [data-preflight-fix="dm_ma_ai_sp"]').count() == 1, 'Preflight must flag dm_ma_ai_sp in L+S export'
+        assert page4.evaluate("window._mockApkgPayloads.length") == 0, 'L+S export must not invoke bridge before Export Valid Only'
+        page4.click('#exportValidOnlyBtn')
+        page4.wait_for_timeout(120)
+        ls_pay = page4.evaluate("window._mockApkgPayloads[0]")
+        assert ls_pay and sorted(ls_pay['decks']) == ['listening', 'speaking'], f'Batch L+S payload decks mismatch: {ls_pay}'
+        assert 'dm_ma_ai_sp' not in [c['id'] for c in ls_pay['cards']], 'AI-blocked speaking-only card must be excluded from L+S payload'
+        assert zhaoji_card['id'] in [c['id'] for c in ls_pay['cards']], 'Native batch card must be included in L+S payload'
+
+        # Mixed (Reading + Listening + Speaking + Legacy) payload blocks AI-only speaking target until Export Valid Only
+        page4.evaluate("window._mockApkgPayloads = []")
+        page4.click('#exportRevertBtn')
+        page4.wait_for_timeout(80)
+        page4.check('#exportDeckReadingChk')
+        page4.check('#exportDeckListeningChk')
+        page4.check('#exportDeckSpeakingChk')
+        page4.check('#exportDeckLegacyChk')
+        page4.click('#exportSettingsOverlay button:has-text("Export .apkg to AnkiDroid")')
+        page4.wait_for_timeout(120)
+        assert page4.eval_on_selector('#exportPreflightBox', 'el => !el.hidden'), 'Preflight must block Mixed export while AI-only speaking card is present'
+        assert page4.locator('#exportPreflightBox [data-preflight-fix="dm_ma_ai_sp"]').count() == 1, 'Preflight must flag dm_ma_ai_sp in Mixed export'
+        assert page4.evaluate("window._mockApkgPayloads.length") == 0, 'Mixed export must not invoke bridge before Export Valid Only'
+        page4.click('#exportValidOnlyBtn')
+        page4.wait_for_timeout(120)
+        mix_pay = page4.evaluate("window._mockApkgPayloads[0]")
+        assert mix_pay and sorted(mix_pay['decks']) == ['legacy', 'listening', 'reading', 'speaking'], f'Mixed payload decks mismatch: {mix_pay}'
+        assert 'dm_ma_ai_sp' not in [c['id'] for c in mix_pay['cards']], 'AI-blocked speaking-only card must stay blocked in Mixed export'
+        page4.click('#exportRevertBtn')
+        page4.wait_for_timeout(80)
+        page4.evaluate("window._handleAndroidBack()")
+        page4.wait_for_timeout(80)
+
+        # Milestone B Reader E2E flow across all 4 viewports (Light + Dark Ink)
+        page4.evaluate("v2ClearMineDraft()")
+        page4.evaluate("() => { localStorage.removeItem('dragonmine_reader_session_v1'); }")
+        page4.reload()
+        page4.wait_for_load_state('networkidle')
+        words_before_rdr = page4.evaluate("DM2.getWordsIndex().length")
+        page4.click('#fabQuickMine')
+        page4.wait_for_timeout(100)
+        page4.click('#mineModeReaderBtn')
+        page4.wait_for_timeout(100)
+        assert page4.eval_on_selector('#mineReaderPane', 'el => !el.hidden'), 'Reader pane must open'
+        assert_no_overflow(page4, f'mb_reader_empty_light@{label}', 'quickMineOverlay')
+
+        # Paste hostile .srt with i+0, i+1, and i+2+ cues
+        page4.select_option('#rdrBaselineSel', 'hsk2')
+        page4.wait_for_timeout(80)
+        srt_text = '\n'.join([
+            '1',
+            '00:00:01,000 --> 00:00:03,000',
+            '你好朋友',
+            '',
+            '2',
+            '00:00:04,000 --> 00:00:06,500',
+            '我们去大使馆<img src=x onerror="window._xss=1">',
+            '',
+            '3',
+            '00:00:07,000 --> 00:00:09,000',
+            '量子纠缠真神秘。',
+        ])
+        page4.fill('#rdrRawIn', srt_text)
+        page4.click('#rdrScanBtn')
+        page4.wait_for_timeout(120)
+        assert not page4.evaluate("!!window._xss"), 'Hostile SRT HTML executed XSS!'
+        assert_no_overflow(page4, f'mb_reader_scanned_light@{label}', 'quickMineOverlay')
+
+        # Upload .srt via #rdrFileIn and verify scan + XSS safety
+        import tempfile
+        with tempfile.NamedTemporaryFile('w', suffix='.srt', encoding='utf-8', delete=False) as tf:
+            tf.write(srt_text)
+            srt_tmp_path = tf.name
+        try:
+            page4.set_input_files('#rdrFileIn', srt_tmp_path)
+            page4.wait_for_timeout(180)
+        finally:
+            os.unlink(srt_tmp_path)
+        assert not page4.evaluate("!!window._xss"), 'Uploaded SRT HTML executed XSS!'
+        cnt_all = int(page4.inner_text('#rdrCntAll').strip())
+        cnt_i0 = int(page4.inner_text('#rdrCntI0').strip())
+        cnt_i1 = int(page4.inner_text('#rdrCntI1').strip())
+        cnt_i2 = int(page4.inner_text('#rdrCntI2').strip())
+        assert cnt_all == 3 and cnt_i0 + cnt_i1 + cnt_i2 == 3 and cnt_i1 >= 1 and cnt_i2 >= 1, f'Unexpected triage counts: all={cnt_all} i0={cnt_i0} i1={cnt_i1} i2={cnt_i2}'
+        # i+2+ cues collapsed by default in All view
+        assert page4.locator('#rdrStream .rdr-cue.is-i2').count() == 0, 'i+2+ cues must start collapsed in All view'
+        assert page4.locator('#rdrStream [data-rdr-act="toggle-i2"]').count() == 1, 'Expected i+2+ disclosure toggle in All view'
+
+        # Dark Ink check on Reader
+        page4.evaluate("toggleTheme()")
+        page4.wait_for_timeout(80)
+        assert page4.evaluate('document.documentElement.dataset.theme') == 'dark'
+        assert_no_overflow(page4, f'mb_reader_scanned_dark@{label}', 'quickMineOverlay')
+        page4.evaluate("toggleTheme()")
+        page4.wait_for_timeout(60)
+
+        # Tap i+1 target token -> #readerTokenSheet opens
+        i1_target = page4.locator('#rdrStream .rdr-cue.is-i1 .rdr-tok.is-target').first
+        i1_tok_txt = i1_target.inner_text().strip()
+        i1_target.click()
+        page4.wait_for_timeout(120)
+        assert page4.eval_on_selector('#readerTokenSheet', 'el => !el.hidden'), '#readerTokenSheet must open on token tap'
+        assert page4.inner_text('#rtsHanzi').strip() == i1_tok_txt
+        assert_no_overflow(page4, f'mb_reader_sheet_light@{label}', 'quickMineOverlay')
+
+        # 800x360 landscape: docked inspector stays scrollable/reachable
+        if viewport['width'] == 800 and viewport['height'] == 360:
+            insp_pos = page4.evaluate("getComputedStyle(document.getElementById('readerTokenSheet')).position")
+            assert insp_pos == 'static', f'800x360 Reader inspector must dock inline (static), got {insp_pos}'
+            page4.locator('#rtsMineLocalBtn').scroll_into_view_if_needed()
+            r_loc = page4.evaluate("(() => { const r = document.getElementById('rtsMineLocalBtn').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, vh: window.innerHeight }; })()")
+            assert r_loc['bottom'] <= r_loc['vh'] + 2, f'800x360 docked #rtsMineLocalBtn unreachable: {r_loc}'
+
+        # Mark Known + Undo keeps #tab-words count untouched
+        page4.click('#rtsKnownBtn')
+        page4.wait_for_timeout(100)
+        assert page4.eval_on_selector('#rdrUndoBar', 'el => !el.hidden'), 'Undo bar must show after Mark Known'
+        assert page4.evaluate("DM2.getWordsIndex().length") == words_before_rdr, 'Mark Known must NOT pollute #tab-words'
+        page4.click('#rdrUndoBtn')
+        page4.wait_for_timeout(100)
+        assert page4.evaluate("DM2.getWordsIndex().length") == words_before_rdr
+
+        # Re-open token -> test non-empty Paste Gloss (mocked readClipboardText)
+        page4.locator('#rdrStream .rdr-cue.is-i1 .rdr-tok.is-target').first.click()
+        page4.wait_for_timeout(100)
+        page4.evaluate("window._mockClipRead = '大使馆\\ndà shǐ guǎn\\nembassy'")
+        page4.click('#rtsPasteGlossBtn')
+        page4.wait_for_timeout(120)
+        assert 'embassy' in page4.input_value('#rtsMeaningIn').lower(), f'Paste Gloss must populate #rtsMeaningIn, got {page4.input_value("#rtsMeaningIn")!r}'
+        assert 'shǐ' in page4.inner_text('#rtsPinyin').lower(), f'Paste Gloss must populate #rtsPinyin, got {page4.inner_text("#rtsPinyin")!r}'
+
+        # Toggle Source: AI -> Speaking disabled + #rdrAiWarn visible (close sheet first so phone backdrop doesn't cover toggle)
+        page4.click('#rtsCloseBtn')
+        page4.wait_for_timeout(80)
+        page4.click('#rdrSourceAiBtn')
+        page4.wait_for_timeout(100)
+        assert page4.eval_on_selector('#rdrAiWarn', 'el => !el.hidden'), '#rdrAiWarn must show on Source: AI'
+        page4.locator('#rdrStream .rdr-cue.is-i1 .rdr-tok.is-target').first.click()
+        page4.wait_for_timeout(100)
+        assert page4.is_disabled('#rtsMineSpeakBtn'), '#rtsMineSpeakBtn must be disabled on Source: AI'
+
+        # + Mine into Local only -> dragonmine_cards_v1 updated, toast does not occlude save dock
+        cards_before_mine = page4.evaluate("loadCards().length")
+        page4.click('#rtsMineLocalBtn')
+        page4.wait_for_timeout(100)
+        assert page4.evaluate("loadCards().length") == cards_before_mine + 1, '+ Mine Local only must save new card'
+        toast_overlap = page4.evaluate("""() => {
+            const t = document.getElementById('toast') || document.querySelector('.toast');
+            const d = document.getElementById('rtsMineDock');
+            if (!t || !d || d.offsetParent === null || getComputedStyle(t).opacity === '0' || !t.textContent.trim()) return false;
+            const tr = t.getBoundingClientRect(), dr = d.getBoundingClientRect();
+            return !(tr.bottom <= dr.top || tr.top >= dr.bottom || tr.right <= dr.left || tr.left >= dr.right);
+        }""")
+        assert not toast_overlap, 'Toast must not cover #rtsMineDock after mining'
+
+        # CP3: mined cue hidden by default behind #rdrMinedToggle; reveal it so Back & CP2 checks run on it
+        assert page4.eval_on_selector('#rdrMinedToggle', 'el => !el.hidden'), '#rdrMinedToggle must appear after mining cue'
+        assert '1' in page4.inner_text('#rdrMinedToggle'), f'Expected 1 already mined in #rdrMinedToggle, got {page4.inner_text("#rdrMinedToggle")!r}'
+        page4.click('#rdrMinedToggle')
+        page4.wait_for_timeout(100)
+        page4.locator('#rdrStream .rdr-cue.is-i1 .rdr-tok.is-target').first.click()
+        page4.wait_for_timeout(100)
+        assert page4.eval_on_selector('#readerTokenSheet', 'el => !el.hidden'), '#readerTokenSheet must open on revealed mined cue'
+
+        # Close/reopen Quick Mine -> dragonmine_reader_session_v1 persists without setting fabQuickMine.has-draft
+        page4.evaluate("window._handleAndroidBack()")
+        page4.wait_for_timeout(80)
+        assert page4.eval_on_selector('#readerTokenSheet', 'el => el.hidden'), 'Android Back must close #readerTokenSheet FIRST'
+        assert page4.eval_on_selector('#quickMineOverlay', 'el => !el.hidden'), 'Quick Mine must stay open after closing #readerTokenSheet'
+        page4.evaluate("window._handleAndroidBack()")
+        page4.wait_for_timeout(80)
+        assert page4.eval_on_selector('#quickMineOverlay', 'el => el.hidden'), 'Second Android Back must close Quick Mine'
+        assert not page4.evaluate("document.getElementById('fabQuickMine').classList.contains('has-draft')"), 'Reader session must NOT set fabQuickMine.has-draft'
+        assert page4.evaluate("!!localStorage.getItem('dragonmine_reader_session_v1')"), 'dragonmine_reader_session_v1 must persist'
+
+        # Reopen -> session restored -> CP2: open Char Detail closes Quick Mine underneath
+        page4.click('#fabQuickMine')
+        page4.wait_for_timeout(100)
+        page4.click('#mineModeReaderBtn')
+        page4.wait_for_timeout(100)
+        assert int(page4.inner_text('#rdrCntAll').strip()) == 3, 'Reader session did not restore cues'
+        page4.locator('#rdrStream .rdr-cue.is-i1 .rdr-tok.is-target').first.click()
+        page4.wait_for_timeout(100)
+        zi_btn = page4.locator('#rtsZiStrip [data-rts-open-char]').first
+        assert zi_btn.count() == 1, 'Expected 字 breakdown tile in #rtsZiStrip'
+        zi_btn.click()
+        page4.wait_for_timeout(120)
+        assert page4.eval_on_selector('#quickMineOverlay', 'el => el.hidden'), 'CP2: opening Char Detail from Reader must close Quick Mine underneath'
+        assert page4.eval_on_selector('#wordDetailOverlay', 'el => !el.hidden'), 'CP2: #wordDetailOverlay must open'
+        page4.evaluate("window._handleAndroidBack()")
+        page4.wait_for_timeout(80)
+
+        # 800x360 landscape #carouselDialog button reachability
+        if viewport['width'] == 800 and viewport['height'] == 360:
+            png_tiny = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+            page4.evaluate("(u) => openCarouselModal([u])", png_tiny)
+            page4.wait_for_timeout(100)
+            for car_sel in ('#carDoneBtn', '#carOcr', '#carMainBtn'):
+                page4.locator(car_sel).scroll_into_view_if_needed()
+                assert page4.locator(car_sel).is_visible(), f'800x360 carousel button unreachable: {car_sel}'
+            assert_no_overflow(page4, f'mb_car_land@{label}', 'carouselDialog')
+            page4.evaluate("window._handleAndroidBack()")
+            page4.wait_for_timeout(60)
 
         errors.extend(page4.evaluate("() => Array.isArray(window._dmSecErrors) ? window._dmSecErrors.slice() : []"))
         ctx4.close()

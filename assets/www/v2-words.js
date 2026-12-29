@@ -18,6 +18,7 @@
   var dirtyWordDraft = null; // { headword, pinyin, meaning, notes }
   var mergeRewriteScenes = false;
   var showPasteGlossFallback = false;
+  var pasteReqSeq = 0;
   var boundTab = false;
   var boundOverlay = false;
 
@@ -65,11 +66,16 @@
     '</span>';
   }
 
+  function safeHtml(html) {
+    return typeof global.safeCardHtml === 'function' ? global.safeCardHtml(html) : escH(html);
+  }
+
   function normalizeRevealHtml(raw) {
-    return String(raw || '').replace(
+    var normalized = String(raw || '').replace(
       /<span\s+style="color:\s*#e2c685;[^"]*">/gi,
       '<span class="cloze-mark">'
     );
+    return safeHtml(normalized);
   }
 
   function copyTextSafe(text) {
@@ -167,13 +173,15 @@
     return { pinyin: '', meaning: cleaned || raw };
   }
 
-  function applyParsedGloss(rawText) {
+  function applyParsedGloss(rawText, snap) {
     if (!activeWord) return false;
+    if (snap && (snap.seq !== pasteReqSeq || activeWord !== snap.word || !wordEditing)) return false;
     var parsed = parseGlossText(rawText, activeWord);
     if (!parsed.pinyin && !parsed.meaning) {
       toastMsg('Nothing to paste');
       return false;
     }
+    syncDirtyDraftFromInputs();
     var cur = ensureDirtyDraft(activeWord);
     var pyEl = document.getElementById('wdPinyinIn');
     var meanEl = document.getElementById('wdMeaningIn');
@@ -185,6 +193,7 @@
       cur.meaning = parsed.meaning;
       if (meanEl) meanEl.value = parsed.meaning;
     }
+    syncDirtyDraftFromInputs();
     showPasteGlossFallback = false;
     var box = document.getElementById('wdPasteGlossBox');
     if (box) box.hidden = true;
@@ -406,7 +415,7 @@
         '<span class="word-row-main">' +
           '<span class="word-row-head">' +
             '<span class="word-row-zi" lang="zh-Hans">' + escH(w.headword) + '</span>' +
-            (w.pinyinHtml ? '<span class="word-row-py">' + w.pinyinHtml + '</span>' : '') +
+            (w.pinyinHtml ? '<span class="word-row-py">' + safeHtml(w.pinyinHtml) + '</span>' : '') +
           '</span>' +
           (preview ? '<span class="word-row-mean">' + escH(preview) + '</span>' : '') +
           (dups.length
@@ -513,6 +522,7 @@
       // ---- Word Detail actions ----
       if (e.target.closest('#wdEditToggleBtn') && activeWord) {
         if (wordEditing) {
+          pasteReqSeq++;
           dirtyWordDraft = null;
           showPasteGlossFallback = false;
         }
@@ -521,6 +531,7 @@
         return;
       }
       if (e.target.closest('#wdCancelEditBtn') && activeWord) {
+        pasteReqSeq++;
         wordEditing = false;
         dirtyWordDraft = null;
         showPasteGlossFallback = false;
@@ -547,6 +558,7 @@
         var mean = meanEl ? meanEl.value.trim() : '';
         var notes = notesEl ? notesEl.value.trim() : '';
         if (S().setWordMeta(activeWord, { pinyin: py, meaning: mean, notes: notes })) {
+          pasteReqSeq++;
           S().recordActivity('Updated word "' + activeWord + '"');
           wordEditing = false;
           dirtyWordDraft = null;
@@ -568,23 +580,26 @@
       }
       if (e.target.closest('#wdPasteGlossBtn') && activeWord) {
         syncDirtyDraftFromInputs();
+        var snap = { word: activeWord, seq: ++pasteReqSeq };
         if (global.AndroidBridge && typeof global.AndroidBridge.readClipboardText === 'function') {
           var clipTxt = '';
           try { clipTxt = global.AndroidBridge.readClipboardText() || ''; } catch (err) {}
           if (clipTxt.trim()) {
-            applyParsedGloss(clipTxt);
+            applyParsedGloss(clipTxt, snap);
             return;
           }
         }
         if (global.navigator && global.navigator.clipboard && typeof global.navigator.clipboard.readText === 'function') {
           global.navigator.clipboard.readText().then(function(txt) {
+            if (snap.seq !== pasteReqSeq || activeWord !== snap.word || !wordEditing) return;
             if (txt && txt.trim()) {
-              applyParsedGloss(txt);
+              applyParsedGloss(txt, snap);
             } else {
               showPasteGlossFallback = !showPasteGlossFallback;
               renderWordDetail();
             }
           }, function() {
+            if (snap.seq !== pasteReqSeq || activeWord !== snap.word || !wordEditing) return;
             showPasteGlossFallback = !showPasteGlossFallback;
             renderWordDetail();
           });
@@ -760,6 +775,7 @@
     charEditing = false;
     charAmbientExpanded = false;
     if (activeWord !== hw) {
+      pasteReqSeq++;
       wordEditing = false;
       ambientExpanded = false;
       dirtyWordDraft = null;
@@ -789,6 +805,7 @@
     }
     var sd = document.getElementById('sceneDetailOverlay');
     if (sd) sd.hidden = true;
+    pasteReqSeq++;
     activeWord = null;
     wordEditing = false;
     dirtyWordDraft = null;
@@ -815,6 +832,7 @@
     var ov = document.getElementById('wordDetailOverlay');
     if (!ov || ov.hidden) return false;
     ov.hidden = true;
+    pasteReqSeq++;
     activeWord = null;
     activeChar = null;
     wordEditing = false;
@@ -834,6 +852,7 @@
         return true;
       }
       if (activeWord && wordEditing) {
+        pasteReqSeq++;
         wordEditing = false;
         dirtyWordDraft = null;
         showPasteGlossFallback = false;
@@ -912,7 +931,7 @@
     return '<div class="wd-edit-sheet">' +
       '<div class="wd-edit-head-min">' +
         '<span class="wd-edit-zi" lang="zh-Hans">' + escH(w.headword) + '</span>' +
-        (w.pinyinHtml ? '<span class="wd-edit-py">' + w.pinyinHtml + '</span>' : '') +
+        (w.pinyinHtml ? '<span class="wd-edit-py">' + safeHtml(w.pinyinHtml) + '</span>' : '') +
       '</div>' +
 
       '<section class="wd-edit-section">' +
@@ -1027,7 +1046,7 @@
         return '<article class="quote-row wd-context-row">' +
           '<button type="button" class="wd-context-main" data-open-scene="' + escA(s.sceneId) + '">' +
             '<span class="wd-context-hanzi" lang="zh-Hans">' + escH(s.plain) + '</span>' +
-            (s.pinyinHtml ? '<span class="wd-context-py">' + s.pinyinHtml + '</span>' : '') +
+            (s.pinyinHtml ? '<span class="wd-context-py">' + safeHtml(s.pinyinHtml) + '</span>' : '') +
             '<span class="wd-context-meta">' +
               '<span>' + escH(s.sceneTitle) + '</span>' +
               (s.hint ? ' · ' + escH(s.hint) : '') +
@@ -1081,7 +1100,7 @@
                 '<h1 class="wd-hanzi" lang="zh-Hans">' + escH(w.headword) + '</h1>' +
                 '<span class="wd-chop wd-chop--' + escA(w.status) + '" lang="zh-Hans" role="img" aria-label="Status: ' + escA(statusLabel(w.status)) + '" title="' + escA(statusLabel(w.status)) + '">' + chopChar + '</span>' +
               '</div>' +
-              '<div class="wd-py">' + (w.pinyinHtml || '<span class="mini">No Pinyin</span>') + '</div>' +
+              '<div class="wd-py">' + (w.pinyinHtml ? safeHtml(w.pinyinHtml) : '<span class="mini">No Pinyin</span>') + '</div>' +
               (w.meaning ? '<div class="wd-gloss">' + escH(w.meaning) + '</div>' : '') +
               '<div class="wd-meta-row">' +
                 '<div class="wd-meta-line">' + buildMetaLineHtml(w) + '</div>' +
@@ -1126,7 +1145,7 @@
                     return '<article class="quote-row wd-context-row">' +
                       '<button type="button" class="wd-context-main" data-open-scene="' + escA(s.sceneId) + '">' +
                         '<span class="wd-context-hanzi" lang="zh-Hans">' + normalizeRevealHtml(s.revealHtml) + '</span>' +
-                        (s.pinyinHtml ? '<span class="wd-context-py">' + s.pinyinHtml + '</span>' : '') +
+                        (s.pinyinHtml ? '<span class="wd-context-py">' + safeHtml(s.pinyinHtml) + '</span>' : '') +
                         '<span class="wd-context-meta">' +
                           '<span>' + escH(s.sceneTitle) + '</span>' +
                           (s.matchedForm !== w.headword ? ' · matched <span lang="zh-Hans">' + escH(s.matchedForm) + '</span>' : '') +
@@ -1230,7 +1249,7 @@
       bodyHtml = '<div class="wd-edit-sheet">' +
         '<div class="wd-edit-head-min">' +
           '<span class="wd-edit-zi" lang="zh-Hans">' + escH(ch) + '</span>' +
-          (eff.pinyinHtml ? '<span class="wd-edit-py">' + eff.pinyinHtml + '</span>' : '') +
+          (eff.pinyinHtml ? '<span class="wd-edit-py">' + safeHtml(eff.pinyinHtml) + '</span>' : '') +
         '</div>' +
         '<section class="wd-edit-section">' +
           '<label for="cdKeywordIn" class="field-lbl">Keyword</label>' +
@@ -1275,7 +1294,7 @@
               '<span class="word-row-main">' +
                 '<span class="word-row-head">' +
                   '<span class="word-row-zi" lang="zh-Hans">' + escH(w.headword) + '</span>' +
-                  (w.pinyinHtml ? '<span class="word-row-py">' + w.pinyinHtml + '</span>' : '') +
+                  (w.pinyinHtml ? '<span class="word-row-py">' + safeHtml(w.pinyinHtml) + '</span>' : '') +
                 '</span>' +
                 (w.meaning ? '<span class="word-row-mean">' + escH(w.meaning) + '</span>' : '') +
               '</span>' +
@@ -1293,7 +1312,7 @@
                 '<h1 class="wd-hanzi" lang="zh-Hans">' + escH(ch) + '</h1>' +
                 '<span class="wd-chop wd-chop--' + escA(eff.status) + '" lang="zh-Hans" role="img" aria-label="Status: ' + escA(statusLabel(eff.status)) + '">' + chopChar + '</span>' +
               '</div>' +
-              '<div class="wd-py">' + (eff.pinyinHtml || '<span class="mini">No Pinyin</span>') + '</div>' +
+              '<div class="wd-py">' + (eff.pinyinHtml ? safeHtml(eff.pinyinHtml) : '<span class="mini">No Pinyin</span>') + '</div>' +
               (eff.keyword ? '<div class="wd-gloss">' + escH(eff.keyword) + '</div>' : '') +
               '<div class="wd-meta-row">' +
                 '<div class="wd-meta-line">' + eff.wordCount + ' ' + (eff.wordCount === 1 ? 'word' : 'words') + (eff.ambientSentences.length ? (' · ' + eff.ambientSentences.length + ' ambient') : '') + '</div>' +
@@ -1355,7 +1374,7 @@
     getActiveWord: function() { return activeWord; },
     getActiveChar: function() { return activeChar; },
     setActiveWord: function(w) { activeWord = w; activeChar = null; },
-    clearActiveWord: function() { activeWord = null; wordEditing = false; dirtyWordDraft = null; showPasteGlossFallback = false; },
+    clearActiveWord: function() { pasteReqSeq++; activeWord = null; wordEditing = false; dirtyWordDraft = null; showPasteGlossFallback = false; },
     clearActiveChar: function() { activeChar = null; charEditing = false; charAmbientExpanded = false; }
   };
 

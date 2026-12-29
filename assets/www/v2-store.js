@@ -1,12 +1,17 @@
-// DragonMine v2 — Shared Data Store, Schema v4 Migration, Pinyin Search, Word & Char Index, Sync & Draft Recovery
+// DragonMine v2 — Shared Data Store, Schema v5 Migration, Pinyin Search, Word & Char Index, Sync & Draft Recovery
 (function(global) {
   'use strict';
 
   const META_KEY = 'dragonmine_meta_v2';
   const META_CORRUPT_BACKUP_KEY = 'dragonmine_meta_v2_corrupt_backup';
   const DRAFT_KEY = 'dragonmine_draft_v2';
-  const SCHEMA_VERSION = 4;
+  var DRAFT_CORRUPT_BACKUP_KEY = 'dragonmine_draft_v2_corrupt_backup';
+  const SCHEMA_VERSION = 5;
   const MAX_SCENE_LINES = 12;
+  var VALID_BASELINE_TIERS = ['off', 'hsk1', 'hsk2', 'hsk3'];
+  var MAX_READER_KNOWN = 5000;
+  var MAX_READER_IGNORED = 2000;
+  var MAX_DRAFT_TEXT = 20000;
   const VALID_DECKS = ['reading', 'listening', 'speaking', 'legacy'];
   const EVILDEA_DECKS = ['reading', 'listening', 'speaking'];
   const VALID_DECK_SET = new Set(VALID_DECKS);
@@ -22,7 +27,10 @@
   const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
   let _lastCorruptBackup = false;
   let _corruptWarned = false;
+  var _lastDraftCorruptBackup = false;
+  var _draftCorruptWarned = false;
   let _lastDraftError = '';
+  var _activeLexiconPhrases = null;
   let _storeRev = 0;
   const _indexCache = {
     rev: -1,
@@ -391,7 +399,47 @@
       || (qNormCompact && norm.index.indexOf(qNormCompact) !== -1);
   }
 
-  // ===== META STORAGE & MIGRATION (SCHEMA v4) =====
+  // ===== META STORAGE & MIGRATION (SCHEMA v5) =====
+  function emptyReaderPrefs() {
+    return {
+      baselineTier: 'off',
+      knownWords: [],
+      ignoredTokens: []
+    };
+  }
+
+  function sanitizeTokenList(raw, maxLen, bmpOnly) {
+    if (!Array.isArray(raw)) return [];
+    var out = [];
+    var seen = new Set();
+    for (var i = 0; i < raw.length && out.length < maxLen; i++) {
+      if (typeof raw[i] !== 'string') continue;
+      var s = raw[i].trim();
+      if (!s || s.length > 100 || !isSafeKey(s)) continue;
+      if (/[\u0000-\u001f\u007f]/.test(s)) continue;
+      if (bmpOnly && /[\uD800-\uDFFF]/.test(s)) continue;
+      if (seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+    }
+    return out;
+  }
+
+  function normalizeReaderPrefs(raw) {
+    var src = isPlainObject(raw) ? raw : {};
+    var tier = (typeof src.baselineTier === 'string') ? src.baselineTier.trim().toLowerCase() : 'off';
+    if (VALID_BASELINE_TIERS.indexOf(tier) === -1) tier = 'off';
+    return {
+      baselineTier: tier,
+      knownWords: sanitizeTokenList(src.knownWords, MAX_READER_KNOWN, true),
+      ignoredTokens: sanitizeTokenList(src.ignoredTokens, MAX_READER_IGNORED, false)
+    };
+  }
+
+  function cloneReaderPrefs(raw) {
+    return normalizeReaderPrefs(raw);
+  }
+
   function emptyMeta(version) {
     return {
       schemaVersion: version || 0,
@@ -401,7 +449,8 @@
       hmmCast: { initials: {}, finals: {}, tones: {}, props: {} },
       dismissedDupPairs: [],
       collections: [],
-      activity: []
+      activity: [],
+      readerPrefs: emptyReaderPrefs()
     };
   }
 
@@ -669,7 +718,8 @@
         hmmCast: normalizeHmmCast(m.hmmCast),
         dismissedDupPairs: sanitizeDismissedDupPairs(m.dismissedDupPairs),
         collections: collections,
-        activity: Array.isArray(m.activity) ? m.activity : []
+        activity: Array.isArray(m.activity) ? m.activity : [],
+        readerPrefs: normalizeReaderPrefs(m.readerPrefs)
       };
     } catch (e) {
       if (raw && String(raw).trim()) {
@@ -766,6 +816,11 @@
           }
         }
       });
+      meta.schemaVersion = 4;
+      metaChanged = true;
+    }
+    if (meta.schemaVersion < 5) {
+      meta.readerPrefs = normalizeReaderPrefs(meta.readerPrefs);
       meta.schemaVersion = SCHEMA_VERSION;
       metaChanged = true;
     }
@@ -1028,7 +1083,7 @@
     return normalizeExportedDecks(card.exportedDecks)[d] > 0;
   }
 
-  function isCardFullyExportedForTargets(card /*, fallbackDecks */) {
+  function isCardFullyExportedForTargets(card, fallbackDecks) {
     if (!card) return false;
     const td = normalizeTargetDecks(card.targetDecks);
     const ed = normalizeExportedDecks(card.exportedDecks);
@@ -1044,7 +1099,16 @@
       return true;
     }
     if (card.exported === true) return true;
-    return ed.reading > 0 && ed.listening > 0 && ed.speaking > 0;
+    var fb = normalizeTargetDecks(fallbackDecks);
+    if (!fb) return false;
+    if (fb.indexOf('legacy') !== -1) return false;
+    var allSentsAi = Array.isArray(card.sentences) && card.sentences.length > 0 && card.sentences.every(function(s) {
+      return s && isAiTag(s.sourceType);
+    });
+    var needSpeaking = !isAiTag(card.sourceType) && !allSentsAi;
+    if (!(ed.reading > 0 && ed.listening > 0)) return false;
+    if (needSpeaking && !(ed.speaking > 0)) return false;
+    return true;
   }
 
   function sceneHasAllClozes(sc) {
@@ -1059,11 +1123,11 @@
   }
 
   // ===== SHARED RECORD SELECTORS =====
-  function getScenes() {
-    const cards = loadCardsSafe();
-    const sm = loadMeta().sceneMeta;
-    return cards.map(function(c) {
-      const m = (isSafeKey(c.id) && hasOwn(sm, c.id)) ? sm[c.id] : {};
+  function buildScenesFromCards(cards, sceneMetaMap) {
+    var list = Array.isArray(cards) ? cards : [];
+    var sm = isPlainObject(sceneMetaMap) ? sceneMetaMap : {};
+    return list.map(function(c) {
+      var m = (isSafeKey(c.id) && hasOwn(sm, c.id)) ? sm[c.id] : {};
       return Object.assign({}, c, {
         _title: (m.title || c.meaning || '').trim() || (c.sentences && c.sentences[0] && c.sentences[0].plain ? c.sentences[0].plain.slice(0, 20) : 'Untitled Scene'),
         _notes: m.notes || '',
@@ -1073,6 +1137,12 @@
         _lastExportedAt: Number(m.lastExportedAt || 0)
       });
     }).sort(function(a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  }
+
+  function getScenes() {
+    var cards = loadCardsSafe();
+    var sm = loadMeta().sceneMeta;
+    return buildScenesFromCards(cards, sm);
   }
 
   function extractSentenceWords(s) {
@@ -1391,7 +1461,293 @@
       }
     }
     meta.wordMeta[hw] = next;
+    if (hasOwn(p, 'status') && (next.status === 'new' || next.status === 'learning')) {
+      var curRp = normalizeReaderPrefs(meta.readerPrefs);
+      var rawClean = String(rawWord || '').trim();
+      var dropSet = new Set([hw]);
+      if (rawClean) dropSet.add(rawClean);
+      for (var dai = 0; dai < next.aliases.length; dai++) {
+        dropSet.add(next.aliases[dai]);
+      }
+      var nextKnown = curRp.knownWords.filter(function(tok) { return !dropSet.has(tok); });
+      if (nextKnown.length !== curRp.knownWords.length) {
+        curRp.knownWords = nextKnown;
+        meta.readerPrefs = curRp;
+      }
+    }
     breakAliasCycles(meta.wordMeta);
+    return saveMeta(meta);
+  }
+
+  // ===== READER PREFS & KNOWN SET (SCHEMA v5) =====
+  function getReaderPrefs() {
+    var meta = loadMeta();
+    return cloneReaderPrefs(meta.readerPrefs);
+  }
+
+  function setReaderPrefs(patch) {
+    var meta = loadMeta();
+    var cur = normalizeReaderPrefs(meta.readerPrefs);
+    var p = isPlainObject(patch) ? patch : {};
+    var next = normalizeReaderPrefs({
+      baselineTier: hasOwn(p, 'baselineTier') ? p.baselineTier : cur.baselineTier,
+      knownWords: hasOwn(p, 'knownWords') ? p.knownWords : cur.knownWords,
+      ignoredTokens: hasOwn(p, 'ignoredTokens') ? p.ignoredTokens : cur.ignoredTokens
+    });
+    meta.readerPrefs = next;
+    return saveMeta(meta) ? cloneReaderPrefs(next) : cloneReaderPrefs(cur);
+  }
+
+  function getReaderKnownSet(freqApi) {
+    var meta = loadMeta();
+    var rp = normalizeReaderPrefs(meta.readerPrefs);
+    var known = new Set();
+
+    if (rp.baselineTier !== 'off' && freqApi && typeof freqApi.getTierSet === 'function') {
+      try {
+        var tierSet = freqApi.getTierSet(rp.baselineTier);
+        if (tierSet && typeof tierSet.forEach === 'function') {
+          tierSet.forEach(function(tok) {
+            if (typeof tok === 'string') {
+              var clean = tok.trim();
+              if (clean) known.add(clean);
+            }
+          });
+        } else if (Array.isArray(tierSet)) {
+          for (var ti = 0; ti < tierSet.length; ti++) {
+            if (typeof tierSet[ti] === 'string') {
+              var tClean = tierSet[ti].trim();
+              if (tClean) known.add(tClean);
+            }
+          }
+        }
+      } catch (e) {}
+    }
+
+    for (var ki = 0; ki < rp.knownWords.length; ki++) {
+      known.add(rp.knownWords[ki]);
+    }
+    for (var ii = 0; ii < rp.ignoredTokens.length; ii++) {
+      known.add(rp.ignoredTokens[ii]);
+    }
+
+    var hws = Object.keys(meta.wordMeta);
+    for (var wi = 0; wi < hws.length; wi++) {
+      var hw = hws[wi];
+      if (!isSafeKey(hw) || !hasOwn(meta.wordMeta, hw)) continue;
+      var wm = meta.wordMeta[hw];
+      if (!wm) continue;
+      if (wm.status === 'familiar' || wm.status === 'known') {
+        known.add(hw);
+        if (Array.isArray(wm.aliases)) {
+          for (var ai = 0; ai < wm.aliases.length; ai++) {
+            if (typeof wm.aliases[ai] === 'string' && wm.aliases[ai]) known.add(wm.aliases[ai]);
+          }
+        }
+      }
+    }
+
+    // Explicit wordMeta 'new' or 'learning' always overrides readerPrefs.knownWords and baseline
+    for (var di = 0; di < hws.length; di++) {
+      var dhw = hws[di];
+      if (!isSafeKey(dhw) || !hasOwn(meta.wordMeta, dhw)) continue;
+      var dwm = meta.wordMeta[dhw];
+      if (!dwm) continue;
+      if (dwm.status === 'new' || dwm.status === 'learning') {
+        known.delete(dhw);
+        if (Array.isArray(dwm.aliases)) {
+          for (var dai = 0; dai < dwm.aliases.length; dai++) {
+            if (typeof dwm.aliases[dai] === 'string' && dwm.aliases[dai]) known.delete(dwm.aliases[dai]);
+          }
+        }
+      }
+    }
+
+    return known;
+  }
+
+  function sanitizeSingleReaderToken(token, bmpOnly) {
+    if (typeof token !== 'string') return '';
+    var s = token.trim();
+    if (!s || s.length > 100 || !isSafeKey(s)) return '';
+    if (/[\u0000-\u001f\u007f]/.test(s)) return '';
+    if (bmpOnly && /[\uD800-\uDFFF]/.test(s)) return '';
+    return s;
+  }
+
+  function markReaderTokenKnown(token) {
+    var rawTok = sanitizeSingleReaderToken(token, true);
+    if (!rawTok) {
+      return { ok: false, mode: 'readerPrefs', key: '', prevStatus: '', existedInMeta: false, wasInReaderKnown: false };
+    }
+    var meta = loadMeta();
+    var aliasMap = buildAliasMap(meta.wordMeta);
+    var hw = resolveFromAliasMap(rawTok, aliasMap);
+    var rp = normalizeReaderPrefs(meta.readerPrefs);
+    var wasInReaderKnown = rp.knownWords.indexOf(rawTok) !== -1 || rp.knownWords.indexOf(hw) !== -1;
+    var existedInMeta = hasOwn(meta.wordMeta, hw);
+    var inWordsIndex = false;
+    if (!existedInMeta) {
+      var words = getWordsIndex({ includeArchived: true });
+      for (var i = 0; i < words.length; i++) {
+        if (words[i] && words[i].headword === hw) {
+          inWordsIndex = true;
+          break;
+        }
+      }
+    }
+
+    if (existedInMeta || inWordsIndex) {
+      var prevStatus = existedInMeta ? normalizeWordMetaEntry(hw, meta.wordMeta[hw]).status : 'new';
+      var ok = setWordMeta(hw, { status: 'known' });
+      if (ok && wasInReaderKnown) {
+        var freshMeta = loadMeta();
+        var freshRp = normalizeReaderPrefs(freshMeta.readerPrefs);
+        var nextKnown = freshRp.knownWords.filter(function(t) { return t !== hw && t !== rawTok; });
+        if (nextKnown.length !== freshRp.knownWords.length) {
+          freshRp.knownWords = nextKnown;
+          freshMeta.readerPrefs = freshRp;
+          ok = saveMeta(freshMeta);
+        }
+      }
+      return {
+        ok: !!ok,
+        mode: 'wordMeta',
+        key: hw,
+        prevStatus: prevStatus,
+        existedInMeta: existedInMeta,
+        wasInReaderKnown: wasInReaderKnown
+      };
+    }
+
+    var saved = true;
+    if (rp.knownWords.indexOf(rawTok) === -1) {
+      if (rp.knownWords.length >= MAX_READER_KNOWN) {
+        return {
+          ok: false,
+          mode: 'readerPrefs',
+          key: rawTok,
+          prevStatus: '',
+          existedInMeta: false,
+          wasInReaderKnown: wasInReaderKnown
+        };
+      }
+      rp.knownWords.push(rawTok);
+      meta.readerPrefs = rp;
+      saved = saveMeta(meta);
+    }
+    return {
+      ok: !!saved,
+      mode: 'readerPrefs',
+      key: rawTok,
+      prevStatus: '',
+      existedInMeta: false,
+      wasInReaderKnown: wasInReaderKnown
+    };
+  }
+
+  function unmarkReaderTokenKnown(token, undoSnap) {
+    var rawTok = sanitizeSingleReaderToken(token, false);
+    if (undoSnap && isPlainObject(undoSnap)) {
+      var snapKey = sanitizeSingleReaderToken(typeof undoSnap.key === 'string' ? undoSnap.key : rawTok, false);
+      if (!snapKey) return false;
+      if (undoSnap.mode === 'wordMeta') {
+        if (undoSnap.existedInMeta) {
+          var prevSt = WORD_STATUSES.indexOf(undoSnap.prevStatus) !== -1 ? undoSnap.prevStatus : 'new';
+          var restoredOk = setWordMeta(snapKey, { status: prevSt });
+          if (restoredOk && undoSnap.wasInReaderKnown && prevSt !== 'new' && prevSt !== 'learning') {
+            var mAfter = loadMeta();
+            var rpAfter = normalizeReaderPrefs(mAfter.readerPrefs);
+            var addKey = sanitizeSingleReaderToken(rawTok || snapKey, true);
+            if (addKey && rpAfter.knownWords.indexOf(addKey) === -1 && rpAfter.knownWords.length < MAX_READER_KNOWN) {
+              rpAfter.knownWords.push(addKey);
+              mAfter.readerPrefs = rpAfter;
+              restoredOk = saveMeta(mAfter);
+            }
+          }
+          return !!restoredOk;
+        }
+        var mDel = loadMeta();
+        var changedDel = false;
+        if (hasOwn(mDel.wordMeta, snapKey)) {
+          var entry = normalizeWordMetaEntry(snapKey, mDel.wordMeta[snapKey]);
+          var hasOther = !!(
+            (entry.pinyin && entry.pinyin.trim()) ||
+            (entry.meaning && entry.meaning.trim()) ||
+            (entry.notes && entry.notes.trim()) ||
+            (entry.aliases && entry.aliases.length > 0) ||
+            (entry.mergedSnapshots && Object.keys(entry.mergedSnapshots).length > 0)
+          );
+          if (hasOther) {
+            entry.status = 'new';
+            entry.updatedAt = Date.now();
+            mDel.wordMeta[snapKey] = entry;
+          } else {
+            delete mDel.wordMeta[snapKey];
+          }
+          changedDel = true;
+        }
+        if (undoSnap.wasInReaderKnown && (!hasOwn(mDel.wordMeta, snapKey))) {
+          var rpDel = normalizeReaderPrefs(mDel.readerPrefs);
+          var restoreTok = sanitizeSingleReaderToken(rawTok || snapKey, true);
+          if (restoreTok && rpDel.knownWords.indexOf(restoreTok) === -1 && rpDel.knownWords.length < MAX_READER_KNOWN) {
+            rpDel.knownWords.push(restoreTok);
+            mDel.readerPrefs = rpDel;
+            changedDel = true;
+          }
+        }
+        return changedDel ? saveMeta(mDel) : true;
+      }
+
+      if (undoSnap.wasInReaderKnown) return true;
+      var mRp = loadMeta();
+      var rpCur = normalizeReaderPrefs(mRp.readerPrefs);
+      var filtered = rpCur.knownWords.filter(function(t) { return t !== snapKey && t !== rawTok; });
+      if (filtered.length === rpCur.knownWords.length) return true;
+      rpCur.knownWords = filtered;
+      mRp.readerPrefs = rpCur;
+      return saveMeta(mRp);
+    }
+
+    if (!rawTok) return false;
+    var meta = loadMeta();
+    var hw = resolveHeadword(rawTok, meta);
+    var rp = normalizeReaderPrefs(meta.readerPrefs);
+    var nextKnown = rp.knownWords.filter(function(t) { return t !== rawTok && t !== hw; });
+    var changed = false;
+    if (nextKnown.length !== rp.knownWords.length) {
+      rp.knownWords = nextKnown;
+      meta.readerPrefs = rp;
+      changed = true;
+    }
+    var savedMeta = changed ? saveMeta(meta) : true;
+    if (hw && hasOwn(meta.wordMeta, hw) && meta.wordMeta[hw].status === 'known') {
+      return setWordMeta(hw, { status: 'new' });
+    }
+    return savedMeta;
+  }
+
+  function markReaderTokenIgnored(token) {
+    var clean = sanitizeSingleReaderToken(token, false);
+    if (!clean) return false;
+    var meta = loadMeta();
+    var rp = normalizeReaderPrefs(meta.readerPrefs);
+    if (rp.ignoredTokens.indexOf(clean) !== -1) return true;
+    if (rp.ignoredTokens.length >= MAX_READER_IGNORED) return false;
+    rp.ignoredTokens.push(clean);
+    meta.readerPrefs = rp;
+    return saveMeta(meta);
+  }
+
+  function unmarkReaderTokenIgnored(token) {
+    var clean = sanitizeSingleReaderToken(token, false);
+    if (!clean) return false;
+    var meta = loadMeta();
+    var rp = normalizeReaderPrefs(meta.readerPrefs);
+    var nextIgn = rp.ignoredTokens.filter(function(t) { return t !== clean; });
+    if (nextIgn.length === rp.ignoredTokens.length) return true;
+    rp.ignoredTokens = nextIgn;
+    meta.readerPrefs = rp;
     return saveMeta(meta);
   }
 
@@ -1473,12 +1829,10 @@
     }
   }
 
-  function getLexiconPhraseMap() {
-    ensureFreshCache();
-    if (_indexCache.lexiconPhrases) return _indexCache.lexiconPhrases;
+  function buildLexiconPhraseMapFrom(meta, cards, aliasMap) {
     const phraseMap = new Map();
-    const meta = loadMeta();
-    const aliasMap = buildAliasMap(meta.wordMeta);
+    const wmMap = (meta && isPlainObject(meta.wordMeta)) ? meta.wordMeta : {};
+    const aMap = aliasMap || buildAliasMap(wmMap);
 
     function addForm(form, customPy) {
       const clean = String(form || '').trim();
@@ -1494,9 +1848,9 @@
       }
     }
 
-    Object.keys(meta.wordMeta).forEach(function(hw) {
-      if (!isSafeKey(hw) || !hasOwn(meta.wordMeta, hw)) return;
-      const wm = meta.wordMeta[hw];
+    Object.keys(wmMap).forEach(function(hw) {
+      if (!isSafeKey(hw) || !hasOwn(wmMap, hw)) return;
+      const wm = wmMap[hw];
       const py = (wm && typeof wm.pinyin === 'string') ? wm.pinyin.trim() : '';
       addForm(hw, py);
       if (wm && Array.isArray(wm.aliases)) {
@@ -1504,13 +1858,13 @@
       }
     });
 
-    const cards = loadCardsSafe();
-    cards.forEach(function(c) {
+    const cardList = Array.isArray(cards) ? cards : [];
+    cardList.forEach(function(c) {
       if (!c) return;
       getCardTargetWords(c).forEach(function(tok) {
-        const hw = resolveFromAliasMap(tok, aliasMap);
-        const py = (isSafeKey(hw) && hasOwn(meta.wordMeta, hw) && typeof meta.wordMeta[hw].pinyin === 'string')
-          ? meta.wordMeta[hw].pinyin.trim()
+        const hw = resolveFromAliasMap(tok, aMap);
+        const py = (isSafeKey(hw) && hasOwn(wmMap, hw) && typeof wmMap[hw].pinyin === 'string')
+          ? wmMap[hw].pinyin.trim()
           : '';
         addForm(tok, py);
         addForm(hw, py);
@@ -1518,9 +1872,9 @@
       if (!Array.isArray(c.sentences)) return;
       c.sentences.forEach(function(s) {
         extractSentenceWords(s).forEach(function(tok) {
-          const hw = resolveFromAliasMap(tok, aliasMap);
-          const py = (isSafeKey(hw) && hasOwn(meta.wordMeta, hw) && typeof meta.wordMeta[hw].pinyin === 'string')
-            ? meta.wordMeta[hw].pinyin.trim()
+          const hw = resolveFromAliasMap(tok, aMap);
+          const py = (isSafeKey(hw) && hasOwn(wmMap, hw) && typeof wmMap[hw].pinyin === 'string')
+            ? wmMap[hw].pinyin.trim()
             : '';
           addForm(tok, py);
           addForm(hw, py);
@@ -1528,29 +1882,47 @@
       });
     });
 
+    return phraseMap;
+  }
+
+  function getLexiconPhraseMap() {
+    if (_activeLexiconPhrases) return _activeLexiconPhrases;
+    ensureFreshCache();
+    if (_indexCache.lexiconPhrases) return _indexCache.lexiconPhrases;
+    const meta = loadMeta();
+    const aliasMap = buildAliasMap(meta.wordMeta);
+    const cards = loadCardsSafe();
+    const phraseMap = buildLexiconPhraseMapFrom(meta, cards, aliasMap);
     _indexCache.lexiconPhrases = phraseMap;
     return phraseMap;
   }
 
-  function segmentSentenceTokens(plain) {
+  function segmentSentenceTokens(plain, lexiconPhrasesOpt) {
     const txt = String(plain || '');
     if (!txt) return [];
+    const lexPhrases = lexiconPhrasesOpt || _activeLexiconPhrases || getLexiconPhraseMap();
     if (typeof global.segmentChinese === 'function') {
-      try { return global.segmentChinese(txt) || []; } catch (e) {}
+      var prevActive = _activeLexiconPhrases;
+      _activeLexiconPhrases = lexPhrases;
+      try {
+        return global.segmentChinese(txt, lexPhrases) || [];
+      } catch (e) {
+      } finally {
+        _activeLexiconPhrases = prevActive;
+      }
     }
     const chars = Array.from(txt);
     const phrases = (global.PINYIN_PHRASES && isPlainObject(global.PINYIN_PHRASES)) ? global.PINYIN_PHRASES : null;
-    const lexPhrases = getLexiconPhraseMap();
     const out = [];
     let i = 0;
     while (i < chars.length) {
       const ch = chars[i];
       if (isHanziChar(ch)) {
         let matched = false;
-        for (let len = 4; len >= 2; len--) {
+        for (var len = 6; len >= 2; len--) {
           if (i + len <= chars.length) {
             const sub = chars.slice(i, i + len).join('');
-            if ((phrases && hasOwn(phrases, sub)) || lexPhrases.has(sub)) {
+            if ((phrases && hasOwn(phrases, sub)) || (lexPhrases && lexPhrases.has(sub))) {
               out.push({ text: sub, py: '', isHz: true });
               i += len;
               matched = true;
@@ -1596,7 +1968,17 @@
 
     const meta = loadMeta();
     const aliasMap = buildAliasMap(meta.wordMeta);
-    const scenes = getScenes();
+    const cards = loadCardsSafe();
+    const scenes = buildScenesFromCards(cards, meta.sceneMeta);
+    const lexPhrases = _indexCache.lexiconPhrases || buildLexiconPhraseMapFrom(meta, cards, aliasMap);
+    _indexCache.lexiconPhrases = lexPhrases;
+    return getWordsIndexInternal(includeArchived, meta, scenes, aliasMap, lexPhrases);
+  }
+
+  function getWordsIndexInternal(includeArchived, meta, scenes, aliasMap, lexPhrases) {
+    var prevActiveLex = _activeLexiconPhrases;
+    _activeLexiconPhrases = lexPhrases;
+    try {
     const sceneById = new Map(scenes.map(function(sc) { return [sc.id, sc]; }));
     const wordCols = new Map();
     meta.collections.forEach(function(col) {
@@ -1791,10 +2173,10 @@
         if (!s || !s.plain) return;
         const sentId = s.id || (sc.id + '_s' + sIdx);
         const sentKey = sc.id + ':' + sentId;
-        const segs = segmentSentenceTokens(s.plain);
+        const segs = segmentSentenceTokens(s.plain, lexPhrases);
         if (!segs.length) return;
-        const sPy = s.pinyin || autoPinyinSafe(s.plain || '');
-        const sPyHtml = s.pinyinHtml || colorPinyinSafe(sPy, null);
+        var sPy = null;
+        var sPyHtml = null;
         for (let ti = 0; ti < segs.length; ti++) {
           const tok = segs[ti];
           if (!tok || !tok.isHz || !tok.text) continue;
@@ -1802,6 +2184,10 @@
           if (!map.has(hw)) continue;
           const entry = map.get(hw);
           if (entry._sceneIds.has(sc.id) || entry._ambientSentIds.has(sentKey)) continue;
+          if (sPy === null) {
+            sPy = s.pinyin || autoPinyinSafe(s.plain || '');
+            sPyHtml = s.pinyinHtml || colorPinyinSafe(sPy, null);
+          }
           entry._ambientSentIds.add(sentKey);
           entry._ambientSceneIds.add(sc.id);
           entry.ambientCount++;
@@ -1854,6 +2240,9 @@
     if (includeArchived) _indexCache.wordsAll = out;
     else _indexCache.wordsActive = out;
     return out.slice();
+    } finally {
+      _activeLexiconPhrases = prevActiveLex;
+    }
   }
 
   function getCharIndex(opts) {
@@ -1864,8 +2253,21 @@
     if (cached) return cached.slice();
 
     const meta = loadMeta();
-    const words = getWordsIndex({ includeArchived: includeArchived });
-    const scenes = getScenes();
+    const cards = loadCardsSafe();
+    const scenes = buildScenesFromCards(cards, meta.sceneMeta);
+    const cachedWords = includeArchived ? _indexCache.wordsAll : _indexCache.wordsActive;
+    const lexPhrases = _indexCache.lexiconPhrases || buildLexiconPhraseMapFrom(meta, cards, buildAliasMap(meta.wordMeta));
+    _indexCache.lexiconPhrases = lexPhrases;
+    var prevActiveLex = _activeLexiconPhrases;
+    _activeLexiconPhrases = lexPhrases;
+    try {
+    var words;
+    if (cachedWords) {
+      words = cachedWords.slice();
+    } else {
+      const aliasMap = buildAliasMap(meta.wordMeta);
+      words = getWordsIndexInternal(includeArchived, meta, scenes, aliasMap, lexPhrases);
+    }
     const pinyinDict = (global.PINYIN_CHARS && isPlainObject(global.PINYIN_CHARS)) ? global.PINYIN_CHARS : {};
     const map = new Map();
 
@@ -1931,12 +2333,16 @@
         if (!s || !s.plain) return;
         const sentId = s.id || (sc.id + '_s' + sIdx);
         const sChars = Array.from(new Set(Array.from(s.plain).filter(isHanziChar)));
-        const sPy = s.pinyin || autoPinyinSafe(s.plain || '');
-        const sPyHtml = s.pinyinHtml || colorPinyinSafe(sPy, null);
+        var sPy = null;
+        var sPyHtml = null;
         sChars.forEach(function(ch) {
           if (!map.has(ch)) return;
           const ce = map.get(ch);
           if (ce._wordSceneIds.has(sc.id)) return;
+          if (sPy === null) {
+            sPy = s.pinyin || autoPinyinSafe(s.plain || '');
+            sPyHtml = s.pinyinHtml || colorPinyinSafe(sPy, null);
+          }
           ce.ambientSentences.push({
             sentenceId: sentId,
             sceneId: sc.id,
@@ -1974,6 +2380,9 @@
     if (includeArchived) _indexCache.charsAll = out;
     else _indexCache.charsActive = out;
     return out.slice();
+    } finally {
+      _activeLexiconPhrases = prevActiveLex;
+    }
   }
 
   // ===== DUPLICATE DETECTION & REVERSIBLE MERGE / UNMERGE =====
@@ -2422,6 +2831,7 @@
       const cards = loadCardsSafe();
       let cardsChanged = false;
       const rwAt = Number(snap.rewrittenAt || snap.mergedAt || 0);
+      var touchedSceneIds = new Set();
       snap.rewrittenScenes.forEach(function(entry) {
         const c = cards.find(function(x) { return x && x.id === entry.sceneId; });
         const s = (c && Array.isArray(c.sentences))
@@ -2444,13 +2854,16 @@
         c.exported = false;
         c.exportedDecks = { reading: 0, listening: 0, speaking: 0 };
         if (isSafeKey(c.id) && hasOwn(meta.sceneMeta, c.id)) {
-          meta.sceneMeta[c.id].updatedAt = now;
+          touchedSceneIds.add(c.id);
         }
         restoredCount++;
         cardsChanged = true;
       });
       if (cardsChanged) {
         if (!saveCardsSafe(cards)) return { ok: false, error: 'Could not restore rewritten scenes.' };
+        touchedSceneIds.forEach(function(sid) {
+          if (hasOwn(meta.sceneMeta, sid)) meta.sceneMeta[sid].updatedAt = now;
+        });
       }
     }
 
@@ -2687,11 +3100,30 @@
       });
     }
     if (isPlainObject(incoming.wordMeta)) {
+      var localStandaloneKeys = new Set(Object.keys(meta.wordMeta));
       Object.keys(incoming.wordMeta).forEach(function(hw) {
         const cleanHw = String(hw || '').trim();
         if (!isSafeKey(cleanHw) || cleanHw.length > 200) return;
         if (!hasOwn(meta.wordMeta, cleanHw)) {
-          meta.wordMeta[cleanHw] = normalizeWordMetaEntry(cleanHw, incoming.wordMeta[hw]);
+          var normEntry = normalizeWordMetaEntry(cleanHw, incoming.wordMeta[hw]);
+          if (Array.isArray(normEntry.aliases) && normEntry.aliases.length > 0) {
+            var keptAliases = [];
+            for (var ai = 0; ai < normEntry.aliases.length; ai++) {
+              var al = normEntry.aliases[ai];
+              if (localStandaloneKeys.has(al)) {
+                if (isPlainObject(normEntry.mergedSnapshots) && hasOwn(normEntry.mergedSnapshots, al)) {
+                  delete normEntry.mergedSnapshots[al];
+                }
+                continue;
+              }
+              keptAliases.push(al);
+            }
+            normEntry.aliases = keptAliases;
+            if (normEntry.aliases.length === 0 && hasOwn(normEntry, 'mergeBase')) {
+              delete normEntry.mergeBase;
+            }
+          }
+          meta.wordMeta[cleanHw] = normEntry;
         }
       });
     }
@@ -2722,6 +3154,18 @@
       meta.dismissedDupPairs = sanitizeDismissedDupPairs(
         (meta.dismissedDupPairs || []).concat(incoming.dismissedDupPairs)
       );
+    }
+    if (isPlainObject(incoming.readerPrefs)) {
+      var curRp = normalizeReaderPrefs(meta.readerPrefs);
+      var incRp = normalizeReaderPrefs(incoming.readerPrefs);
+      if (curRp.baselineTier === 'off' && incRp.baselineTier !== 'off') {
+        curRp.baselineTier = incRp.baselineTier;
+      }
+      curRp.knownWords = sanitizeTokenList(curRp.knownWords.concat(incRp.knownWords), MAX_READER_KNOWN, true);
+      curRp.ignoredTokens = sanitizeTokenList(curRp.ignoredTokens.concat(incRp.ignoredTokens), MAX_READER_IGNORED, false);
+      meta.readerPrefs = curRp;
+    } else {
+      meta.readerPrefs = normalizeReaderPrefs(meta.readerPrefs);
     }
     breakAliasCycles(meta.wordMeta);
     if (Array.isArray(incoming.collections)) {
@@ -2806,6 +3250,88 @@
     return n > 4 ? 4 : n;
   }
 
+  function capDraftStr(val, maxLen) {
+    return typeof val === 'string' ? val.slice(0, maxLen) : '';
+  }
+
+  function readCurrentMineMode() {
+    var raw = '';
+    if (typeof global._getMineMode === 'function') {
+      raw = global._getMineMode();
+    } else if (typeof global._mineMode === 'string') {
+      raw = global._mineMode;
+    } else if (typeof document !== 'undefined') {
+      var rBtn = document.getElementById('mineModeReadingBtn');
+      var bBtn = document.getElementById('mineModeBatchBtn');
+      if (rBtn && rBtn.classList && rBtn.classList.contains('active')) raw = 'reading';
+      else if (bBtn && bBtn.classList && bBtn.classList.contains('active')) raw = 'batch';
+    }
+    raw = (typeof raw === 'string') ? raw.trim().toLowerCase() : '';
+    return (raw === 'reading' || raw === 'batch') ? raw : 'scene';
+  }
+
+  function sanitizeDraftSource(val, fallback) {
+    if (typeof val === 'string') {
+      var v = val.trim().toLowerCase();
+      if (v === 'native' || v === 'ai') return v;
+    }
+    return fallback;
+  }
+
+  function readDraftSegSource(natBtnId, aiBtnId, getterFn, fallback) {
+    if (typeof getterFn === 'function') {
+      var gv = sanitizeDraftSource(getterFn(), '');
+      if (gv) return gv;
+    }
+    if (typeof document !== 'undefined') {
+      var nBtn = document.getElementById(natBtnId);
+      var aBtn = document.getElementById(aiBtnId);
+      if (nBtn && nBtn.classList && nBtn.classList.contains('active')) return 'native';
+      if (aBtn && aBtn.classList && aBtn.classList.contains('active')) return 'ai';
+    }
+    return fallback;
+  }
+
+  function readDraftTargetDecks() {
+    if (typeof document === 'undefined') return null;
+    var defs = [
+      ['reading', 'mineDeckReadingChk'],
+      ['listening', 'mineDeckListeningChk'],
+      ['speaking', 'mineDeckSpeakingChk'],
+      ['legacy', 'mineDeckLegacyChk']
+    ];
+    var picked = [];
+    for (var i = 0; i < defs.length; i++) {
+      var el = document.getElementById(defs[i][1]);
+      if (el && el.checked) picked.push(defs[i][0]);
+    }
+    return picked.length ? normalizeTargetDecks(picked) : null;
+  }
+
+  function backupCorruptDraft(raw) {
+    if (!raw || !String(raw).trim()) return;
+    _lastDraftCorruptBackup = true;
+    try {
+      if (!global.localStorage.getItem(DRAFT_CORRUPT_BACKUP_KEY)) {
+        global.localStorage.setItem(DRAFT_CORRUPT_BACKUP_KEY, raw);
+      }
+    } catch (be) {}
+    if (!_draftCorruptWarned) {
+      _draftCorruptWarned = true;
+      try {
+        if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+          console.warn('DragonMine: Corrupt draft backed up to ' + DRAFT_CORRUPT_BACKUP_KEY);
+        }
+      } catch (ce) {}
+    }
+  }
+
+  function consumeCorruptDraftWarning() {
+    var had = _lastDraftCorruptBackup;
+    _lastDraftCorruptBackup = false;
+    return had;
+  }
+
   function collectMineDraft(includeImages) {
     if (typeof document === 'undefined') return null;
     const meaningEl = document.getElementById('meaningInput');
@@ -2813,6 +3339,17 @@
     const ctxEl = document.getElementById('sceneContextSelect');
     const fhEl = document.getElementById('sceneFrontHintChk');
     const locEl = document.getElementById('mineLocalOnlyChk');
+    var srcEl = document.getElementById('mineSourceSelect');
+    var studEl = document.getElementById('mineStudiedChk');
+    var rpTargetEl = document.getElementById('rpTargetIn');
+    var rpMeaningEl = document.getElementById('rpMeaningIn');
+    var rpLinesEl = document.getElementById('rpLinesIn');
+    var rpListenEl = document.getElementById('rpEmitListeningChk');
+    var rpStudiedEl = document.getElementById('rpStudiedChk');
+    var bpRowsEl = document.getElementById('bpRowsIn');
+    var bpListenEl = document.getElementById('bpDeckListeningChk');
+    var bpSpeakEl = document.getElementById('bpDeckSpeakingChk');
+    var bpStudiedEl = document.getElementById('bpStudiedChk');
     const draftVars = (typeof global._getMineDraftVars === 'function')
       ? global._getMineDraftVars()
       : { currentImageData: global.currentImageData || '', currentBackImageData: global.currentBackImageData || '', sentenceSlots: global.sentenceSlots || [] };
@@ -2835,6 +3372,10 @@
       : [];
     const img = includeImages && !global._editingCardImgId ? (draftVars.currentImageData || '') : '';
     const backImg = includeImages && !global._editingCardImgId ? (draftVars.currentBackImageData || '') : '';
+    var rpTarget = capDraftStr(rpTargetEl ? rpTargetEl.value : '', 200);
+    var rpMeaning = capDraftStr(rpMeaningEl ? rpMeaningEl.value : '', 1000);
+    var rpLines = capDraftStr(rpLinesEl ? rpLinesEl.value : '', MAX_DRAFT_TEXT);
+    var bpRows = capDraftStr(bpRowsEl ? bpRowsEl.value : '', MAX_DRAFT_TEXT);
     const draft = {
       image: img,
       backImage: backImg,
@@ -2843,10 +3384,35 @@
       contextMode: (ctxEl && ['default', 'off', 'front', 'back'].includes(ctxEl.value)) ? ctxEl.value : 'default',
       sceneFrontHint: !!(fhEl && fhEl.checked),
       localOnly: !!(locEl && locEl.checked),
+      sourceType: sanitizeDraftSource(srcEl ? srcEl.value : 'native', 'native'),
+      studied: studEl ? !!studEl.checked : true,
+      targetDecks: readDraftTargetDecks(),
+      mineMode: readCurrentMineMode(),
+      rpTarget: rpTarget,
+      rpMeaning: rpMeaning,
+      rpLines: rpLines,
+      rpSource: readDraftSegSource('rpSourceNativeBtn', 'rpSourceAiBtn', global._getRpSource, 'ai'),
+      rpAlsoListen: rpListenEl ? !!rpListenEl.checked : true,
+      rpStudied: rpStudiedEl ? !!rpStudiedEl.checked : true,
+      bpRows: bpRows,
+      bpSource: readDraftSegSource('bpSourceNativeBtn', 'bpSourceAiBtn', global._getBpSource, 'native'),
+      bpListen: bpListenEl ? !!bpListenEl.checked : true,
+      bpSpeak: bpSpeakEl ? !!bpSpeakEl.checked : true,
+      bpStudied: bpStudiedEl ? !!bpStudiedEl.checked : true,
       slots: slots,
       savedAt: Date.now()
     };
-    const hasContent = !!(draft.image || draft.meaning.trim() || draft.hmm.trim() || slots.some(function(s) { return s.text.trim() || s.hint.trim(); }));
+    if (draft.bpSource === 'ai') draft.bpSpeak = false;
+    const hasContent = !!(
+      draft.image ||
+      draft.meaning.trim() ||
+      draft.hmm.trim() ||
+      slots.some(function(s) { return s.text.trim() || s.hint.trim(); }) ||
+      draft.rpTarget.trim() ||
+      draft.rpMeaning.trim() ||
+      draft.rpLines.trim() ||
+      draft.bpRows.trim()
+    );
     return hasContent ? draft : null;
   }
 
@@ -2876,19 +3442,23 @@
             _lastDraftError = 'quota_text_only';
             return false;
           } catch (e2) {
-            try { global.localStorage.removeItem(DRAFT_KEY); } catch (e3) {}
-            _lastDraftError = 'quota_cleared';
+            _lastDraftError = 'quota_preserved';
             return false;
           }
         }
-        try { global.localStorage.removeItem(DRAFT_KEY); } catch (e3) {}
-        _lastDraftError = 'quota_cleared';
+        _lastDraftError = 'quota_preserved';
         return false;
       }
     } catch (e) {
       _lastDraftError = 'error';
       return false;
     }
+  }
+
+  function consumeDraftError() {
+    var err = _lastDraftError;
+    _lastDraftError = '';
+    return err;
   }
 
   function saveMineDraft() {
@@ -2913,12 +3483,29 @@
     return /^media:[0-9a-f]{64}\.(?:jpg|png|webp|gif)$/.test(s);
   }
 
+  function applyDraftSegButtons(natBtnId, aiBtnId, src) {
+    var nBtn = document.getElementById(natBtnId);
+    var aBtn = document.getElementById(aiBtnId);
+    if (nBtn) {
+      if (nBtn.classList) nBtn.classList.toggle('active', src === 'native');
+      if (typeof nBtn.setAttribute === 'function') nBtn.setAttribute('aria-pressed', String(src === 'native'));
+    }
+    if (aBtn) {
+      if (aBtn.classList) aBtn.classList.toggle('active', src === 'ai');
+      if (typeof aBtn.setAttribute === 'function') aBtn.setAttribute('aria-pressed', String(src === 'ai'));
+    }
+  }
+
   function restoreMineDraft() {
+    var raw = null;
     try {
-      const raw = global.localStorage.getItem(DRAFT_KEY);
+      raw = global.localStorage.getItem(DRAFT_KEY);
       if (!raw) return false;
       const d = JSON.parse(raw);
-      if (!isPlainObject(d)) return false;
+      if (!isPlainObject(d)) {
+        backupCorruptDraft(raw);
+        return false;
+      }
       const nextImg = isValidDraftImg(d.image) ? d.image : '';
       const nextBack = (nextImg && d.backImage && d.backImage !== nextImg && isValidDraftImg(d.backImage)) ? d.backImage : '';
       const nextSlots = (Array.isArray(d.slots) && d.slots.length)
@@ -2951,14 +3538,65 @@
       const ctxEl = document.getElementById('sceneContextSelect');
       const fhEl = document.getElementById('sceneFrontHintChk');
       const locEl = document.getElementById('mineLocalOnlyChk');
+      var srcEl = document.getElementById('mineSourceSelect');
+      var studEl = document.getElementById('mineStudiedChk');
       if (meaningEl && typeof d.meaning === 'string') meaningEl.value = d.meaning;
       if (hmmEl && typeof d.hmm === 'string') hmmEl.value = d.hmm;
       if (ctxEl) ctxEl.value = ['default', 'off', 'front', 'back'].includes(d.contextMode) ? d.contextMode : 'default';
       if (fhEl) fhEl.checked = !!d.sceneFrontHint;
       if (locEl) locEl.checked = !!d.localOnly;
+      if (srcEl && hasOwn(d, 'sourceType')) srcEl.value = sanitizeDraftSource(d.sourceType, 'native');
+      if (studEl && hasOwn(d, 'studied')) studEl.checked = d.studied !== false;
+      var td = normalizeTargetDecks(d.targetDecks);
+      var deckDefs = [
+        ['reading', 'mineDeckReadingChk'],
+        ['listening', 'mineDeckListeningChk'],
+        ['speaking', 'mineDeckSpeakingChk'],
+        ['legacy', 'mineDeckLegacyChk']
+      ];
+      if (hasOwn(d, 'targetDecks')) {
+        for (var di = 0; di < deckDefs.length; di++) {
+          var dEl = document.getElementById(deckDefs[di][1]);
+          if (dEl) dEl.checked = !!(td && td.indexOf(deckDefs[di][0]) !== -1);
+        }
+      }
+      var rpTargetEl = document.getElementById('rpTargetIn');
+      var rpMeaningEl = document.getElementById('rpMeaningIn');
+      var rpLinesEl = document.getElementById('rpLinesIn');
+      var rpListenEl = document.getElementById('rpEmitListeningChk');
+      var rpStudiedEl = document.getElementById('rpStudiedChk');
+      if (rpTargetEl && typeof d.rpTarget === 'string') rpTargetEl.value = capDraftStr(d.rpTarget, 200);
+      if (rpMeaningEl && typeof d.rpMeaning === 'string') rpMeaningEl.value = capDraftStr(d.rpMeaning, 1000);
+      if (rpLinesEl && typeof d.rpLines === 'string') rpLinesEl.value = capDraftStr(d.rpLines, MAX_DRAFT_TEXT);
+      if (rpListenEl && hasOwn(d, 'rpAlsoListen')) rpListenEl.checked = d.rpAlsoListen !== false;
+      if (rpStudiedEl && hasOwn(d, 'rpStudied')) rpStudiedEl.checked = d.rpStudied !== false;
+      if (hasOwn(d, 'rpSource')) {
+        var rpSrc = sanitizeDraftSource(d.rpSource, 'ai');
+        if (typeof global.setRpSource === 'function') global.setRpSource(rpSrc);
+        else applyDraftSegButtons('rpSourceNativeBtn', 'rpSourceAiBtn', rpSrc);
+      }
+      var bpRowsEl = document.getElementById('bpRowsIn');
+      var bpListenEl = document.getElementById('bpDeckListeningChk');
+      var bpSpeakEl = document.getElementById('bpDeckSpeakingChk');
+      var bpStudiedEl = document.getElementById('bpStudiedChk');
+      if (bpRowsEl && typeof d.bpRows === 'string') bpRowsEl.value = capDraftStr(d.bpRows, MAX_DRAFT_TEXT);
+      var bpSrc = hasOwn(d, 'bpSource') ? sanitizeDraftSource(d.bpSource, 'native') : '';
+      if (bpSrc) {
+        if (typeof global.setBpSource === 'function') global.setBpSource(bpSrc);
+        else applyDraftSegButtons('bpSourceNativeBtn', 'bpSourceAiBtn', bpSrc);
+      }
+      if (bpListenEl && hasOwn(d, 'bpListen')) bpListenEl.checked = d.bpListen !== false;
+      if (bpSpeakEl && hasOwn(d, 'bpSpeak')) bpSpeakEl.checked = (bpSrc === 'ai') ? false : (d.bpSpeak !== false);
+      else if (bpSpeakEl && bpSrc === 'ai') bpSpeakEl.checked = false;
+      if (bpStudiedEl && hasOwn(d, 'bpStudied')) bpStudiedEl.checked = d.bpStudied !== false;
+      if (hasOwn(d, 'mineMode')) {
+        var nextMode = (d.mineMode === 'reading' || d.mineMode === 'batch') ? d.mineMode : 'scene';
+        if (typeof global.setMineMode === 'function') global.setMineMode(nextMode);
+      }
       if (nextSlots && typeof global.renderSentences === 'function') global.renderSentences();
       return true;
     } catch (e) {
+      backupCorruptDraft(raw);
       return false;
     }
   }
@@ -3557,6 +4195,7 @@
     META_KEY,
     META_CORRUPT_BACKUP_KEY,
     DRAFT_KEY,
+    DRAFT_CORRUPT_BACKUP_KEY,
     SCHEMA_VERSION,
     MAX_SCENE_LINES,
     VALID_DECKS,
@@ -3573,7 +4212,10 @@
     saveMeta,
     notifyCardsChanged: invalidateIndexCache,
     consumeCorruptMetaWarning,
+    consumeCorruptDraftWarning,
+    consumeDraftError,
     get lastCorruptBackup() { return _lastCorruptBackup; },
+    get lastDraftCorruptBackup() { return _lastDraftCorruptBackup; },
     get lastDraftError() { return _lastDraftError; },
     migrateToV2,
     recordActivity,
@@ -3606,6 +4248,13 @@
     getWordMeta,
     setWordMeta,
     deleteWordMeta,
+    getReaderPrefs,
+    setReaderPrefs,
+    getReaderKnownSet,
+    markReaderTokenKnown,
+    unmarkReaderTokenKnown,
+    markReaderTokenIgnored,
+    unmarkReaderTokenIgnored,
     getCharMeta,
     setCharMeta,
     getWordsIndex,
